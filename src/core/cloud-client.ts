@@ -297,3 +297,20 @@ export async function saveCloudVault(
 
   return result
 }
+
+export interface CloudStorageStats {
+  provider: string
+  activeBytes: number
+  historyBytes: number
+  accountedBytes: number
+  objectCount: number
+  appBudgetBytes: number | null
+  measuredAt: number
+}
+
+export async function getStorageStats(): Promise<CloudStorageStats> {
+  const data = await request<{ ok: boolean; stats: CloudStorageStats }>(
+    "/api/v1/storage"
+  )
+  return data.stats
+}

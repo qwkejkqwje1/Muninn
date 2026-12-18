@@ -540,6 +540,8 @@ async function saveVault(request, env) {
     )
   }
 
+  await pruneHistory(env).catch(() => {})
+
   return json({
     ok: true,
     snapshotId,
@@ -547,6 +549,42 @@ async function saveVault(request, env) {
     savedAt: now,
     encryptedSize: storedBytes.byteLength
   }, 201)
+}
+
+
+async function getStorageStats(env) {
+  const row = await env.DB.prepare(`
+    SELECT COUNT(*) AS object_count,
+      COALESCE(SUM(encrypted_size),0) AS accounted_bytes,
+      COALESCE((SELECT encrypted_size FROM cloud_snapshots
+        ORDER BY sequence DESC LIMIT 1),0) AS active_bytes
+    FROM cloud_snapshots`).first()
+  const accountedBytes = Number(row?.accounted_bytes ?? 0)
+  const activeBytes = Number(row?.active_bytes ?? 0)
+  const objectCount = Number(row?.object_count ?? 0)
+  const budget = Number(env.MUNINN_STORAGE_BUDGET_BYTES)
+  return json({ ok: true, stats: {
+    provider: env.MUNINN_STORAGE_PROVIDER === "r2" ? "r2" : "kv",
+    activeBytes,
+    historyBytes: Math.max(0, accountedBytes - activeBytes),
+    accountedBytes, objectCount,
+    appBudgetBytes: Number.isSafeInteger(budget) && budget > 0 ? budget : null,
+    measuredAt: Date.now()
+  }})
+}
+
+// История v1: текущий снимок + два предыдущих. Старые объекты
+// удаляются только после подтверждённой записи нового снимка.
+async function pruneHistory(env, keep = 3) {
+  const { results } = await env.DB.prepare(`
+    SELECT snapshot_id, object_key FROM cloud_snapshots
+    ORDER BY sequence DESC LIMIT -1 OFFSET ?`).bind(keep).all()
+  for (const row of results ?? []) {
+    await vaultDelete(env, row.object_key).catch(() => {})
+    await env.DB.prepare(
+      "DELETE FROM cloud_snapshots WHERE snapshot_id = ?"
+    ).bind(row.snapshot_id).run().catch(() => {})
+  }
 }
 
 async function api(request, env) {
@@ -592,6 +630,13 @@ async function api(request, env) {
     request.method === "GET"
   ) {
     return getVault(env)
+  }
+
+  if (
+    url.pathname === "/api/v1/storage" &&
+    request.method === "GET"
+  ) {
+    return getStorageStats(env)
   }
 
   if (

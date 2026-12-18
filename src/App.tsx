@@ -51,6 +51,10 @@ import {
 
 import { storage } from "./core/storage"
 import CloudIndicator from "./components/CloudIndicator"
+import { StorageMeter } from "./components/StorageMeter"
+import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
+import { getStorageStats, type CloudStorageStats } from "./core/cloud-client"
+import { processImage } from "./core/image-processing"
 
 import {
   backup,
@@ -179,6 +183,7 @@ function Workspace({
   const [editor, setEditor] = useState<Note | null>(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  const [cloudStats, setCloudStats] = useState<CloudStorageStats | null>(null)
 
   const searchRef = useRef<HTMLInputElement>(null)
   const shareHandled = useRef(false)
@@ -218,6 +223,20 @@ function Workspace({
   const size = new TextEncoder().encode(
     JSON.stringify(vault)
   ).byteLength
+
+  const imagesBytes = vault.notes.reduce(
+    (sum, n) => sum + n.images.reduce(
+      (a, i) => a + base64PayloadBytes(i.data), 0), 0)
+  const imagesCount = vault.notes.reduce(
+    (sum, n) => sum + n.images.length, 0)
+  const trashBytes = vault.notes.filter(n => n.deleted).reduce(
+    (sum, n) => sum + new TextEncoder().encode(
+      JSON.stringify(n)).byteLength, 0)
+
+  useEffect(() => {
+    if (page !== "settings") return
+    getStorageStats().then(setCloudStats).catch(() => {})
+  }, [page, session.envelope.revision])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -409,24 +428,24 @@ function Workspace({
   }
 
   async function addQuickImages(files: FileList) {
-    const valid = ["image/jpeg", "image/png", "image/webp"]
     const images: ImageData[] = []
-
     for (const file of [...files].slice(0, 10)) {
-      if (file.size > 2 * 1024 * 1024 || !valid.includes(file.type)) {
-        setError("Допустимы JPG, PNG, WebP до 2 МиБ.")
-        continue
+      try {
+        const img = await processImage(file, {
+          quality: "balanced",
+          maxOutputBytes: 2 * 1024 * 1024
+        })
+        images.push({
+          id: crypto.randomUUID(),
+          type: img.mime,
+          name: file.name.slice(0, 255),
+          data: base64(new Uint8Array(await img.blob.arrayBuffer()))
+        })
+      } catch {
+        setError("Не удалось обработать изображение. Допустимы JPG, PNG, WebP.")
       }
-      images.push({
-        id: crypto.randomUUID(),
-        type: file.type as ImageData["type"],
-        name: file.name.slice(0, 255),
-        data: base64(new Uint8Array(await file.arrayBuffer()))
-      })
     }
-
     if (!images.length) return
-
     const n = newNote(quick.trim())
     n.folder = folder || "Входящие"
     n.images = images
@@ -718,6 +737,13 @@ function Workspace({
         </nav>
 
         <div className="sidebar-footer">
+          <StorageMeter
+            compact
+            usedBytes={size}
+            limitBytes={MAX_DATA_BYTES}
+            title="Хранилище"
+            onManage={() => { setPage("settings"); setDrawer(false) }}
+          />
           <CloudIndicator />
 
           <button disabled={busy} onClick={lock}>
@@ -1061,23 +1087,26 @@ function Workspace({
               <section className="panel">
                 <h3>Данные и переносимость</h3>
 
-                <p>Заметок: {vault.notes.length}</p>
-
-                <p>
-                  Объём данных:
-                  {" "}{(size / 1048576).toFixed(2)} МиБ
-                  {" "}/ {MAX_DATA_BYTES / 1048576} МиБ
-                </p>
-
-                <progress
-                  max={MAX_DATA_BYTES}
-                  value={size}
+                <StorageMeter
+                  usedBytes={size}
+                  limitBytes={MAX_DATA_BYTES}
+                  title="Данные хранилища (формат v1)"
+                  description="Лимит единого зашифрованного снимка. Пообъектное хранение v2 снимет его."
                 />
-
-                <p className="muted">
-                  Тестовый лимит. Автоматическая
-                  синхронизация не подключена.
-                </p>
+                <p>Заметок: {vault.notes.length} · Изображений: {imagesCount} ({formatBytes(imagesBytes)})</p>
+                <p>Корзина: {formatBytes(trashBytes)}</p>
+                {cloudStats && (
+                  <p className="muted">
+                    Учтено в облаке ({cloudStats.provider.toUpperCase()}):
+                    {" "}{formatBytes(cloudStats.accountedBytes)}
+                    {" "}(текущий снимок {formatBytes(cloudStats.activeBytes)},
+                    {" "}история {formatBytes(cloudStats.historyBytes)},
+                    {" "}снимков: {cloudStats.objectCount})
+                    {cloudStats.appBudgetBytes
+                      ? ` · бюджет приложения ${formatBytes(cloudStats.appBudgetBytes)}`
+                      : ""}
+                  </p>
+                )}
 
                 <button
                   className="primary full"
@@ -1113,7 +1142,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.1.2-alpha · Cloud Vault</p>
+                <p>Версия 0.1.3-alpha · Cloud Storage & Media</p>
                 <p>Формат данных: Muninn v1</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 

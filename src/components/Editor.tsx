@@ -22,6 +22,9 @@ import {
 } from "../core/models"
 
 import { base64 } from "../core/crypto"
+import { processImage, type ProcessedImage } from "../core/image-processing"
+import { formatBytes, base64PayloadBytes } from "../core/storage-usage"
+import { ImageUploader } from "./ImageUploader"
 
 interface Props {
   note: Note
@@ -68,6 +71,7 @@ export default function Editor({
   const [tags, setTags] = useState(note.tags.join(", "))
   const [preview, setPreview] = useState(false)
   const [imgBusy, setImgBusy] = useState(false)
+  const [uploader, setUploader] = useState(false)
   const [status, setStatus] = useState<Status>("saved")
   const [savedAt, setSavedAt] = useState<Date | null>(null)
   const [error, setError] = useState("")
@@ -202,49 +206,42 @@ export default function Editor({
   }
 
   async function addImage(file: File) {
-    const valid = [
-      "image/jpeg",
-      "image/png",
-      "image/webp"
-    ]
-
-    if (
-      file.size > 2 * 1024 * 1024 ||
-      !valid.includes(file.type)
-    ) {
-      setError("Допустимы JPG, PNG, WebP до 2 МиБ.")
-      return
-    }
-
     if (draftRef.current.images.length >= 10) {
       setError("Не более 10 изображений в заметке.")
       return
     }
-
     try {
       setImgBusy(true)
-
-      const data = base64(
-        new Uint8Array(await file.arrayBuffer())
-      )
-
-      const image: ImageData = {
-        id: crypto.randomUUID(),
-        type: file.type as ImageData["type"],
-        name: file.name.slice(0, 255),
-        data
-      }
-
-      setDraft(old => ({
-        ...old,
-        images: [...old.images, image]
-      }))
-      setError("")
+      const processed = await processImage(file, {
+        quality: "balanced",
+        maxOutputBytes: 2 * 1024 * 1024
+      })
+      await addProcessed([processed], [file.name])
     } catch {
-      setError("Не удалось прочитать изображение.")
+      setError("Не удалось обработать изображение. Допустимы JPG, PNG, WebP.")
     } finally {
       setImgBusy(false)
     }
+  }
+
+  async function addProcessed(
+    images: ProcessedImage[],
+    names: string[] = []
+  ) {
+    const added: ImageData[] = []
+    for (const [i, img] of images.entries()) {
+      added.push({
+        id: crypto.randomUUID(),
+        type: img.mime,
+        name: (names[i] || "image.webp").slice(0, 255),
+        data: base64(new Uint8Array(await img.blob.arrayBuffer()))
+      })
+    }
+    setDraft(old => ({
+      ...old,
+      images: [...old.images, ...added].slice(0, 10)
+    }))
+    setError("")
   }
 
   const statusText =
@@ -402,6 +399,9 @@ export default function Editor({
                 alt={image.name}
               />
 
+              <small className="image-size">
+                {formatBytes(base64PayloadBytes(image.data))}
+              </small>
               <button
                 onClick={() => setDraft(old => ({
                   ...old,
@@ -419,29 +419,33 @@ export default function Editor({
         {error && <p className="error">{error}</p>}
 
         <div className="row wrap">
-          <label className="file-button">
+          <button
+            type="button"
+            className="file-button"
+            disabled={imgBusy || draft.images.length >= 10}
+            onClick={() => setUploader(true)}
+          >
             <ImagePlus size={17} />
             Изображение
-
-            <input
-              type="file"
-              hidden
-              disabled={imgBusy}
-              multiple
-              accept="image/png,image/jpeg,image/webp"
-              onChange={e => {
-                if (e.target.files?.length) {
-                  void addImages(e.target.files)
-                }
-                e.target.value = ""
-              }}
-            />
-          </label>
+          </button>
 
           <small>
             {draft.body.length} символов · картинку можно
             вставить Ctrl+V или перетащить сюда
           </small>
+        </div>
+
+        {uploader && (
+          <ImageUploader
+            availableSlots={10 - draft.images.length}
+            onClose={() => setUploader(false)}
+            onConfirm={async images => {
+              await addProcessed(images)
+              setUploader(false)
+            }}
+          />
+        )}
+        <div className="row wrap">
 
           <div className="spacer" />
 
