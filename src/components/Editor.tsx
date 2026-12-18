@@ -25,12 +25,18 @@ import { base64 } from "../core/crypto"
 import { processImage, type ProcessedImage } from "../core/image-processing"
 import { formatBytes, base64PayloadBytes } from "../core/storage-usage"
 import { ImageUploader } from "./ImageUploader"
+import { InkEditor } from "./ink/InkEditor"
+import { FormattingToolbar } from "./editor/FormattingToolbar"
+import { TagInput } from "./organization/TagInput"
+import { extractHashtags } from "../core/organization/tags"
+import { remarkHighlight } from "../core/editor/remark-highlight"
 
 interface Props {
   note: Note
   exists: boolean
   close: () => void
   save: (n: Note) => Promise<void>
+  allTags?: string[]
 }
 
 type Status = "saved" | "dirty" | "saving" | "error"
@@ -47,7 +53,10 @@ function normalized(draft: Note, tags: string): Note {
   return {
     ...draft,
     folder: draft.folder.trim() || "Входящие",
-    tags: parseTags(tags)
+    tags: [...new Set([
+      ...parseTags(tags),
+      ...extractHashtags(draft.body)
+    ])]
   }
 }
 
@@ -65,13 +74,17 @@ export default function Editor({
   note,
   exists,
   close,
-  save
+  save,
+  allTags = []
 }: Props) {
   const [draft, setDraft] = useState<Note>(note)
   const [tags, setTags] = useState(note.tags.join(", "))
   const [preview, setPreview] = useState(false)
   const [imgBusy, setImgBusy] = useState(false)
   const [uploader, setUploader] = useState(false)
+  const [ink, setInk] = useState(false)
+  const [inkBase, setInkBase] = useState<ImageBitmap | undefined>()
+  const bodyRef = useRef<HTMLTextAreaElement>(null)
   const [status, setStatus] = useState<Status>("saved")
   const [savedAt, setSavedAt] = useState<Date | null>(null)
   const [error, setError] = useState("")
@@ -322,11 +335,10 @@ export default function Editor({
             onChange={e => update({ folder: e.target.value })}
           />
 
-          <input
-            className="flex"
-            placeholder="Теги через запятую"
-            value={tags}
-            onChange={e => setTags(e.target.value)}
+          <TagInput
+            value={parseTags(tags)}
+            suggestions={allTags}
+            onChange={next => setTags(next.join(", "))}
           />
 
           <select
@@ -347,7 +359,7 @@ export default function Editor({
         {preview ? (
           <article className="markdown">
             <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
+              remarkPlugins={[remarkGfm, remarkHighlight]}
               skipHtml
               components={{
                 img: ({ alt }) => (
@@ -374,7 +386,16 @@ export default function Editor({
             </ReactMarkdown>
           </article>
         ) : (
+          <>
+          <FormattingToolbar
+            editorRef={bodyRef}
+            value={draft.body}
+            onChange={body => update({ body })}
+            onDraw={() => { setInkBase(undefined); setInk(true) }}
+            onImage={() => setUploader(true)}
+          />
           <textarea
+            ref={bodyRef}
             className="editor-body"
             maxLength={1000000}
             placeholder={
@@ -387,6 +408,7 @@ export default function Editor({
             spellCheck={false}
             onChange={e => update({ body: e.target.value })}
           />
+          </>
         )}
 
         <div className="images">
@@ -399,6 +421,16 @@ export default function Editor({
                 alt={image.name}
               />
 
+              <button
+                className="image-draw"
+                title="Разметить"
+                onClick={async () => {
+                  const blob = await (await fetch(
+                    `data:${image.type};base64,${image.data}`)).blob()
+                  setInkBase(await createImageBitmap(blob))
+                  setInk(true)
+                }}
+              >✎</button>
               <small className="image-size">
                 {formatBytes(base64PayloadBytes(image.data))}
               </small>
@@ -434,6 +466,19 @@ export default function Editor({
             вставить Ctrl+V или перетащить сюда
           </small>
         </div>
+
+        {ink && (
+          <InkEditor
+            baseImage={inkBase}
+            onClose={() => setInk(false)}
+            onSave={async (_doc, preview) => {
+              const file = new File([preview], "drawing.png",
+                { type: "image/png" })
+              await addImage(file)
+              setInk(false)
+            }}
+          />
+        )}
 
         {uploader && (
           <ImageUploader

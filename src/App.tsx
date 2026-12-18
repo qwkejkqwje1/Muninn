@@ -55,6 +55,9 @@ import { StorageMeter } from "./components/StorageMeter"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
 import { getStorageStats, type CloudStorageStats } from "./core/cloud-client"
 import { processImage } from "./core/image-processing"
+import { FolderTree } from "./components/organization/FolderTree"
+import { buildFolderTree, belongsToFolder } from "./core/organization/folders"
+import { collectTagStatistics } from "./core/organization/tags"
 
 import {
   backup,
@@ -476,7 +479,7 @@ function Workspace({
       return false
     }
 
-    if (folder && (n.folder || "Входящие") !== folder) {
+    if (folder && !belongsToFolder(n.folder || "Входящие", folder)) {
       return false
     }
 
@@ -711,19 +714,18 @@ function Workspace({
         </nav>
 
         <div className="section-label">Папки</div>
-
+        <FolderTree
+          nodes={buildFolderTree(active)}
+          selected={folder || null}
+          onSelect={f => { go("cards"); setFolder(f) }}
+        />
+        <div className="section-label">Теги</div>
         <nav>
-          {folders.map(f => (
-            <button
-              key={f}
-              className={folder === f ? "nav-active" : ""}
-              onClick={() => {
-                go("cards")
-                setFolder(f)
-              }}
-            >
-              <Folder size={16} />
-              {f}
+          {collectTagStatistics(active).slice(0, 20).map(t => (
+            <button key={t.name} onClick={() => {
+              go("cards"); setQuery("#" + t.name)
+            }}>
+              #{t.name} <span className="badge">{t.count}</span>
             </button>
           ))}
         </nav>
@@ -1141,7 +1143,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.1.4-alpha · Cloud Storage v2</p>
+                <p>Версия 0.1.5-alpha · Organization & Ink</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
@@ -1197,6 +1199,7 @@ function Workspace({
 
       {editor && (
         <Editor
+        allTags={collectTagStatistics(active).map(t => t.name)}
           note={editor}
           exists={vault.notes.some(n => n.id === editor.id)}
           close={() => setEditor(null)}

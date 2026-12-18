@@ -371,7 +371,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.1.4-alpha · Облачное хранилище
+          Muninn 0.1.5-alpha · Облачное хранилище
         </small>
       </form>
     </main>

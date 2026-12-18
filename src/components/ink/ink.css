@@ -1,0 +1,265 @@
+.ink-editor {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+
+  display: flex;
+  flex-direction: column;
+
+  height: 100dvh;
+
+  background: var(--bg, #18181b);
+  color: var(--text, #f4f4f5);
+
+  overscroll-behavior: contain;
+}
+
+.ink-editor button,
+.ink-editor select {
+  min-height: 42px;
+
+  padding: 8px 12px;
+
+  border: 1px solid
+    color-mix(
+      in srgb,
+      currentColor 13%,
+      transparent
+    );
+
+  background:
+    color-mix(
+      in srgb,
+      currentColor 5%,
+      transparent
+    );
+
+  border-radius: 12px;
+
+  color: inherit;
+  font: inherit;
+
+  cursor: pointer;
+}
+
+.ink-editor select option {
+  color: CanvasText;
+  background: Canvas;
+}
+
+.ink-editor button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ink-editor button[aria-pressed="true"] {
+  outline: 2px solid
+    var(--accent, #77aaff);
+
+  outline-offset: 2px;
+}
+
+.ink-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  padding: 12px 16px;
+  padding-top:
+    max(12px, env(safe-area-inset-top));
+}
+
+.ink-editor .ink-save {
+  background: #4978dd;
+  color: white;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.ink-toolbar {
+  display: flex;
+  gap: 8px;
+
+  padding: 8px 16px 12px;
+
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.ink-toolbar button {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+
+  flex: 0 0 auto;
+}
+
+.ink-toolbar button span {
+  font-size: 23px;
+  line-height: 1;
+}
+
+.ink-toolbar button small {
+  font-size: 11px;
+}
+
+.ink-workspace {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  flex: 1;
+
+  min-height: 0;
+  min-width: 0;
+
+  padding: 12px;
+  overflow: hidden;
+
+  background:
+    color-mix(
+      in srgb,
+      currentColor 6%,
+      transparent
+    );
+}
+
+.ink-canvas {
+  display: block;
+
+  width: auto;
+  height: auto;
+
+  max-width: 100%;
+  max-height: 100%;
+
+  object-fit: contain;
+
+  border-radius: 8px;
+
+  box-shadow:
+    0 6px 24px rgb(0 0 0 / 12%);
+
+  touch-action: none;
+
+  user-select: none;
+  -webkit-user-select: none;
+
+  cursor: crosshair;
+}
+
+.ink-controls {
+  display: grid;
+  gap: 12px;
+
+  padding: 12px 16px;
+
+  padding-bottom:
+    max(
+      12px,
+      env(safe-area-inset-bottom)
+    );
+}
+
+.ink-colors {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  padding: 5px 4px;
+
+  overflow-x: auto;
+}
+
+.ink-editor .ink-colors button {
+  flex: 0 0 32px;
+
+  width: 32px;
+  height: 32px;
+
+  min-height: 32px;
+
+  padding: 0;
+
+  border-radius: 50%;
+
+  border: 1px solid #8888;
+}
+
+.ink-colors input[type="color"] {
+  flex: 0 0 40px;
+
+  width: 40px;
+  height: 36px;
+
+  border: 0;
+  background: transparent;
+}
+
+.ink-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+
+  font-size: 13px;
+}
+
+.ink-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ink-options input[type="range"] {
+  width: 140px;
+}
+
+.ink-history {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ink-error {
+  color: #f87171;
+
+  padding: 8px 16px;
+  font-size: 14px;
+}
+
+@media (max-width: 600px) {
+  .ink-header {
+    padding-inline: 10px;
+  }
+
+  .ink-toolbar {
+    padding-inline: 10px;
+  }
+
+  .ink-workspace {
+    padding: 6px;
+  }
+
+  .ink-controls {
+    padding-inline: 10px;
+    gap: 8px;
+  }
+
+  .ink-editor button {
+    font-size: 13px;
+  }
+
+  .ink-options input[type="range"] {
+    width: 100px;
+  }
+
+  .ink-history {
+    flex-wrap: nowrap;
+  }
+
+  .ink-history button {
+    flex: 1;
+    padding-inline: 6px;
+  }
+}
