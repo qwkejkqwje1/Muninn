@@ -1,0 +1,299 @@
+import {
+  envelopeSchema,
+  type Envelope
+} from "./crypto"
+
+export type CloudStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "saving"
+  | "saved"
+  | "offline"
+  | "conflict"
+  | "error"
+
+export interface CloudHead {
+  exists: boolean
+  snapshotId: string | null
+  revision: number | null
+  savedAt: number | null
+}
+
+export interface CloudVault {
+  exists: boolean
+  snapshotId: string | null
+  envelope: Envelope | null
+  savedAt?: number
+}
+
+export interface SaveResponse {
+  ok: boolean
+  snapshotId: string
+  revision: number
+  savedAt: number
+  encryptedSize: number
+}
+
+export class CloudError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public readonly status: number
+  ) {
+    super(message)
+
+    this.name = "CloudError"
+  }
+}
+
+let accessToken: string | null = null
+
+let cloudStatus: CloudStatus = "disconnected"
+
+const listeners = new Set<
+  (status: CloudStatus) => void
+>()
+
+export function setCloudStatus(
+  status: CloudStatus
+) {
+  cloudStatus = status
+
+  for (const listener of listeners) {
+    listener(status)
+  }
+}
+
+export function getCloudStatus() {
+  return cloudStatus
+}
+
+export function subscribeCloudStatus(
+  listener: (status: CloudStatus) => void
+) {
+  listeners.add(listener)
+
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export function disconnectCloud() {
+  accessToken = null
+
+  setCloudStatus("disconnected")
+}
+
+export function hasCloudAccess() {
+  return accessToken !== null
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<T> {
+  if (!accessToken) {
+    throw new CloudError(
+      "Сервер не подключён.",
+      "NO_ACCESS",
+      401
+    )
+  }
+
+  const headers = new Headers(init.headers)
+
+  headers.set(
+    "Authorization",
+    "Bearer " + accessToken
+  )
+
+  headers.set(
+    "Accept",
+    "application/json"
+  )
+
+  const controller = new AbortController()
+
+  const timeout = window.setTimeout(
+    () => controller.abort(),
+    60000
+  )
+
+  try {
+    const response = await fetch(path, {
+      ...init,
+      headers,
+
+      mode: "same-origin",
+
+      credentials: "omit",
+
+      redirect: "error",
+
+      cache: "no-store",
+
+      referrerPolicy: "no-referrer",
+
+      signal: controller.signal
+    })
+
+    let result: unknown
+
+    try {
+      result = await response.json()
+    } catch {
+      throw new CloudError(
+        "Сервер вернул некорректный ответ.",
+        "INVALID_RESPONSE",
+        response.status
+      )
+    }
+
+    if (!response.ok) {
+      const error = result as {
+        message?: string
+        code?: string
+      }
+
+      if (response.status === 409) {
+        setCloudStatus("conflict")
+      } else {
+        setCloudStatus("error")
+      }
+
+      throw new CloudError(
+        error.message || "Ошибка Cloud API.",
+        error.code || "UNKNOWN",
+        response.status
+      )
+    }
+
+    return result as T
+  } catch (error) {
+    if (error instanceof CloudError) {
+      throw error
+    }
+
+    setCloudStatus(
+      navigator.onLine ? "error" : "offline"
+    )
+
+    throw new CloudError(
+      "Нет подтверждения от облака. " +
+      "Не закрывайте приложение до проверки сохранения.",
+
+      "NETWORK_ERROR",
+
+      0
+    )
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+
+export async function connectCloud(
+  token: string
+): Promise<CloudHead> {
+  accessToken = token.trim()
+
+  setCloudStatus("connecting")
+
+  try {
+    const head = await request<CloudHead>(
+      "/api/v1/head"
+    )
+
+    setCloudStatus("connected")
+
+    return head
+  } catch (error) {
+    accessToken = null
+
+    setCloudStatus("error")
+
+    throw error
+  }
+}
+
+export async function getCloudHead() {
+  return request<CloudHead>("/api/v1/head")
+}
+
+export async function loadCloudVault():
+  Promise<CloudVault> {
+  const data = await request<CloudVault>(
+    "/api/v1/vault"
+  )
+
+  if (data.exists) {
+    if (!data.snapshotId || !data.envelope) {
+      throw new CloudError(
+        "Неполный ответ сервера.",
+        "INVALID_VAULT",
+        500
+      )
+    }
+
+    data.envelope = envelopeSchema.parse(
+      data.envelope
+    )
+  } else if (
+    data.envelope !== null ||
+    data.snapshotId !== null
+  ) {
+    throw new CloudError(
+      "Несогласованное состояние сервера.",
+      "INVALID_VAULT",
+      500
+    )
+  }
+
+  setCloudStatus("connected")
+
+  return data
+}
+
+export async function saveCloudVault(
+  envelope: Envelope,
+  parent: string | null
+): Promise<SaveResponse> {
+  const validated = envelopeSchema.parse(
+    envelope
+  )
+
+  setCloudStatus("saving")
+
+  const result = await request<SaveResponse>(
+    "/api/v1/vault",
+    {
+      method: "PUT",
+
+      headers: {
+        "Content-Type": "application/json",
+
+        "X-Muninn-Parent": parent ?? "ROOT"
+      },
+
+      body: JSON.stringify(validated)
+    }
+  )
+
+  if (
+    !result.ok ||
+    !result.snapshotId ||
+    result.revision !== validated.revision
+  ) {
+    setCloudStatus("error")
+
+    throw new CloudError(
+      "Сервер не подтвердил ревизию.",
+      "SAVE_UNCONFIRMED",
+      500
+    )
+  }
+
+  setCloudStatus("saved")
+
+  return result
+}

@@ -1,0 +1,629 @@
+const MAX_BYTES = 24 * 1024 * 1024
+
+const ROOT_SNAPSHOT = "ROOT"
+
+const encoder = new TextEncoder()
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const BASE64_PATTERN =
+  /^[A-Za-z0-9+/]+={0,2}$/
+
+function json(data, status = 200, additional = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store, private",
+      "Pragma": "no-cache",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      ...additional
+    }
+  })
+}
+
+function failure(status, code, message) {
+  return json({
+    ok: false,
+    code,
+    message
+  }, status)
+}
+
+async function digest(bytes) {
+  return new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes)
+  )
+}
+
+async function sha256(bytes) {
+  const hash = await digest(bytes)
+
+  return Array.from(hash)
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("")
+}
+
+async function authorized(request, env) {
+  const header = request.headers.get("Authorization")
+
+  if (!header?.startsWith("Bearer ")) {
+    return false
+  }
+
+  if (
+    !env.MUNINN_ACCESS_TOKEN ||
+    env.MUNINN_ACCESS_TOKEN.length < 40
+  ) {
+    return false
+  }
+
+  const provided = header.slice(7)
+
+  if (provided.length > 256) {
+    return false
+  }
+
+  const actual = await digest(
+    encoder.encode(provided)
+  )
+
+  const expected = await digest(
+    encoder.encode(env.MUNINN_ACCESS_TOKEN)
+  )
+
+  return crypto.subtle.timingSafeEqual(
+    actual,
+    expected
+  )
+}
+
+function hasExactKeys(value, allowed) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    return false
+  }
+
+  const keys = Object.keys(value)
+
+  return (
+    keys.length === allowed.length &&
+    keys.every(key => allowed.includes(key))
+  )
+}
+
+function validBase64(value, maxLength) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maxLength &&
+    value.length % 4 === 0 &&
+    BASE64_PATTERN.test(value)
+  )
+}
+
+function validBox(box, wrappedKey = false) {
+  if (!hasExactKeys(box, ["iv", "cipher"])) {
+    return false
+  }
+
+  if (
+    !validBase64(box.iv, 16) ||
+    box.iv.length !== 16
+  ) {
+    return false
+  }
+
+  try {
+    if (atob(box.iv).length !== 12) {
+      return false
+    }
+  } catch {
+    return false
+  }
+
+  if (!validBase64(box.cipher, MAX_BYTES)) {
+    return false
+  }
+
+  if (wrappedKey) {
+    try {
+      return atob(box.cipher).length === 48
+    } catch {
+      return false
+    }
+  }
+
+  return box.cipher.length >= 24
+}
+
+function validEnvelope(value) {
+  if (
+    !hasExactKeys(value, [
+      "format",
+      "vaultId",
+      "revision",
+      "kdf",
+      "iterations",
+      "salt",
+      "passwordBox",
+      "recoveryBox",
+      "dataBox"
+    ])
+  ) {
+    return false
+  }
+
+  if (value.format !== "muninn-v1") {
+    return false
+  }
+
+  if (
+    typeof value.vaultId !== "string" ||
+    !UUID_PATTERN.test(value.vaultId)
+  ) {
+    return false
+  }
+
+  if (
+    !Number.isSafeInteger(value.revision) ||
+    value.revision < 1 ||
+    value.revision > 1000000000
+  ) {
+    return false
+  }
+
+  if (
+    value.kdf !== "PBKDF2-SHA256" ||
+    value.iterations !== 600000
+  ) {
+    return false
+  }
+
+  if (!validBase64(value.salt, 24)) {
+    return false
+  }
+
+  try {
+    if (atob(value.salt).length !== 16) {
+      return false
+    }
+  } catch {
+    return false
+  }
+
+  return (
+    validBox(value.passwordBox, true) &&
+    validBox(value.recoveryBox, true) &&
+    validBox(value.dataBox)
+  )
+}
+
+
+// Хранилище шифротекста: R2, если подключён биндинг VAULT как R2,
+// иначе Workers KV (тот же интерфейс get/put/delete по ключу).
+// R2 требует активации в дашборде Cloudflare; KV работает сразу.
+// Формат объектов и клиента от выбора не зависят.
+async function vaultGet(env, key) {
+  const value = await env.VAULT.get(key, "arrayBuffer").catch(() =>
+    env.VAULT.get(key)
+  )
+  if (!value) return null
+  if (value instanceof ArrayBuffer) return value
+  if (typeof value.arrayBuffer === "function") return value.arrayBuffer()
+  return null
+}
+
+async function vaultPut(env, key, bytes) {
+  try {
+    await env.VAULT.put(key, bytes, {
+      httpMetadata: { contentType: "application/json" }
+    })
+  } catch {
+    await env.VAULT.put(key, bytes)
+  }
+}
+
+async function vaultDelete(env, key) {
+  await env.VAULT.delete(key)
+}
+
+async function latestSnapshot(env) {
+  return env.DB.prepare(`
+    SELECT
+      snapshot_id,
+      vault_id,
+      revision,
+      object_key,
+      encrypted_size,
+      content_sha256,
+      created_at
+    FROM cloud_snapshots
+    ORDER BY sequence DESC
+    LIMIT 1
+  `).first()
+}
+
+async function getVault(env) {
+  const current = await latestSnapshot(env)
+
+  if (!current) {
+    return json({
+      ok: true,
+      exists: false,
+      snapshotId: null,
+      envelope: null
+    })
+  }
+
+  const bytes = await vaultGet(env, current.object_key)
+
+  if (!bytes) {
+    return failure(
+      503,
+      "OBJECT_MISSING",
+      "Объект хранилища недоступен."
+    )
+  }
+
+  const checksum = await sha256(bytes)
+
+  if (checksum !== current.content_sha256) {
+    return failure(
+      503,
+      "INTEGRITY_ERROR",
+      "Ошибка проверки целостности."
+    )
+  }
+
+  const envelope = JSON.parse(
+    new TextDecoder().decode(bytes)
+  )
+
+  if (!validEnvelope(envelope)) {
+    return failure(
+      503,
+      "INVALID_OBJECT",
+      "Некорректный формат объекта."
+    )
+  }
+
+  return json({
+    ok: true,
+    exists: true,
+    snapshotId: current.snapshot_id,
+    savedAt: current.created_at,
+    envelope
+  })
+}
+
+async function getHead(env) {
+  const current = await latestSnapshot(env)
+
+  return json({
+    ok: true,
+    exists: Boolean(current),
+
+    snapshotId:
+      current?.snapshot_id ?? null,
+
+    revision:
+      current?.revision ?? null,
+
+    savedAt:
+      current?.created_at ?? null
+  })
+}
+
+async function readLimitedBody(request) {
+  const length = Number(
+    request.headers.get("Content-Length")
+  )
+
+  if (length && length > MAX_BYTES) {
+    throw new RangeError("TOO_LARGE")
+  }
+
+  if (!request.body) {
+    throw new Error("EMPTY_BODY")
+  }
+
+  const reader = request.body.getReader()
+
+  const chunks = []
+
+  let size = 0
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+
+      if (done) break
+
+      size += value.byteLength
+
+      if (size > MAX_BYTES) {
+        await reader.cancel()
+        throw new RangeError("TOO_LARGE")
+      }
+
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+
+  const result = new Uint8Array(size)
+
+  let position = 0
+
+  for (const chunk of chunks) {
+    result.set(chunk, position)
+    position += chunk.length
+  }
+
+  return result
+}
+
+async function saveVault(request, env) {
+  const contentType =
+    request.headers.get("Content-Type") || ""
+
+  if (!contentType.includes("application/json")) {
+    return failure(
+      415,
+      "INVALID_CONTENT_TYPE",
+      "Ожидался JSON."
+    )
+  }
+
+  const parent = request.headers.get(
+    "X-Muninn-Parent"
+  )
+
+  if (
+    !parent ||
+    (parent !== ROOT_SNAPSHOT &&
+      !UUID_PATTERN.test(parent))
+  ) {
+    return failure(
+      400,
+      "INVALID_PARENT",
+      "Не указана предыдущая версия."
+    )
+  }
+
+  let bytes
+  let envelope
+
+  try {
+    bytes = await readLimitedBody(request)
+
+    envelope = JSON.parse(
+      new TextDecoder("utf-8", {
+        fatal: true
+      }).decode(bytes)
+    )
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return failure(
+        413,
+        "TOO_LARGE",
+        "Превышен размер облачного снимка."
+      )
+    }
+
+    return failure(
+      400,
+      "INVALID_JSON",
+      "Некорректные данные."
+    )
+  }
+
+  if (!validEnvelope(envelope)) {
+    return failure(
+      400,
+      "INVALID_ENVELOPE",
+      "Данные не соответствуют формату Muninn."
+    )
+  }
+
+  const current = await latestSnapshot(env)
+
+  const currentId =
+    current?.snapshot_id ?? ROOT_SNAPSHOT
+
+  if (parent !== currentId) {
+    return failure(
+      409,
+      "REVISION_CONFLICT",
+      "Хранилище изменено на другом устройстве."
+    )
+  }
+
+  if (current) {
+    if (current.vault_id !== envelope.vaultId) {
+      return failure(
+        409,
+        "VAULT_MISMATCH",
+        "Это другое хранилище."
+      )
+    }
+
+    if (envelope.revision !== current.revision + 1) {
+      return failure(
+        409,
+        "INVALID_REVISION",
+        "Неверная ревизия."
+      )
+    }
+  }
+
+  const snapshotId = crypto.randomUUID()
+
+  const storedBytes = encoder.encode(
+    JSON.stringify(envelope)
+  )
+
+  const checksum = await sha256(storedBytes)
+
+  const objectKey =
+    `vaults/${envelope.vaultId}/` +
+    `snapshots/${snapshotId}.json`
+
+  const now = Date.now()
+
+  await vaultPut(env, objectKey, storedBytes)
+
+  let result
+
+  try {
+    result = await env.DB.prepare(`
+      INSERT INTO cloud_snapshots (
+        snapshot_id,
+        parent_id,
+        vault_id,
+        revision,
+        object_key,
+        encrypted_size,
+        content_sha256,
+        created_at
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE COALESCE(
+        (
+          SELECT snapshot_id
+          FROM cloud_snapshots
+          ORDER BY sequence DESC
+          LIMIT 1
+        ),
+        'ROOT'
+      ) = ?
+      ON CONFLICT(parent_id) DO NOTHING
+    `).bind(
+      snapshotId,
+      parent,
+      envelope.vaultId,
+      envelope.revision,
+      objectKey,
+      storedBytes.byteLength,
+      checksum,
+      now,
+      parent
+    ).run()
+  } catch {
+    // Не удаляем объект при неопределённом результате
+    // транзакции D1: запись могла успешно зафиксироваться.
+    return failure(
+      503,
+      "COMMIT_UNCERTAIN",
+      "Не удалось подтвердить сохранение. " +
+      "Проверьте последнюю облачную версию."
+    )
+  }
+
+  if (result.meta.changes !== 1) {
+    // Этот объект не был опубликован в D1.
+    await vaultDelete(env, objectKey).catch(() => {})
+
+    return failure(
+      409,
+      "REVISION_CONFLICT",
+      "Другое устройство уже сохранило изменения."
+    )
+  }
+
+  return json({
+    ok: true,
+    snapshotId,
+    revision: envelope.revision,
+    savedAt: now,
+    encryptedSize: storedBytes.byteLength
+  }, 201)
+}
+
+async function api(request, env) {
+  const url = new URL(request.url)
+
+  const origin = request.headers.get("Origin")
+
+  if (origin && origin !== url.origin) {
+    return failure(
+      403,
+      "ORIGIN_DENIED",
+      "Запрос отклонён."
+    )
+  }
+
+  if (
+    request.headers.get("Sec-Fetch-Site") === "cross-site"
+  ) {
+    return failure(
+      403,
+      "CROSS_SITE_DENIED",
+      "Запрос отклонён."
+    )
+  }
+
+  if (!await authorized(request, env)) {
+    return failure(
+      401,
+      "UNAUTHORIZED",
+      "Нет доступа к серверу."
+    )
+  }
+
+  if (
+    url.pathname === "/api/v1/head" &&
+    request.method === "GET"
+  ) {
+    return getHead(env)
+  }
+
+  if (
+    url.pathname === "/api/v1/vault" &&
+    request.method === "GET"
+  ) {
+    return getVault(env)
+  }
+
+  if (
+    url.pathname === "/api/v1/vault" &&
+    request.method === "PUT"
+  ) {
+    return saveVault(request, env)
+  }
+
+  return failure(
+    404,
+    "NOT_FOUND",
+    "Метод API не найден."
+  )
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await api(request, env)
+      } catch {
+        return failure(
+          500,
+          "SERVER_ERROR",
+          "Внутренняя ошибка облачного хранилища."
+        )
+      }
+    }
+
+    return env.ASSETS.fetch(request)
+  }
+}

@@ -49,10 +49,8 @@ import {
   MAX_DATA_BYTES
 } from "./core/crypto"
 
-import {
-  storage,
-  requestPersistence
-} from "./core/storage"
+import { storage } from "./core/storage"
+import CloudIndicator from "./components/CloudIndicator"
 
 import {
   backup,
@@ -109,8 +107,8 @@ export default function App() {
       .then(setExisting)
       .catch(() => {
         setFatal(
-          "Не удалось прочитать IndexedDB. " +
-          "Не очищайте данные браузера."
+          "Не удалось загрузить облачное хранилище. " +
+          "Проверьте интернет и обновите страницу."
         )
       })
       .finally(() => setLoading(false))
@@ -720,10 +718,7 @@ function Workspace({
         </nav>
 
         <div className="sidebar-footer">
-          <small>
-            <ShieldCheck size={14} />
-            {busy ? "Сохранение…" : "Локальное шифрование"}
-          </small>
+          <CloudIndicator />
 
           <button disabled={busy} onClick={lock}>
             <LockKeyhole size={17} />
@@ -1113,29 +1108,18 @@ function Workspace({
                   Экспорт в Obsidian
                 </button>
 
-                <button
-                  className="outlined full"
-                  onClick={async () => {
-                    const persisted = await requestPersistence()
-
-                    alert(persisted
-                      ? "Браузер предоставил постоянное хранение."
-                      : "Браузер не гарантирует постоянное хранение.")
-                  }}
-                >
-                  Проверить постоянное хранение
-                </button>
               </section>
 
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.1.1-alpha</p>
+                <p>Версия 0.1.2-alpha · Cloud Vault</p>
                 <p>Формат данных: Muninn v1</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
                 <p className="muted">
-                  Локальный режим. Без аналитики,
+                  Облачный режим: на сервере только
+                  зашифрованные данные. Без аналитики,
                   рекламных SDK и внешних CDN.
                 </p>
               </section>
@@ -1149,7 +1133,7 @@ function Workspace({
 
               <p>
                 Начните с первой заметки.
-                Данные останутся на вашем устройстве.
+                Данные зашифрованы и хранятся в вашем облаке.
               </p>
 
               <button className="primary" onClick={create}>

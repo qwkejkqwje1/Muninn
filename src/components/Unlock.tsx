@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import {
   LockKeyhole,
   ShieldCheck,
@@ -13,10 +13,8 @@ import {
   type Envelope
 } from "../core/crypto"
 
-import {
-  storage,
-  requestPersistence
-} from "../core/storage"
+import { storage } from "../core/storage"
+import { storage as localStorageAdapter } from "../core/storage-v1-local"
 
 interface Props {
   existing: Envelope | null
@@ -45,6 +43,30 @@ export default function Unlock({
   const [confirmed, setConfirmed] = useState(false)
 
   const source = imported ?? existing
+
+  const [localVault, setLocalVault] =
+    useState<Envelope | null>(null)
+
+  useEffect(() => {
+    if (existing) return
+    localStorageAdapter.read()
+      .then(setLocalVault)
+      .catch(() => setLocalVault(null))
+  }, [existing])
+
+  async function migrateLocal() {
+    if (!localVault || busy) return
+    setBusy(true)
+    setError("")
+    try {
+      // Шифротекст переезжает как есть: пароль и ключи не меняются.
+      await storage.write(localVault, null)
+      location.reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось перенести хранилище.")
+      setBusy(false)
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -96,7 +118,7 @@ export default function Unlock({
 
           if (replacing && !confirm(
             "Резервная копия заменит текущее хранилище " +
-            "на этом устройстве. Данные, которых нет в копии, " +
+            "в облаке. Данные, которых нет в копии, " +
             "будут потеряны. Продолжить?"
           )) {
             setError("Импорт отменён. Текущее хранилище не изменено.")
@@ -110,7 +132,6 @@ export default function Unlock({
           )
         }
 
-        void requestPersistence()
         onOpen(opened)
       }
     } catch (e) {
@@ -139,12 +160,11 @@ export default function Unlock({
 
     try {
       await storage.write(pending.session.envelope, null)
-      void requestPersistence()
       onOpen(pending.session)
     } catch {
       setError(
-        "Не удалось создать локальную базу. " +
-        "Проверьте разрешения и свободное место."
+        "Не удалось сохранить хранилище в облако. " +
+        "Проверьте интернет и ключ доступа."
       )
     } finally {
       setBusy(false)
@@ -319,6 +339,17 @@ export default function Unlock({
           </button>
         )}
 
+        {!existing && localVault && !imported && (
+          <button
+            type="button"
+            className="outlined full"
+            disabled={busy}
+            onClick={migrateLocal}
+          >
+            Перенести локальное хранилище в облако
+          </button>
+        )}
+
         {(
           <label className="file-button">
             <Upload size={16} />
@@ -341,7 +372,7 @@ export default function Unlock({
         {imported && existing && (
           <small>
             После проверки пароля копия заменит текущее
-            хранилище на этом устройстве.
+            хранилище в облаке.
           </small>
         )}
 
@@ -360,7 +391,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.1.1-alpha · Только локальные данные
+          Muninn 0.1.2-alpha · Облачное хранилище
         </small>
       </form>
     </main>

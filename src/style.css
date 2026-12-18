@@ -927,3 +927,24 @@ progress {
   white-space: nowrap;
   opacity: .7;
 }
+
+.cloud-gate { max-width: 430px; }
+.cloud-caption, .cloud-privacy, .cloud-indicator {
+  display: flex; align-items: center; gap: 8px;
+}
+.cloud-caption { justify-content: center; color: var(--accent); font-size: 14px; }
+.cloud-privacy { justify-content: center; color: var(--muted); font-size: 12px; }
+.cloud-indicator {
+  margin: 8px 0; padding: 10px 12px; border-radius: 12px;
+  font-size: 12px; line-height: 1.4;
+}
+.cloud-indicator.connected, .cloud-indicator.success {
+  color: #72d7a6; background: rgba(70,190,130,.08);
+}
+.cloud-indicator.loading { color: #8ebaff; background: rgba(90,150,255,.08); }
+.cloud-indicator.warning { color: #e7be70; background: rgba(235,175,70,.08); }
+.cloud-indicator.error-state { color: #fa889b; background: rgba(255,90,120,.08); }
+.cloud-indicator.inactive { color: var(--muted); }
+.spin { animation: muninn-spin .9s linear infinite; }
+@keyframes muninn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

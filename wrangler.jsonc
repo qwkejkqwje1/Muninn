@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "muninn",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2025-06-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "muninn-db",
+      "database_id": "6ffadc57-b641-48f8-b8f8-5670159bedd6",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "VAULT",
+      "id": "61e6a145915b48a881eaaee5e3d3404d"
+    }
+  ],
+  "observability": {
+    "enabled": false
+  }
+}
