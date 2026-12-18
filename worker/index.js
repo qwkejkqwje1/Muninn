@@ -562,12 +562,16 @@ async function getStorageStats(env) {
   const accountedBytes = Number(row?.accounted_bytes ?? 0)
   const activeBytes = Number(row?.active_bytes ?? 0)
   const objectCount = Number(row?.object_count ?? 0)
+  const obj = await env.DB.prepare(
+    "SELECT COUNT(*) AS c, COALESCE(SUM(encrypted_size),0) AS b FROM cloud_objects"
+  ).first().catch(() => null)
   const budget = Number(env.MUNINN_STORAGE_BUDGET_BYTES)
   return json({ ok: true, stats: {
     provider: env.MUNINN_STORAGE_PROVIDER === "r2" ? "r2" : "kv",
     activeBytes,
     historyBytes: Math.max(0, accountedBytes - activeBytes),
-    accountedBytes, objectCount,
+    accountedBytes: accountedBytes + Number(obj?.b ?? 0),
+    objectCount: objectCount + Number(obj?.c ?? 0),
     appBudgetBytes: Number.isSafeInteger(budget) && budget > 0 ? budget : null,
     measuredAt: Date.now()
   }})
@@ -585,6 +589,95 @@ async function pruneHistory(env, keep = 3) {
       "DELETE FROM cloud_snapshots WHERE snapshot_id = ?"
     ).bind(row.snapshot_id).run().catch(() => {})
   }
+}
+
+
+const OBJECT_ID = /^[A-Za-z0-9-]{1,80}$/
+const KINDS = ["header","manifest","note","attachment"]
+
+async function getHead2(env) {
+  const row = await env.DB.prepare(
+    "SELECT manifest_id, generation, saved_at FROM cloud_head WHERE id = 1"
+  ).first()
+  return json({ ok: true, exists: Boolean(row),
+    manifestId: row?.manifest_id ?? null,
+    generation: row?.generation ?? null,
+    savedAt: row?.saved_at ?? null })
+}
+
+async function putObject(request, env, id) {
+  const kind = request.headers.get("X-Muninn-Kind") || ""
+  if (!OBJECT_ID.test(id) || !KINDS.includes(kind))
+    return failure(400, "INVALID_OBJECT", "Некорректный объект.")
+  let bytes
+  try { bytes = await readLimitedBody(request) }
+  catch { return failure(413, "TOO_LARGE", "Объект слишком большой.") }
+  const checksum = await sha256(bytes)
+  const existing = await env.DB.prepare(
+    "SELECT content_sha256 FROM cloud_objects WHERE object_id = ?"
+  ).bind(id).first()
+  if (existing && existing.content_sha256 !== checksum && kind !== "header")
+    return failure(409, "OBJECT_CONFLICT", "Объект уже существует с другим содержимым.")
+  if (!existing || kind === "header") {
+    await vaultPut(env, "objects/" + id, new Uint8Array(bytes))
+    await env.DB.prepare(`INSERT INTO cloud_objects
+      (object_id, kind, encrypted_size, content_sha256, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(object_id) DO UPDATE SET
+        encrypted_size = excluded.encrypted_size,
+        content_sha256 = excluded.content_sha256`)
+      .bind(id, kind, bytes.byteLength, checksum, Date.now()).run()
+  }
+  return json({ ok: true, objectId: id, size: bytes.byteLength }, 201)
+}
+
+async function getObject(env, id) {
+  if (!OBJECT_ID.test(id))
+    return failure(400, "INVALID_OBJECT", "Некорректный объект.")
+  const row = await env.DB.prepare(
+    "SELECT content_sha256 FROM cloud_objects WHERE object_id = ?"
+  ).bind(id).first()
+  if (!row) return failure(404, "NOT_FOUND", "Объект не найден.")
+  const bytes = await vaultGet(env, "objects/" + id)
+  if (!bytes) return failure(503, "OBJECT_MISSING", "Объект недоступен.")
+  if (await sha256(bytes) !== row.content_sha256)
+    return failure(503, "INTEGRITY_ERROR", "Ошибка проверки целостности.")
+  return new Response(bytes, { headers: {
+    "Content-Type": "application/octet-stream",
+    "Cache-Control": "no-store, private",
+    "X-Content-Type-Options": "nosniff"
+  }})
+}
+
+async function publishHead(request, env) {
+  let body
+  try { body = await request.json() } catch {
+    return failure(400, "INVALID_JSON", "Некорректные данные.")
+  }
+  const { expectedManifestId, manifestId, generation } = body ?? {}
+  if (!OBJECT_ID.test(manifestId || "") ||
+      !(expectedManifestId === null || OBJECT_ID.test(expectedManifestId || "")) ||
+      !Number.isSafeInteger(generation) || generation < 1)
+    return failure(400, "INVALID_PUBLISH", "Некорректная публикация.")
+  const manifest = await env.DB.prepare(
+    "SELECT object_id FROM cloud_objects WHERE object_id = ? AND kind = 'manifest'"
+  ).bind(manifestId).first()
+  if (!manifest) return failure(400, "MANIFEST_MISSING", "Манифест не загружен.")
+  const now = Date.now()
+  let result
+  if (expectedManifestId === null) {
+    result = await env.DB.prepare(`INSERT INTO cloud_head
+      (id, manifest_id, generation, saved_at) VALUES (1, ?, ?, ?)
+      ON CONFLICT(id) DO NOTHING`).bind(manifestId, generation, now).run()
+  } else {
+    result = await env.DB.prepare(`UPDATE cloud_head
+      SET manifest_id = ?, generation = ?, saved_at = ?
+      WHERE id = 1 AND manifest_id = ?`)
+      .bind(manifestId, generation, now, expectedManifestId).run()
+  }
+  if (result.meta.changes !== 1)
+    return failure(409, "REVISION_CONFLICT", "Хранилище изменено на другом устройстве.")
+  return json({ ok: true, manifestId, generation, savedAt: now })
 }
 
 async function api(request, env) {
@@ -632,6 +725,15 @@ async function api(request, env) {
     return getVault(env)
   }
 
+  if (url.pathname === "/api/v1/head2" && request.method === "GET")
+    return getHead2(env)
+  if (url.pathname === "/api/v1/publish" && request.method === "POST")
+    return publishHead(request, env)
+  if (url.pathname.startsWith("/api/v1/objects/")) {
+    const id = decodeURIComponent(url.pathname.slice(16))
+    if (request.method === "PUT") return putObject(request, env, id)
+    if (request.method === "GET") return getObject(env, id)
+  }
   if (
     url.pathname === "/api/v1/storage" &&
     request.method === "GET"

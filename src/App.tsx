@@ -49,7 +49,7 @@ import {
   MAX_DATA_BYTES
 } from "./core/crypto"
 
-import { storage } from "./core/storage"
+import { loadHeader, persistV2 } from "./core/vault-v2"
 import CloudIndicator from "./components/CloudIndicator"
 import { StorageMeter } from "./components/StorageMeter"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
@@ -107,7 +107,7 @@ export default function App() {
       return
     }
 
-    storage.read()
+    loadHeader()
       .then(setExisting)
       .catch(() => {
         setFatal(
@@ -347,15 +347,7 @@ function Workspace({
       const before = sessionRef.current
       const nextVault = transform(before.vault)
 
-      const next = await encryptVault(
-        before,
-        nextVault
-      )
-
-      await storage.write(
-        next.envelope,
-        before.envelope.revision
-      )
+      const next = await persistV2(before, nextVault)
 
       sessionRef.current = next
       setSession(next)
@@ -740,8 +732,8 @@ function Workspace({
           <StorageMeter
             compact
             usedBytes={size}
-            limitBytes={MAX_DATA_BYTES}
-            title="Хранилище"
+            limitBytes={800_000_000}
+            title="Облако (KV)"
             onManage={() => { setPage("settings"); setDrawer(false) }}
           />
           <CloudIndicator />
@@ -1088,10 +1080,10 @@ function Workspace({
                 <h3>Данные и переносимость</h3>
 
                 <StorageMeter
-                  usedBytes={size}
-                  limitBytes={MAX_DATA_BYTES}
-                  title="Данные хранилища (формат v1)"
-                  description="Лимит единого зашифрованного снимка. Пообъектное хранение v2 снимет его."
+                  usedBytes={cloudStats?.accountedBytes ?? size}
+                  limitBytes={cloudStats?.appBudgetBytes ?? 800_000_000}
+                  title="Облачное хранилище v2"
+                  description="Пообъектное хранение: заметки и вложения отдельными зашифрованными объектами. Бюджет KV до активации R2."
                 />
                 <p>Заметок: {vault.notes.length} · Изображений: {imagesCount} ({formatBytes(imagesBytes)})</p>
                 <p>Корзина: {formatBytes(trashBytes)}</p>
@@ -1111,7 +1103,14 @@ function Workspace({
                 <button
                   className="primary full"
                   disabled={busy}
-                  onClick={() => backup(session.envelope)}
+                  onClick={async () => {
+                    try {
+                      const fresh = await encryptVault(session, vault)
+                      backup(fresh.envelope)
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : "Ошибка резервной копии.")
+                    }
+                  }}
                 >
                   <Download size={17} />
                   Зашифрованная резервная копия
@@ -1142,8 +1141,8 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.1.3-alpha · Cloud Storage & Media</p>
-                <p>Формат данных: Muninn v1</p>
+                <p>Версия 0.1.4-alpha · Cloud Storage v2</p>
+                <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
                 <p className="muted">

@@ -7,13 +7,12 @@ import {
 
 import {
   createVault,
-  unlockVault,
   envelopeSchema,
   type Session,
   type Envelope
 } from "../core/crypto"
 
-import { storage } from "../core/storage"
+import { openV2, publishNew, importV1ToV2 } from "../core/vault-v2"
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
 
 interface Props {
@@ -59,9 +58,9 @@ export default function Unlock({
     setBusy(true)
     setError("")
     try {
-      // Шифротекст переезжает как есть: пароль и ключи не меняются.
-      await storage.write(localVault, null)
-      location.reload()
+      setImported(localVault)
+      setError("Введите мастер-пароль локального хранилища для переноса в облако v2.")
+      setBusy(false)
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось перенести хранилище.")
       setBusy(false)
@@ -101,37 +100,18 @@ export default function Unlock({
           )
         }
 
-        const opened = await unlockVault(
-          source,
-          password,
-          recover,
-          nextPass
-        )
-
-        if (imported || recover) {
-          const replacing = Boolean(
-            imported && existing && (
-              imported.vaultId !== existing.vaultId ||
-              imported.revision < existing.revision
-            )
-          )
-
-          if (replacing && !confirm(
-            "Резервная копия заменит текущее хранилище " +
-            "в облаке. Данные, которых нет в копии, " +
-            "будут потеряны. Продолжить?"
+        let opened: Session
+        if (imported) {
+          if (existing && !confirm(
+            "Резервная копия заменит текущее облачное хранилище. Продолжить?"
           )) {
-            setError("Импорт отменён. Текущее хранилище не изменено.")
+            setError("Импорт отменён.")
             return
           }
-
-          await storage.write(
-            opened.envelope,
-            existing?.revision ?? null,
-            { replaceVault: Boolean(imported) }
-          )
+          opened = await importV1ToV2(imported, password)
+        } else {
+          opened = await openV2(existing!, password, recover, nextPass)
         }
-
         onOpen(opened)
       }
     } catch (e) {
@@ -159,8 +139,8 @@ export default function Unlock({
     setBusy(true)
 
     try {
-      await storage.write(pending.session.envelope, null)
-      onOpen(pending.session)
+      const opened = await publishNew(pending.session)
+      onOpen(opened)
     } catch {
       setError(
         "Не удалось сохранить хранилище в облако. " +
@@ -391,7 +371,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.1.3-alpha · Облачное хранилище
+          Muninn 0.1.4-alpha · Облачное хранилище
         </small>
       </form>
     </main>

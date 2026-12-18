@@ -58,10 +58,18 @@ export const envelopeSchema = z.object({
 type Box = z.infer<typeof boxSchema>
 export type Envelope = z.infer<typeof envelopeSchema>
 
+export interface V2State {
+  manifestId: string | null
+  generation: number
+  noteObjects: Record<string, { objectId: string; hash: string }>
+  attachments: Record<string, string>
+}
+
 export interface Session {
   key: CryptoKey
   envelope: Envelope
   vault: Vault
+  v2?: V2State
 }
 
 async function importKey(bytes: Uint8Array) {
@@ -153,7 +161,7 @@ function serialize(vault: Vault) {
 
   if (bytes.byteLength > MAX_DATA_BYTES) {
     throw new Error(
-      "Превышен лимит тестового хранилища 16 МиБ."
+      "Резервная копия .muninn ограничена 16 МиБ; облачное хранилище v2 этого лимита не имеет."
     )
   }
 

@@ -314,3 +314,60 @@ export async function getStorageStats(): Promise<CloudStorageStats> {
   )
   return data.stats
 }
+
+export interface Head2 {
+  exists: boolean
+  manifestId: string | null
+  generation: number | null
+  savedAt: number | null
+}
+
+export async function getHead2(): Promise<Head2> {
+  return request<Head2>("/api/v1/head2")
+}
+
+export async function publishHead(
+  expectedManifestId: string | null,
+  manifestId: string,
+  generation: number
+): Promise<void> {
+  setCloudStatus("saving")
+  await request("/api/v1/publish", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedManifestId, manifestId, generation })
+  })
+  setCloudStatus("saved")
+}
+
+async function rawRequest(path: string, init: RequestInit): Promise<Response> {
+  if (!accessToken) throw new CloudError("Сервер не подключён.", "NO_ACCESS", 401)
+  const headers = new Headers(init.headers)
+  headers.set("Authorization", "Bearer " + accessToken)
+  const response = await fetch(path, {
+    ...init, headers, mode: "same-origin", credentials: "omit",
+    cache: "no-store", referrerPolicy: "no-referrer"
+  })
+  if (!response.ok) {
+    if (response.status === 409) setCloudStatus("conflict")
+    throw new CloudError("Ошибка Cloud API.", "OBJECT_ERROR", response.status)
+  }
+  return response
+}
+
+export async function putObject(
+  id: string, kind: string, bytes: Uint8Array
+): Promise<void> {
+  setCloudStatus("saving")
+  await rawRequest("/api/v1/objects/" + encodeURIComponent(id), {
+    method: "PUT",
+    headers: { "Content-Type": "application/octet-stream", "X-Muninn-Kind": kind },
+    body: bytes as BodyInit
+  })
+}
+
+export async function getObject(id: string): Promise<Uint8Array> {
+  const response = await rawRequest(
+    "/api/v1/objects/" + encodeURIComponent(id), { method: "GET" })
+  return new Uint8Array(await response.arrayBuffer())
+}
