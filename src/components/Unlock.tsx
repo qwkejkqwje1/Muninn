@@ -360,7 +360,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.1.0-alpha · Только локальные данные
+          Muninn 0.1.1-alpha · Только локальные данные
         </small>
       </form>
     </main>

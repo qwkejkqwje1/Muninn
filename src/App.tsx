@@ -23,7 +23,8 @@ import {
   X,
   ShieldCheck,
   Download,
-  Link2
+  Link2,
+  ImagePlus
 } from "lucide-react"
 
 import Unlock from "./components/Unlock"
@@ -31,6 +32,7 @@ import Editor from "./components/Editor"
 
 import {
   type Note,
+  type ImageData,
   type Vault,
   type StartPage,
   newNote,
@@ -43,6 +45,7 @@ import {
   type Session,
   type Envelope,
   encryptVault,
+  base64,
   MAX_DATA_BYTES
 } from "./core/crypto"
 
@@ -403,6 +406,32 @@ function Workspace({
       n.title = text.slice(0, 100)
     }
 
+    await put(n)
+    setQuick("")
+  }
+
+  async function addQuickImages(files: FileList) {
+    const valid = ["image/jpeg", "image/png", "image/webp"]
+    const images: ImageData[] = []
+
+    for (const file of [...files].slice(0, 10)) {
+      if (file.size > 2 * 1024 * 1024 || !valid.includes(file.type)) {
+        setError("Допустимы JPG, PNG, WebP до 2 МиБ.")
+        continue
+      }
+      images.push({
+        id: crypto.randomUUID(),
+        type: file.type as ImageData["type"],
+        name: file.name.slice(0, 255),
+        data: base64(new Uint8Array(await file.arrayBuffer()))
+      })
+    }
+
+    if (!images.length) return
+
+    const n = newNote(quick.trim())
+    n.folder = folder || "Входящие"
+    n.images = images
     await put(n)
     setQuick("")
   }
@@ -806,6 +835,25 @@ function Workspace({
 
                 <div className="spacer" />
 
+                <label className="file-button">
+                  <ImagePlus size={17} />
+                  Картинка
+
+                  <input
+                    type="file"
+                    hidden
+                    multiple
+                    disabled={busy}
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={e => {
+                      if (e.target.files?.length) {
+                        run(addQuickImages(e.target.files))
+                      }
+                      e.target.value = ""
+                    }}
+                  />
+                </label>
+
                 <button
                   disabled={busy}
                   onClick={() => run(addQuick(true))}
@@ -1082,7 +1130,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.1.0-alpha</p>
+                <p>Версия 0.1.1-alpha</p>
                 <p>Формат данных: Muninn v1</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 

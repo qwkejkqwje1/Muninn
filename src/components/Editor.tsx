@@ -195,6 +195,12 @@ export default function Editor({
     setDraft(old => ({ ...old, ...value }))
   }
 
+  async function addImages(files: FileList | File[]) {
+    for (const file of [...files]) {
+      await addImage(file)
+    }
+  }
+
   async function addImage(file: File) {
     const valid = [
       "image/jpeg",
@@ -257,7 +263,24 @@ export default function Editor({
 
   return (
     <div className="overlay">
-      <section className="editor">
+      <section
+        className="editor"
+        onPaste={e => {
+          const files = [...e.clipboardData.files]
+            .filter(f => f.type.startsWith("image/"))
+          if (files.length) {
+            e.preventDefault()
+            void addImages(files)
+          }
+        }}
+        onDragOver={e => e.preventDefault()}
+        onDrop={e => {
+          e.preventDefault()
+          const files = [...e.dataTransfer.files]
+            .filter(f => f.type.startsWith("image/"))
+          if (files.length) void addImages(files)
+        }}
+      >
         <div className="row">
           <button
             onClick={() => void finish()}
@@ -404,17 +427,20 @@ export default function Editor({
               type="file"
               hidden
               disabled={imgBusy}
+              multiple
               accept="image/png,image/jpeg,image/webp"
               onChange={e => {
-                const file = e.target.files?.[0]
-                if (file) void addImage(file)
+                if (e.target.files?.length) {
+                  void addImages(e.target.files)
+                }
                 e.target.value = ""
               }}
             />
           </label>
 
           <small>
-            {draft.body.length} символов
+            {draft.body.length} символов · картинку можно
+            вставить Ctrl+V или перетащить сюда
           </small>
 
           <div className="spacer" />
