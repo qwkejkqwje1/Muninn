@@ -1,0 +1,368 @@
+import { useState, type FormEvent } from "react"
+import {
+  LockKeyhole,
+  ShieldCheck,
+  Upload
+} from "lucide-react"
+
+import {
+  createVault,
+  unlockVault,
+  envelopeSchema,
+  type Session,
+  type Envelope
+} from "../core/crypto"
+
+import {
+  storage,
+  requestPersistence
+} from "../core/storage"
+
+interface Props {
+  existing: Envelope | null
+  onOpen: (s: Session) => void
+}
+
+export default function Unlock({
+  existing,
+  onOpen
+}: Props) {
+  const [password, setPassword] = useState("")
+  const [repeat, setRepeat] = useState("")
+  const [recover, setRecover] = useState(false)
+  const [nextPass, setNextPass] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [imported, setImported] =
+    useState<Envelope | null>(null)
+
+  const [pending, setPending] =
+    useState<{
+      session: Session
+      recovery: string
+    } | null>(null)
+
+  const [confirmed, setConfirmed] = useState(false)
+
+  const source = imported ?? existing
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+
+    if (busy) return
+
+    setError("")
+    setBusy(true)
+
+    try {
+      if (!source) {
+        if (password.length < 12) {
+          throw new Error("Минимум 12 символов")
+        }
+
+        if (password !== repeat) {
+          throw new Error("Пароли не совпадают")
+        }
+
+        const created = await createVault(password)
+
+        setPassword("")
+        setRepeat("")
+        setPending(created)
+      } else {
+        if (
+          recover &&
+          (nextPass.length < 12 || repeat !== nextPass)
+        ) {
+          throw new Error(
+            "Проверьте новый пароль и его повтор."
+          )
+        }
+
+        const opened = await unlockVault(
+          source,
+          password,
+          recover,
+          nextPass
+        )
+
+        if (imported || recover) {
+          const replacing = Boolean(
+            imported && existing && (
+              imported.vaultId !== existing.vaultId ||
+              imported.revision < existing.revision
+            )
+          )
+
+          if (replacing && !confirm(
+            "Резервная копия заменит текущее хранилище " +
+            "на этом устройстве. Данные, которых нет в копии, " +
+            "будут потеряны. Продолжить?"
+          )) {
+            setError("Импорт отменён. Текущее хранилище не изменено.")
+            return
+          }
+
+          await storage.write(
+            opened.envelope,
+            existing?.revision ?? null,
+            { replaceVault: Boolean(imported) }
+          )
+        }
+
+        void requestPersistence()
+        onOpen(opened)
+      }
+    } catch (e) {
+      if (e instanceof DOMException) {
+        setError(
+          e.name === "OperationError"
+            ? "Неверный пароль, ключ или повреждённые данные."
+            : "Ошибка браузерного хранилища: " + e.name
+        )
+      } else {
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Не удалось открыть хранилище."
+        )
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function finishCreation() {
+    if (!pending || busy || !confirmed) return
+
+    setBusy(true)
+
+    try {
+      await storage.write(pending.session.envelope, null)
+      void requestPersistence()
+      onOpen(pending.session)
+    } catch {
+      setError(
+        "Не удалось создать локальную базу. " +
+        "Проверьте разрешения и свободное место."
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function readBackup(file: File) {
+    try {
+      if (file.size > 26 * 1024 * 1024) {
+        throw new Error()
+      }
+
+      const data = JSON.parse(await file.text())
+
+      setImported(envelopeSchema.parse(data))
+      setError("")
+      setPassword("")
+    } catch {
+      setError("Некорректный архив Muninn v1.")
+    }
+  }
+
+  if (pending) {
+    return (
+      <main className="gate">
+        <section className="gate-box">
+          <ShieldCheck size={42} />
+
+          <h2>Ключ восстановления</h2>
+
+          <p>
+            Запишите его и сохраните отдельно
+            от резервных копий.
+          </p>
+
+          <code className="recovery">
+            {pending.recovery}
+          </code>
+
+          <p className="muted">
+            Этот ключ позволяет расшифровать хранилище
+            без мастер-пароля. Больше мы его не покажем.
+          </p>
+
+          <label className="line">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={e => setConfirmed(e.target.checked)}
+            />
+            Я сохранил ключ
+          </label>
+
+          {error && <p className="error">{error}</p>}
+
+          <button
+            className="primary full"
+            disabled={!confirmed || busy}
+            onClick={finishCreation}
+          >
+            Создать хранилище
+          </button>
+        </section>
+      </main>
+    )
+  }
+
+  return (
+    <main className="gate">
+      <form className="gate-box" onSubmit={submit}>
+        <img
+          className="logo-big"
+          src="/icon-192.png"
+          alt=""
+        />
+
+        <h1>Muninn</h1>
+
+        <p className="muted">
+          {imported
+            ? "Восстановление резервной копии"
+            : existing
+              ? "Ваше хранилище заблокировано"
+              : "Создайте личное хранилище"}
+        </p>
+
+        <input
+          type="password"
+          autoComplete={source ? "current-password" : "new-password"}
+          placeholder={recover
+            ? "Ключ восстановления"
+            : "Мастер-пароль"}
+          value={password}
+          onChange={e => setPassword(e.target.value)}
+          required
+        />
+
+        {!source && (
+          <>
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="Повторите пароль"
+              value={repeat}
+              onChange={e => setRepeat(e.target.value)}
+              required
+            />
+
+            <small>
+              Минимум 12 символов. Лучше использовать
+              длинную уникальную парольную фразу.
+            </small>
+          </>
+        )}
+
+        {recover && (
+          <>
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="Новый мастер-пароль"
+              value={nextPass}
+              onChange={e => setNextPass(e.target.value)}
+              required
+            />
+
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="Повторите новый пароль"
+              value={repeat}
+              onChange={e => setRepeat(e.target.value)}
+              required
+            />
+          </>
+        )}
+
+        {error && <p className="error">{error}</p>}
+
+        <button
+          className="primary full"
+          disabled={busy}
+          type="submit"
+        >
+          <LockKeyhole size={17} />
+
+          {busy
+            ? "Обработка…"
+            : !source
+              ? "Продолжить"
+              : recover
+                ? "Восстановить доступ"
+                : "Разблокировать"}
+        </button>
+
+        {source && (
+          <button
+            type="button"
+            className="ghost full"
+            disabled={busy}
+            onClick={() => {
+              setRecover(!recover)
+              setPassword("")
+              setRepeat("")
+              setNextPass("")
+              setError("")
+            }}
+          >
+            {recover
+              ? "Войти с паролем"
+              : "Использовать ключ восстановления"}
+          </button>
+        )}
+
+        {(
+          <label className="file-button">
+            <Upload size={16} />
+            Восстановить из файла .muninn
+
+            <input
+              hidden
+              disabled={busy}
+              type="file"
+              accept=".muninn"
+              onChange={e => {
+                const f = e.target.files?.[0]
+                if (f) void readBackup(f)
+                e.target.value = ""
+              }}
+            />
+          </label>
+        )}
+
+        {imported && existing && (
+          <small>
+            После проверки пароля копия заменит текущее
+            хранилище на этом устройстве.
+          </small>
+        )}
+
+        {imported && (
+          <button
+            type="button"
+            onClick={() => {
+              setImported(null)
+              setRecover(false)
+              setPassword("")
+              setRepeat("")
+            }}
+          >
+            Отменить импорт
+          </button>
+        )}
+
+        <small>
+          Muninn 0.1.0-alpha · Только локальные данные
+        </small>
+      </form>
+    </main>
+  )
+}

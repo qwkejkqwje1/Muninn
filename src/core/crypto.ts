@@ -1,0 +1,343 @@
+import { z } from "zod"
+import {
+  vaultSchema,
+  emptyVault,
+  type Vault
+} from "./models"
+
+const enc = new TextEncoder()
+const dec = new TextDecoder("utf-8", { fatal: true })
+
+const ITERATIONS = 600000
+
+export const MAX_DATA_BYTES = 16 * 1024 * 1024
+
+export function base64(bytes: Uint8Array): string {
+  let result = ""
+
+  for (let i = 0; i < bytes.length; i += 16384) {
+    result += String.fromCharCode(
+      ...bytes.subarray(i, i + 16384)
+    )
+  }
+
+  return btoa(result)
+}
+
+export function bytes64(s: string): Uint8Array {
+  return Uint8Array.from(
+    atob(s),
+    c => c.charCodeAt(0)
+  )
+}
+
+function random(n: number) {
+  return crypto.getRandomValues(new Uint8Array(n))
+}
+
+const b64 = z.string()
+  .regex(/^[A-Za-z0-9+/]+={0,2}$/)
+
+const boxSchema = z.object({
+  iv: b64.length(16),
+  cipher: b64.max(24000000)
+})
+
+export const envelopeSchema = z.object({
+  format: z.literal("muninn-v1"),
+  vaultId: z.string().uuid(),
+  revision: z.number().int().min(1).max(1000000000),
+  kdf: z.literal("PBKDF2-SHA256"),
+  iterations: z.literal(600000),
+  salt: b64.length(24),
+  passwordBox: boxSchema,
+  recoveryBox: boxSchema,
+  dataBox: boxSchema
+})
+
+type Box = z.infer<typeof boxSchema>
+export type Envelope = z.infer<typeof envelopeSchema>
+
+export interface Session {
+  key: CryptoKey
+  envelope: Envelope
+  vault: Vault
+}
+
+async function importKey(bytes: Uint8Array) {
+  return crypto.subtle.importKey(
+    "raw",
+    bytes,
+    "AES-GCM",
+    false,
+    ["encrypt", "decrypt"]
+  )
+}
+
+async function passwordKey(
+  password: string,
+  salt: Uint8Array
+) {
+  const source = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  )
+
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations: ITERATIONS,
+      hash: "SHA-256"
+    },
+    source,
+    {
+      name: "AES-GCM",
+      length: 256
+    },
+    false,
+    ["encrypt", "decrypt"]
+  )
+}
+
+async function seal(
+  key: CryptoKey,
+  bytes: Uint8Array,
+  context: string
+): Promise<Box> {
+  const iv = random(12)
+
+  const cipher = await crypto.subtle.encrypt(
+    {
+      name: "AES-GCM",
+      iv,
+      additionalData: enc.encode(context),
+      tagLength: 128
+    },
+    key,
+    bytes
+  )
+
+  return {
+    iv: base64(iv),
+    cipher: base64(new Uint8Array(cipher))
+  }
+}
+
+async function unseal(
+  key: CryptoKey,
+  box: Box,
+  context: string
+) {
+  const plain = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: bytes64(box.iv),
+      additionalData: enc.encode(context),
+      tagLength: 128
+    },
+    key,
+    bytes64(box.cipher)
+  )
+
+  return new Uint8Array(plain)
+}
+
+function serialize(vault: Vault) {
+  const bytes = enc.encode(
+    JSON.stringify(vaultSchema.parse(vault))
+  )
+
+  if (bytes.byteLength > MAX_DATA_BYTES) {
+    throw new Error(
+      "Превышен лимит тестового хранилища 16 МиБ."
+    )
+  }
+
+  return bytes
+}
+
+function context(
+  id: string,
+  purpose: string
+) {
+  return "muninn-v1:" + id + ":" + purpose
+}
+
+export async function createVault(
+  password: string
+) {
+  if (password.length < 12) {
+    throw new Error("Минимум 12 символов.")
+  }
+
+  const vault = emptyVault()
+  const rawKey = random(32)
+  const rawRecovery = random(32)
+  const salt = random(16)
+
+  const recovery = Array.from(rawRecovery)
+    .map(v => v.toString(16).padStart(2, "0"))
+    .join("")
+    .match(/.{1,8}/g)!
+    .join("-")
+
+  try {
+    const key = await importKey(rawKey)
+    const passKey = await passwordKey(password, salt)
+    const recoverKey = await importKey(rawRecovery)
+
+    const envelope: Envelope = {
+      format: "muninn-v1",
+      vaultId: vault.id,
+      revision: 1,
+      kdf: "PBKDF2-SHA256",
+      iterations: ITERATIONS,
+      salt: base64(salt),
+
+      passwordBox: await seal(
+        passKey,
+        rawKey,
+        context(vault.id, "password")
+      ),
+
+      recoveryBox: await seal(
+        recoverKey,
+        rawKey,
+        context(vault.id, "recovery")
+      ),
+
+      dataBox: await seal(
+        key,
+        serialize(vault),
+        context(vault.id, "data:1")
+      )
+    }
+
+    return {
+      session: { key, envelope, vault },
+      recovery
+    }
+  } finally {
+    rawKey.fill(0)
+    rawRecovery.fill(0)
+  }
+}
+
+export async function unlockVault(
+  envelope: Envelope,
+  secret: string,
+  recoveryMode = false,
+  newPassword?: string
+): Promise<Session> {
+  const e = envelopeSchema.parse(envelope)
+
+  let wrappingKey: CryptoKey
+
+  if (recoveryMode) {
+    const hex = secret.replace(/[\s-]/g, "")
+
+    if (!/^[a-f0-9]{64}$/i.test(hex)) {
+      throw new Error("Неверный формат ключа.")
+    }
+
+    const bytes = Uint8Array.from(
+      hex.match(/../g)!,
+      v => parseInt(v, 16)
+    )
+
+    try {
+      wrappingKey = await importKey(bytes)
+    } finally {
+      bytes.fill(0)
+    }
+  } else {
+    wrappingKey = await passwordKey(
+      secret,
+      bytes64(e.salt)
+    )
+  }
+
+  const raw = await unseal(
+    wrappingKey,
+    recoveryMode ? e.recoveryBox : e.passwordBox,
+    context(
+      e.vaultId,
+      recoveryMode ? "recovery" : "password"
+    )
+  )
+
+  try {
+    const key = await importKey(raw)
+
+    const bytes = await unseal(
+      key,
+      e.dataBox,
+      context(e.vaultId, "data:" + e.revision)
+    )
+
+    const vault = vaultSchema.parse(
+      JSON.parse(dec.decode(bytes))
+    )
+
+    bytes.fill(0)
+
+    if (vault.id !== e.vaultId) {
+      throw new Error("Неверный идентификатор.")
+    }
+
+    if (recoveryMode) {
+      if (!newPassword || newPassword.length < 12) {
+        throw new Error("Задайте новый пароль.")
+      }
+
+      const salt = random(16)
+      const newKey = await passwordKey(newPassword, salt)
+
+      const next: Envelope = {
+        ...e,
+        salt: base64(salt),
+        passwordBox: await seal(
+          newKey,
+          raw,
+          context(e.vaultId, "password")
+        )
+      }
+
+      return encryptVault(
+        { vault, key, envelope: next },
+        vault
+      )
+    }
+
+    return { key, envelope: e, vault }
+  } finally {
+    raw.fill(0)
+  }
+}
+
+export async function encryptVault(
+  session: Session,
+  vault: Vault
+): Promise<Session> {
+  const revision = session.envelope.revision + 1
+
+  const dataBox = await seal(
+    session.key,
+    serialize(vault),
+    context(vault.id, "data:" + revision)
+  )
+
+  return {
+    key: session.key,
+    vault,
+    envelope: {
+      ...session.envelope,
+      revision,
+      dataBox
+    }
+  }
+}

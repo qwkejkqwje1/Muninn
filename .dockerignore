@@ -1,0 +1,14 @@
+node_modules
+dist
+.git
+.env
+.env.*
+*.muninn
+*.zip
+*.key
+*.pem
+backups
+imports
+exports
+private
+data
