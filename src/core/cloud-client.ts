@@ -419,3 +419,44 @@ export async function cleanupObjects(
     body: JSON.stringify({ deleteIds, generation })
   })
 }
+
+export interface DeviceRecord {
+  id: string
+  name: string
+  created: number
+  lastSeen: number
+}
+
+export async function registerDevice(
+  id: string,
+  name: string
+): Promise<void> {
+  await request("/api/v1/devices", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name })
+  })
+}
+
+export async function listDevices(): Promise<DeviceRecord[]> {
+  const data = await request<{
+    ok: boolean
+    devices: DeviceRecord[]
+  }>("/api/v1/devices")
+
+  if (!Array.isArray(data.devices)) {
+    throw new CloudError(
+      "Сервер вернул некорректный список устройств.",
+      "INVALID_RESPONSE",
+      500
+    )
+  }
+
+  return data.devices
+}
+
+export async function deleteDevice(id: string): Promise<void> {
+  await request("/api/v1/devices/" + encodeURIComponent(id), {
+    method: "DELETE"
+  })
+}

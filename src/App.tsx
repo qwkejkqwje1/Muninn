@@ -51,16 +51,50 @@ import {
   MAX_DATA_BYTES
 } from "./core/crypto"
 
-import { loadHeader, persistV2 } from "./core/vault-v2"
-import CloudIndicator from "./components/CloudIndicator"
+import {
+  loadHeader,
+  loadRemoteState,
+  notePayloadHash,
+  persistV2,
+  type RemoteState
+} from "./core/vault-v2"
+import CloudIndicator, {
+  type SyncInfo
+} from "./components/CloudIndicator"
+import Conflicts from "./components/Conflicts"
+import DevicesPanel from "./components/DevicesPanel"
+import {
+  mergeNotes,
+  resolveConflicts,
+  type ConflictChoices,
+  type MergeResult
+} from "./core/merge"
+import {
+  clearPending,
+  loadPending,
+  savePending
+} from "./core/queue"
+import {
+  deviceIdentity,
+  markDeviceRegistered,
+  shouldRegisterDevice
+} from "./core/devices"
+import {
+  markTasks,
+  stripTaskMarkers,
+  toggleTask as toggleTaskBody
+} from "./core/tasks"
 import { StorageMeter } from "./components/StorageMeter"
 import ImportPanel from "./components/ImportPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
 import {
+  CloudError,
   getStorageStats,
   getHead2,
+  listDevices,
   listObjects,
   cleanupObjects,
+  registerDevice,
   type CloudStorageStats
 } from "./core/cloud-client"
 import Gallery, { Thumb } from "./components/Gallery"
@@ -210,6 +244,25 @@ function Workspace({
   const bulk = useNoteSelection()
   const [selectMode, setSelectMode] = useState(false)
   const [bulkTag, setBulkTag] = useState("")
+
+  // Huginn Sync: честный статус, очередь и конфликты.
+  const [syncInfo, setSyncInfo] = useState<SyncInfo>({
+    kind: "synced",
+    generation: initial.v2?.generation
+  })
+  const [conflict, setConflict] = useState<{
+    result: MergeResult
+    remote: RemoteState
+    choices: ConflictChoices
+  } | null>(null)
+  const [showConflicts, setShowConflicts] = useState(false)
+  const [remoteDeviceName, setRemoteDeviceName] = useState("")
+  const [pendingOffer, setPendingOffer] = useState(0)
+  const deviceRef = useRef(deviceIdentity())
+  const pendingRef = useRef(false)
+  const awaitingOfferRef = useRef(false)
+  const conflictRef = useRef<typeof conflict>(null)
+  conflictRef.current = conflict
 
   const searchRef = useRef<HTMLInputElement>(null)
   const shareHandled = useRef(false)
@@ -374,9 +427,192 @@ function Workspace({
     setSelectMode(false)
   }
 
-  async function change(
-    transform: (v: Vault) => Vault
-  ) {
+  // --- Huginn Sync -------------------------------------------------
+  // session.vault — текущее локальное состояние, session.v2 — база
+  // последней успешной синхронизации. Локальные изменения при 409 и
+  // сетевой ошибке не откатываются: 409 уходит в слияние, сеть — в
+  // зашифрованную офлайн-очередь.
+
+  function setLocalSession(next: Session) {
+    sessionRef.current = next
+    setSession(next)
+  }
+
+  async function countChanged(
+    base: Session["v2"],
+    localVault: Vault
+  ): Promise<number> {
+    if (!base) return localVault.notes.length
+
+    let changed = 0
+    const localIds = new Set(localVault.notes.map(n => n.id))
+
+    for (const note of localVault.notes) {
+      const before = base.noteObjects[note.id]
+      if (!before || before.hash !== await notePayloadHash(note)) {
+        changed++
+      }
+    }
+
+    for (const id of Object.keys(base.noteObjects)) {
+      if (!localIds.has(id)) changed++
+    }
+
+    return changed
+  }
+
+  async function queueSnapshot(localVault: Vault) {
+    const current = sessionRef.current
+    if (!current.v2) return
+
+    const changed = await countChanged(current.v2, localVault)
+    await savePending(current.key, {
+      vault: localVault,
+      base: current.v2,
+      changed,
+      savedAt: Date.now()
+    })
+    pendingRef.current = true
+    return changed
+  }
+
+  function registerThisDevice() {
+    if (!shouldRegisterDevice()) return
+    const device = deviceRef.current
+    registerDevice(device.id, device.name)
+      .then(() => markDeviceRegistered())
+      .catch(() => {})
+  }
+
+  async function syncSucceeded(next: Session) {
+    setLocalSession(next)
+    pendingRef.current = false
+    awaitingOfferRef.current = false
+    setPendingOffer(0)
+    setConflict(null)
+    setShowConflicts(false)
+    setSyncInfo({
+      kind: "synced",
+      generation: next.v2?.generation,
+      at: Date.now()
+    })
+    await clearPending(next.vault.id).catch(() => {})
+    registerThisDevice()
+  }
+
+  // Одна попытка синхронизации локального состояния. Повторный 409
+  // во время слияния обрабатывается новым витком слияния, выборы
+  // владельца сохраняются по подписи пары версий.
+  async function attemptSync(
+    localVault: Vault,
+    choices: ConflictChoices = {}
+  ): Promise<void> {
+    let vaultToSave = localVault
+    let base = sessionRef.current
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const next = await persistV2(
+          { ...base, vault: vaultToSave },
+          vaultToSave,
+          deviceRef.current.id
+        )
+        await syncSucceeded(next)
+        return
+      } catch (error) {
+        const status = error instanceof CloudError
+          ? error.status
+          : 0
+
+        if (status === 409) {
+          const remote = await loadRemoteState(base.key)
+          const localHashes: Record<string, string> = {}
+
+          for (const note of vaultToSave.notes) {
+            localHashes[note.id] = await notePayloadHash(note)
+          }
+
+          const result = mergeNotes(
+            base.v2?.noteObjects ?? {},
+            vaultToSave.notes,
+            localHashes,
+            remote.vault.notes,
+            remote.remoteHashes
+          )
+
+          if (!result.conflicts.length) {
+            // Независимые правки: молчаливое слияние поверх
+            // удалённой generation.
+            vaultToSave = {
+              ...vaultToSave,
+              notes: result.merged
+            }
+            base = {
+              ...base,
+              vault: vaultToSave,
+              v2: remote.state,
+              envelope: {
+                ...base.envelope,
+                revision: remote.generation
+              }
+            }
+            setLocalSession(base)
+            continue
+          }
+
+          const keptChoices: ConflictChoices = {}
+          for (const item of result.conflicts) {
+            if (choices[item.signature]) {
+              keptChoices[item.signature] = choices[item.signature]
+            }
+          }
+
+          setLocalSession({ ...base, vault: vaultToSave })
+          setConflict({ result, remote, choices: keptChoices })
+          setShowConflicts(true)
+          setSyncInfo({ kind: "conflict" })
+          await queueSnapshot(vaultToSave).catch(() => {})
+
+          if (remote.deviceId) {
+            listDevices()
+              .then(devices => setRemoteDeviceName(
+                devices.find(d => d.id === remote.deviceId)?.name ?? ""
+              ))
+              .catch(() => {})
+          }
+          return
+        }
+
+        if (status === 401) {
+          // Честная ошибка доступа. Снимок всё равно кладём в
+          // очередь: локальные правки не должны пропасть при
+          // перезапуске, пока владелец чинит серверный ключ.
+          setLocalSession({ ...base, vault: vaultToSave })
+          await queueSnapshot(vaultToSave).catch(() => {})
+          setSyncInfo({ kind: "error" })
+          throw error
+        }
+
+        // Сеть или серверная ошибка: офлайн-очередь.
+        setLocalSession({ ...base, vault: vaultToSave })
+        const changed = await queueSnapshot(vaultToSave)
+          .catch(() => undefined)
+        setSyncInfo({
+          kind: navigator.onLine ? "pending" : "offline",
+          changed
+        })
+        return
+      }
+    }
+
+    // Слишком много повторных конфликтов подряд: локальное
+    // состояние сохранено в очередь, владелец решит вручную.
+    setLocalSession({ ...base, vault: vaultToSave })
+    const changed = await queueSnapshot(vaultToSave).catch(() => undefined)
+    setSyncInfo({ kind: "pending", changed })
+  }
+
+  async function withWriting(action: () => Promise<void>) {
     if (writing.current) {
       throw new Error("Дождитесь окончания сохранения.")
     }
@@ -386,18 +622,145 @@ function Workspace({
     setError("")
 
     try {
-      const before = sessionRef.current
-      const nextVault = transform(before.vault)
-
-      const next = await persistV2(before, nextVault)
-
-      sessionRef.current = next
-      setSession(next)
+      await action()
     } finally {
       writing.current = false
       setBusy(false)
     }
   }
+
+  async function change(
+    transform: (v: Vault) => Vault
+  ) {
+    await withWriting(async () => {
+      const before = sessionRef.current
+      const transformed = transform(before.vault)
+
+      // Миграция маркеров задач только у новых и изменённых
+      // заметок: неизменённые не должны шуметь в синхронизации.
+      const previousBodies = new Map(
+        before.vault.notes.map(n => [n.id, n.body])
+      )
+      const nextVault: Vault = {
+        ...transformed,
+        notes: transformed.notes.map(note =>
+          previousBodies.get(note.id) === note.body
+            ? note
+            : { ...note, body: markTasks(note.body) }
+        )
+      }
+
+      awaitingOfferRef.current = false
+      setPendingOffer(0)
+      setLocalSession({ ...before, vault: nextVault })
+      await attemptSync(nextVault, conflictRef.current?.choices)
+    })
+  }
+
+  async function applyConflicts() {
+    const current = conflictRef.current
+    if (!current) return
+
+    await withWriting(async () => {
+      const date = new Date().toLocaleDateString("ru-RU")
+      const notes = resolveConflicts(
+        current.result,
+        current.choices,
+        date
+      )
+      const resolved: Vault = {
+        ...sessionRef.current.vault,
+        notes
+      }
+
+      // База для публикации — удалённое состояние, поверх которого
+      // владелец принял решение.
+      setLocalSession({
+        ...sessionRef.current,
+        vault: resolved,
+        v2: current.remote.state,
+        envelope: {
+          ...sessionRef.current.envelope,
+          revision: current.remote.generation
+        }
+      })
+      await attemptSync(resolved, current.choices)
+    })
+  }
+
+  async function retryPending() {
+    if (writing.current || conflictRef.current) return
+    if (!pendingRef.current) return
+
+    await withWriting(async () => {
+      awaitingOfferRef.current = false
+      setPendingOffer(0)
+      await attemptSync(sessionRef.current.vault)
+    }).catch(error => {
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Не удалось отправить изменения."
+      )
+    })
+  }
+
+  // Восстановление офлайн-очереди после перезапуска: снимок
+  // расшифровывается ключом уже разблокированного хранилища и
+  // предлагается к отправке, а не уходит молча.
+  useEffect(() => {
+    let cancelled = false
+
+    loadPending(initial.key, initial.vault.id)
+      .then(snapshot => {
+        if (cancelled || !snapshot) return
+        if (snapshot.vault.id !== initial.vault.id) return
+
+        pendingRef.current = true
+        awaitingOfferRef.current = true
+        setPendingOffer(snapshot.changed)
+        setSyncInfo({
+          kind: "pending",
+          changed: snapshot.changed
+        })
+        setLocalSession({
+          ...sessionRef.current,
+          vault: snapshot.vault,
+          v2: snapshot.base,
+          envelope: {
+            ...sessionRef.current.envelope,
+            revision: snapshot.base.generation
+          }
+        })
+      })
+      .catch(() => {})
+
+    registerThisDevice()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Автоповтор очереди: сеть вернулась, вкладка снова видна,
+  // либо раз в минуту. Незакрытый конфликт автоповтор не трогает.
+  useEffect(() => {
+    const retry = () => {
+      if (!awaitingOfferRef.current) void retryPending()
+    }
+    const visible = () => {
+      if (document.visibilityState === "visible") retry()
+    }
+
+    window.addEventListener("online", retry)
+    document.addEventListener("visibilitychange", visible)
+    const timer = window.setInterval(retry, 60000)
+
+    return () => {
+      window.removeEventListener("online", retry)
+      document.removeEventListener("visibilitychange", visible)
+      clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   function run(action: Promise<void>) {
     action.catch(e => {
@@ -473,20 +836,12 @@ function Workspace({
     }))
   }
 
-  function toggleTask(noteId: string, line: number) {
+  function toggleTask(noteId: string, taskId: string) {
     const n = vault.notes.find(x => x.id === noteId)
 
     if (!n) return
 
-    const lines = n.body.split("\n")
-
-    lines[line] = lines[line].replace(
-      /^(\s*[-*+] \[)([ xX])(\])/,
-      (_, before, current, after) =>
-        before + (current === " " ? "x" : " ") + after
-    )
-
-    patch(n, { body: lines.join("\n") })
+    patch(n, { body: toggleTaskBody(n, taskId) })
   }
 
   async function addQuick(asTask = false) {
@@ -790,8 +1145,8 @@ function Workspace({
 
           <div className="excerpt">
             {page === "feed"
-              ? n.body
-              : n.body.slice(0, 350)}
+              ? stripTaskMarkers(n.body)
+              : stripTaskMarkers(n.body).slice(0, 350)}
           </div>
 
           {n.tags.length > 0 && (
@@ -886,7 +1241,7 @@ function Workspace({
           checked={task.done}
           onChange={() => toggleTask(
             task.noteId,
-            task.line
+            task.id
           )}
         />
 
@@ -978,7 +1333,7 @@ function Workspace({
             title="Облако (KV)"
             onManage={() => { setPage("settings"); setDrawer(false) }}
           />
-          <CloudIndicator />
+          <CloudIndicator sync={syncInfo} />
 
           <button disabled={busy} onClick={lock}>
             <LockKeyhole size={17} />
@@ -1237,10 +1592,45 @@ function Workspace({
           )}
 
 
+
           {error && (
             <div className="error">
               {error}
               <button onClick={() => setError("")}>×</button>
+            </div>
+          )}
+
+          {pendingOffer > 0 && (
+            <div className="sync-banner">
+              <span>
+                Есть неотправленные изменения с прошлого запуска
+                {pendingOffer ? ": " + pendingOffer : ""}.
+                Они хранятся зашифрованными на этом устройстве.
+              </span>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => void retryPending()}
+              >
+                Отправить
+              </button>
+            </div>
+          )}
+
+          {conflict && !showConflicts && (
+            <div className="sync-banner">
+              <span>
+                Конфликт синхронизации: заметок{" "}
+                {conflict.result.conflicts.length}. Локальные
+                изменения сохранены и не потеряются.
+              </span>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => setShowConflicts(true)}
+              >
+                Решить
+              </button>
             </div>
           )}
 
@@ -1576,9 +1966,21 @@ function Workspace({
               </section>
 
               <section className="panel">
+                <h3>Синхронизация</h3>
+                <CloudIndicator sync={syncInfo} />
+                <p className="muted">
+                  Конфликты двух устройств разрешаются вручную,
+                  по умолчанию сохраняются обе версии. Правки без
+                  сети ждут в зашифрованной очереди на устройстве
+                  и уходят при появлении связи.
+                </p>
+                <DevicesPanel disabled={busy} />
+              </section>
+
+              <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.2.1-alpha · Import</p>
+                <p>Версия 0.3.1-alpha · Huginn Sync</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
@@ -1631,6 +2033,23 @@ function Workspace({
           <Menu size={20} />Ещё
         </button>
       </nav>
+
+      {conflict && showConflicts && (
+        <Conflicts
+          conflicts={conflict.result.conflicts}
+          choices={conflict.choices}
+          remoteDeviceName={remoteDeviceName || undefined}
+          busy={busy}
+          onChoice={(signature, choice) =>
+            setConflict(current => current ? {
+              ...current,
+              choices: { ...current.choices, [signature]: choice }
+            } : current)
+          }
+          onApply={() => run(applyConflicts())}
+          onLater={() => setShowConflicts(false)}
+        />
+      )}
 
       {gallery && (
         <Gallery

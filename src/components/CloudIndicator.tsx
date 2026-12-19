@@ -13,7 +13,18 @@ import {
   subscribeCloudStatus
 } from "../core/cloud-client"
 
-export default function CloudIndicator() {
+export interface SyncInfo {
+  kind: "synced" | "pending" | "conflict" | "offline" | "error"
+  generation?: number
+  at?: number
+  changed?: number
+}
+
+export default function CloudIndicator({
+  sync
+}: {
+  sync?: SyncInfo
+}) {
   const status = useSyncExternalStore(
     subscribeCloudStatus,
     getCloudStatus
@@ -69,7 +80,50 @@ export default function CloudIndicator() {
     }
   }
 
-  const current = states[status]
+  // Честный статус синхронизации Huginn поверх транспортного
+  // статуса облака: очередь и конфликты важнее «сохранено».
+  const syncStates = sync ? {
+    synced: {
+      label:
+        "Синхронизировано" +
+        (sync.generation ? " · generation " + sync.generation : "") +
+        (sync.at
+          ? " · " + new Date(sync.at).toLocaleTimeString("ru-RU", {
+              hour: "2-digit",
+              minute: "2-digit"
+            })
+          : ""),
+      icon: Cloud,
+      className: "success"
+    },
+    pending: {
+      label:
+        "Есть неотправленные изменения" +
+        (sync.changed ? ": " + sync.changed : ""),
+      icon: CloudUpload,
+      className: "warning"
+    },
+    conflict: {
+      label: "Конфликт: нужно решение",
+      icon: TriangleAlert,
+      className: "warning"
+    },
+    offline: {
+      label: "Нет сети · изменения в очереди",
+      icon: CloudOff,
+      className: "warning"
+    },
+    error: {
+      label: "Ошибка доступа к серверу",
+      icon: TriangleAlert,
+      className: "error-state"
+    }
+  } : null
+
+  const current =
+    status === "saving" || status === "connecting"
+      ? states[status]
+      : syncStates?.[sync!.kind] ?? states[status]
 
   const Icon = current.icon
 

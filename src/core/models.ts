@@ -1,5 +1,9 @@
 import { z } from "zod"
 
+import { tasksFromNote } from "./tasks"
+
+export { tasksFromNote }
+
 export const pageSchema = z.enum([
   "home",
   "cards",
@@ -101,39 +105,3 @@ export function noteTitle(n: Note): string {
     || "Без названия"
 }
 
-export function tasksFromNote(n: Note) {
-  const result: {
-    id: string
-    noteId: string
-    line: number
-    title: string
-    done: boolean
-  }[] = []
-
-  let fenced = false
-
-  n.body.split("\n").forEach((line, i) => {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced
-      return
-    }
-
-    if (fenced) return
-
-    const m = line.match(
-      /^\s*[-*+] \[([ xX])\]\s+(.+)$/
-    )
-
-    if (!m) return
-
-    result.push({
-      id: n.id + ":" + i,
-      noteId: n.id,
-      line: i,
-      title: m[2],
-      done: m[1].toLowerCase() === "x"
-    })
-  })
-
-  return result
-}

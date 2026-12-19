@@ -780,6 +780,64 @@ async function cleanupObjects(request, env) {
   })
 }
 
+// Устройства (0.3.0, Huginn): только реестр имён и last_seen.
+// Доступ по-прежнему даёт общий серверный ключ; удаление записи
+// доступ не отзывает, о чём честно сказано в интерфейсе.
+async function registerDevice(request, env) {
+  let body
+  try { body = await request.json() } catch {
+    return failure(400, "INVALID_JSON", "Некорректные данные.")
+  }
+
+  const { id, name } = body ?? {}
+  if (
+    !UUID_PATTERN.test(id || "") ||
+    typeof name !== "string" ||
+    !name.trim() ||
+    name.trim().length > 80
+  ) {
+    return failure(400, "INVALID_DEVICE", "Проверьте имя и ID устройства.")
+  }
+
+  const now = Date.now()
+  await env.DB.prepare(
+    "INSERT INTO devices (id, name, created, last_seen) " +
+    "VALUES (?, ?, ?, ?) " +
+    "ON CONFLICT(id) DO UPDATE SET " +
+    "name = excluded.name, last_seen = excluded.last_seen"
+  ).bind(id, name.trim(), now, now).run()
+
+  return json({ ok: true })
+}
+
+async function listDevices(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, name, created, last_seen FROM devices " +
+    "ORDER BY last_seen DESC"
+  ).all()
+
+  return json({
+    ok: true,
+    devices: (results ?? []).map(row => ({
+      id: row.id,
+      name: row.name,
+      created: Number(row.created),
+      lastSeen: Number(row.last_seen)
+    }))
+  })
+}
+
+async function deleteDevice(env, id) {
+  if (!UUID_PATTERN.test(id || ""))
+    return failure(400, "INVALID_DEVICE", "Некорректный ID устройства.")
+
+  await env.DB.prepare(
+    "DELETE FROM devices WHERE id = ?"
+  ).bind(id).run()
+
+  return json({ ok: true })
+}
+
 async function api(request, env) {
   const url = new URL(request.url)
 
@@ -833,6 +891,14 @@ async function api(request, env) {
     return listObjects(env)
   if (url.pathname === "/api/v1/cleanup" && request.method === "POST")
     return cleanupObjects(request, env)
+  if (url.pathname === "/api/v1/devices" && request.method === "POST")
+    return registerDevice(request, env)
+  if (url.pathname === "/api/v1/devices" && request.method === "GET")
+    return listDevices(env)
+  if (url.pathname.startsWith("/api/v1/devices/") &&
+      request.method === "DELETE")
+    return deleteDevice(
+      env, decodeURIComponent(url.pathname.slice(16)))
   if (url.pathname.startsWith("/api/v1/objects/")) {
     const id = decodeURIComponent(url.pathname.slice(16))
     if (request.method === "PUT") return putObject(request, env, id)

@@ -1,0 +1,148 @@
+import { useEffect, useState } from "react"
+import { MonitorSmartphone, RefreshCw } from "lucide-react"
+
+import {
+  deleteDevice,
+  listDevices,
+  registerDevice,
+  type DeviceRecord
+} from "../core/cloud-client"
+import {
+  deviceIdentity,
+  markDeviceRegistered,
+  renameDevice
+} from "../core/devices"
+
+function dateTime(value: number) {
+  return new Date(value).toLocaleString("ru-RU", {
+    dateStyle: "short",
+    timeStyle: "short"
+  })
+}
+
+// Настройки → Устройства. Реестр имён и last_seen; доступ даёт
+// общий серверный ключ, удаление записи доступ не отзывает.
+export default function DevicesPanel({
+  disabled
+}: {
+  disabled: boolean
+}) {
+  const [identity, setIdentity] = useState(deviceIdentity)
+  const [name, setName] = useState(identity.name)
+  const [devices, setDevices] = useState<DeviceRecord[]>([])
+  const [message, setMessage] = useState("")
+  const [busy, setBusy] = useState(false)
+
+  async function refresh(register = false) {
+    setBusy(true)
+    setMessage("")
+
+    try {
+      if (register) {
+        const current = deviceIdentity()
+        await registerDevice(current.id, current.name)
+        markDeviceRegistered()
+      }
+      setDevices(await listDevices())
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Не удалось загрузить устройства."
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    void refresh()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  return (
+    <>
+      <h3>Устройства</h3>
+      <p className="muted">
+        Имя устройства видно серверу. Удаление записи из списка
+        не отзывает общий серверный ключ: устройство с ключом
+        сможет зарегистрироваться снова.
+      </p>
+
+      <label className="setting">
+        Имя этого устройства
+        <span className="row wrap">
+          <input
+            maxLength={80}
+            value={name}
+            disabled={disabled || busy}
+            onChange={event => setName(event.target.value)}
+          />
+          <button
+            className="primary"
+            disabled={disabled || busy || !name.trim()}
+            onClick={() => {
+              setIdentity(renameDevice(name))
+              void refresh(true)
+            }}
+          >
+            Сохранить
+          </button>
+        </span>
+      </label>
+
+      {devices.map(device => (
+        <div className="row wrap device-row" key={device.id}>
+          <MonitorSmartphone size={18} />
+          <div className="device-main">
+            <span>
+              {device.name}
+              {device.id === identity.id ? " · Это устройство" : ""}
+            </span>
+            <small>В сети: {dateTime(device.lastSeen)}</small>
+          </div>
+          <div className="spacer" />
+          <button
+            className="outlined"
+            disabled={disabled || busy}
+            onClick={() => {
+              setBusy(true)
+              deleteDevice(device.id)
+                .then(() =>
+                  setDevices(current =>
+                    current.filter(item => item.id !== device.id)
+                  )
+                )
+                .catch(error => setMessage(
+                  error instanceof Error
+                    ? error.message
+                    : "Не удалось убрать устройство."
+                ))
+                .finally(() => setBusy(false))
+            }}
+          >
+            Убрать из списка
+          </button>
+        </div>
+      ))}
+
+      {!devices.length && !message && (
+        <p className="muted">
+          Список пуст: устройство зарегистрируется при ближайшей
+          синхронизации.
+        </p>
+      )}
+
+      {message && <p className="error">{message}</p>}
+
+      <button
+        className="outlined"
+        disabled={disabled || busy}
+        onClick={() => void refresh(true)}
+      >
+        <RefreshCw size={16} />
+        Обновить список
+      </button>
+    </>
+  )
+}

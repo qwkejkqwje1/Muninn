@@ -24,6 +24,9 @@ interface Manifest {
   attachments: Record<string, string>
   // 0.1.6: опционально, манифесты 0.1.5 без thumbs открываются как есть.
   thumbs?: Record<string, string>
+  // 0.3.0: устройство последнего писателя, опционально; экран
+  // конфликтов показывает его имя, если устройство известно.
+  deviceId?: string
 }
 
 export async function encryptObject(
@@ -119,6 +122,13 @@ function notePayload(note: Note) {
   }
 }
 
+// Хэш payload заметки ровно в том виде, в каком persistV2 пишет
+// его в манифест. Нужен трёхстороннему слиянию: локальная заметка
+// сравнивается с base и remote по хэшу, а не по времени.
+export async function notePayloadHash(note: Note): Promise<string> {
+  return hashText(JSON.stringify(notePayload(note)))
+}
+
 export async function loadHeader(): Promise<Envelope | null> {
   const head = await getHead2()
   if (!head.exists) return null
@@ -127,7 +137,7 @@ export async function loadHeader(): Promise<Envelope | null> {
 }
 
 export async function persistV2(
-  session: Session, input: Vault
+  session: Session, input: Vault, deviceId?: string
 ): Promise<Session> {
   // Копия через схему: входное хранилище вызывающего не мутируем,
   // а возвращаем сессию с актуальными ссылками на объекты.
@@ -234,7 +244,8 @@ export async function persistV2(
       hash: noteObjects[n.id].hash
     })),
     attachments,
-    thumbs
+    thumbs,
+    ...(deviceId ? { deviceId } : {})
   }
   const manifestId = crypto.randomUUID()
   await putObject(manifestId, "manifest", await encryptObject(
@@ -256,16 +267,26 @@ export async function createV2(password: string) {
   return { session, recovery: created.recovery }
 }
 
-export async function openV2(
-  header: Envelope, secret: string,
-  recoveryMode = false, newPassword?: string
-): Promise<Session> {
-  const unlocked = await unlockVault(header, secret, recoveryMode, newPassword)
+export interface RemoteState {
+  manifestId: string
+  generation: number
+  deviceId?: string
+  vault: Vault
+  state: V2State
+  remoteHashes: Record<string, string>
+}
+
+// Скачать и расшифровать текущее удалённое состояние: манифест,
+// заметки и миниатюры, без полных вложений. Используется и при
+// разблокировке, и при слиянии после конфликта 409.
+export async function loadRemoteState(
+  key: CryptoKey
+): Promise<RemoteState> {
   const head = await getHead2()
   if (!head.exists || !head.manifestId)
     throw new Error("Облачное хранилище не найдено.")
   const manifest = JSON.parse(dec.decode(await decryptObject(
-    unlocked.key, head.manifestId, "manifest",
+    key, head.manifestId, "manifest",
     await getObject(head.manifestId)))) as Manifest
   if (
     manifest.schemaVersion !== 2 ||
@@ -276,12 +297,10 @@ export async function openV2(
     throw new Error("Некорректный манифест облачного хранилища.")
   }
 
-  // Ленивая загрузка: манифест, заметки и миниатюры. Полные
-  // вложения скачает attachment-cache по требованию.
   const notes: Note[] = await Promise.all(
     manifest.notes.map(async entry => {
       const payload = JSON.parse(dec.decode(await decryptObject(
-        unlocked.key, entry.objectId, "note",
+        key, entry.objectId, "note",
         await getObject(entry.objectId))))
       const note = noteSchema.parse(payload)
 
@@ -306,7 +325,7 @@ export async function openV2(
         if (image.thumbObjectId) {
           try {
             const bytes = await decryptObject(
-              unlocked.key, image.thumbObjectId, "attachment",
+              key, image.thumbObjectId, "attachment",
               await getObject(image.thumbObjectId))
             image.thumb = base64(bytes)
             image.thumbType = "image/webp"
@@ -326,18 +345,37 @@ export async function openV2(
     })
   )
 
-  const vault: Vault = vaultSchema.parse({
-    schemaVersion: 1, id: manifest.vaultId, notes
-  })
-  const session: Session = {
-    key: unlocked.key, vault,
-    envelope: { ...unlocked.envelope, revision: manifest.generation },
-    v2: {
-      manifestId: head.manifestId, generation: manifest.generation,
+  return {
+    manifestId: head.manifestId,
+    generation: manifest.generation,
+    deviceId: manifest.deviceId,
+    vault: vaultSchema.parse({
+      schemaVersion: 1, id: manifest.vaultId, notes
+    }),
+    state: {
+      manifestId: head.manifestId,
+      generation: manifest.generation,
       noteObjects: Object.fromEntries(manifest.notes.map(n =>
         [n.id, { objectId: n.objectId, hash: n.hash }])),
       attachments: manifest.attachments
-    }
+    },
+    remoteHashes: Object.fromEntries(
+      manifest.notes.map(n => [n.id, n.hash])
+    )
+  }
+}
+
+export async function openV2(
+  header: Envelope, secret: string,
+  recoveryMode = false, newPassword?: string
+): Promise<Session> {
+  const unlocked = await unlockVault(header, secret, recoveryMode, newPassword)
+  const remote = await loadRemoteState(unlocked.key)
+
+  const session: Session = {
+    key: unlocked.key, vault: remote.vault,
+    envelope: { ...unlocked.envelope, revision: remote.generation },
+    v2: remote.state
   }
   if (recoveryMode) {
     // Новый пароль: обновляем заголовок с новыми обёртками ключа.
