@@ -11,6 +11,10 @@ import {
 } from "./cloud-client"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
+import {
+  SETTLE_MS, nextHistory, sanitizeHistory, takeCheckpoint,
+  type VersionEntry
+} from "./history"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -20,13 +24,23 @@ interface Manifest {
   schemaVersion: 2
   vaultId: string
   generation: number
-  notes: { id: string; objectId: string; hash: string }[]
+  notes: {
+    id: string
+    objectId: string
+    hash: string
+    at?: number
+    refs?: string[]
+  }[]
   attachments: Record<string, string>
   // 0.1.6: опционально, манифесты 0.1.5 без thumbs открываются как есть.
   thumbs?: Record<string, string>
   // 0.3.0: устройство последнего писателя, опционально; экран
   // конфликтов показывает его имя, если устройство известно.
   deviceId?: string
+  // 0.5.0: история версий заметок, опционально. Старые клиенты
+  // поле игнорируют, но и не сохраняют: версии не теряются, пока
+  // вторым устройством не пишет клиент без истории.
+  history?: Record<string, VersionEntry[]>
 }
 
 export async function encryptObject(
@@ -159,6 +173,9 @@ export async function persistV2(
   const thumbs: Record<string, string> = {}
   const noteObjects: V2State["noteObjects"] = {}
 
+  const history: Record<string, VersionEntry[]> = {}
+  const historyNow = Date.now()
+
   for (const note of vault.notes) {
     for (const image of note.images) {
       const previous = previousImages.get(image.id)
@@ -225,15 +242,35 @@ export async function persistV2(
     const payload = JSON.stringify(notePayload(note))
     const hash = await hashText(payload)
     const existing = state.noteObjects[note.id]
+    if (state.history?.[note.id]) history[note.id] = state.history[note.id]
     if (existing && existing.hash === hash) {
       noteObjects[note.id] = existing
       continue
+    }
+
+    // Прежняя версия заметки становится кандидатом в историю.
+    if (existing) {
+      const force = takeCheckpoint(note.id)
+      const list = nextHistory(history[note.id], {
+        objectId: existing.objectId,
+        hash: existing.hash,
+        // Манифесты до 0.5.0 времени не хранят: считаем версию
+        // устоявшейся, она точно старше текущей сессии.
+        at: existing.at ?? historyNow - SETTLE_MS,
+        refs: existing.refs ?? []
+      }, historyNow, force)
+      if (list.length) history[note.id] = list
     }
     const objectId = crypto.randomUUID()
     const cipher = await encryptObject(
       session.key, objectId, "note", enc.encode(payload))
     await putObject(objectId, "note", cipher)
-    noteObjects[note.id] = { objectId, hash }
+    noteObjects[note.id] = {
+      objectId, hash, at: note.updated,
+      refs: note.images.flatMap(image =>
+        [image.objectId, image.thumbObjectId]
+          .filter((id): id is string => Boolean(id)))
+    }
   }
 
   const generation = state.generation + 1
@@ -241,10 +278,13 @@ export async function persistV2(
     schemaVersion: 2, vaultId: vault.id, generation,
     notes: vault.notes.map(n => ({
       id: n.id, objectId: noteObjects[n.id].objectId,
-      hash: noteObjects[n.id].hash
+      hash: noteObjects[n.id].hash,
+      at: noteObjects[n.id].at,
+      refs: noteObjects[n.id].refs
     })),
     attachments,
     thumbs,
+    ...(Object.keys(history).length ? { history } : {}),
     ...(deviceId ? { deviceId } : {})
   }
   const manifestId = crypto.randomUUID()
@@ -255,8 +295,21 @@ export async function persistV2(
   return {
     key: session.key, vault,
     envelope: { ...session.envelope, revision: generation },
-    v2: { manifestId, generation, noteObjects, attachments }
+    v2: { manifestId, generation, noteObjects, attachments, history }
   }
+}
+
+// Расшифровать одну прежнюю версию заметки из истории.
+export async function loadNoteVersion(
+  session: Session, entry: VersionEntry
+): Promise<Note> {
+  const bytes = await getObject(entry.objectId)
+  const plain = await decryptObject(
+    session.key, entry.objectId, "note", bytes)
+  const note = noteSchema.parse(JSON.parse(dec.decode(plain)))
+  // Полные картинки старой версии здесь не нужны.
+  for (const image of note.images) image.data = undefined
+  return note
 }
 
 export async function createV2(password: string) {
@@ -356,8 +409,12 @@ export async function loadRemoteState(
       manifestId: head.manifestId,
       generation: manifest.generation,
       noteObjects: Object.fromEntries(manifest.notes.map(n =>
-        [n.id, { objectId: n.objectId, hash: n.hash }])),
-      attachments: manifest.attachments
+        [n.id, {
+          objectId: n.objectId, hash: n.hash, at: n.at, refs: n.refs
+        }])),
+      attachments: manifest.attachments,
+      history: sanitizeHistory(
+        manifest.history, new Set(manifest.notes.map(n => n.id)))
     },
     remoteHashes: Object.fromEntries(
       manifest.notes.map(n => [n.id, n.hash])

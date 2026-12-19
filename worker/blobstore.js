@@ -1,0 +1,402 @@
+// Слой хранения шифротекста.
+//
+// Воркер хранит только непрозрачные зашифрованные объекты под
+// случайными id, поэтому любой объект можно положить в любое
+// key-value/файловое хранилище, не меняя клиента и формат данных.
+//
+// Роли хранилищ:
+//   primary — биндинг VAULT (Workers KV или R2), как раньше;
+//   bulk    — необязательное место для тяжёлых вложений
+//             (даёт «лишнее» место: KV и D1 остаются для заметок);
+//   mirror  — необязательная копия всего: вторая независимая
+//             точка восстановления на другом провайдере.
+//
+// Выбор: переменные BLOB_BULK и BLOB_MIRROR = "s3" | "webdav".
+// Доступы — секреты окружения, в браузер не попадают никогда.
+//
+//   S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY,
+//   S3_REGION (по умолчанию "auto"), S3_PREFIX (по умолчанию "muninn/")
+//   WEBDAV_URL, WEBDAV_USER, WEBDAV_PASSWORD,
+//   WEBDAV_PREFIX (по умолчанию "muninn/")
+//
+// Целостность проверяет вызывающий (SHA-256 из D1): если реплика
+// повреждена или отсутствует, читается следующая.
+
+const enc = new TextEncoder()
+
+function hex(bytes) {
+  return Array.from(new Uint8Array(bytes))
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("")
+}
+
+async function sha256Hex(data) {
+  return hex(await crypto.subtle.digest("SHA-256", data))
+}
+
+async function hmac(key, data) {
+  const imported = await crypto.subtle.importKey(
+    "raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  return new Uint8Array(await crypto.subtle.sign(
+    "HMAC", imported, typeof data === "string" ? enc.encode(data) : data))
+}
+
+function encodeKey(key) {
+  return key.split("/").map(part =>
+    encodeURIComponent(part).replace(
+      /[!'()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase())
+  ).join("/")
+}
+
+function cleanPrefix(prefix, fallback) {
+  const value = (prefix ?? fallback).replace(/^\/+/, "")
+  return value && !value.endsWith("/") ? value + "/" : value
+}
+
+function requireHttps(url, name) {
+  const parsed = new URL(url)
+  const local = parsed.hostname === "localhost" ||
+    parsed.hostname === "127.0.0.1"
+  if (parsed.protocol !== "https:" && !local) {
+    throw new Error(name + ": разрешён только https.")
+  }
+  return parsed
+}
+
+// ───────────────────────── AWS Signature V4 ─────────────────────────
+
+export async function signV4({
+  method, url, headers = {}, payloadHash,
+  accessKeyId, secretAccessKey, region, service = "s3", now = new Date()
+}) {
+  const target = new URL(url)
+  const stamp = now.toISOString().replace(/[:-]|\.\d{3}/g, "")
+  const day = stamp.slice(0, 8)
+
+  const all = {
+    ...headers,
+    host: target.host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": stamp
+  }
+
+  const names = Object.keys(all).map(n => n.toLowerCase()).sort()
+  const lowered = Object.fromEntries(
+    Object.entries(all).map(([k, v]) => [k.toLowerCase(), String(v).trim()]))
+  const canonicalHeaders =
+    names.map(n => n + ":" + lowered[n] + "\n").join("")
+  const signedHeaders = names.join(";")
+
+  const query = [...target.searchParams.entries()]
+    .map(([k, v]) => [encodeURIComponent(k), encodeURIComponent(v)])
+    .sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
+    .map(([k, v]) => k + "=" + v).join("&")
+
+  const canonical = [
+    method, target.pathname, query,
+    canonicalHeaders, signedHeaders, payloadHash
+  ].join("\n")
+
+  const scope = `${day}/${region}/${service}/aws4_request`
+  const toSign = [
+    "AWS4-HMAC-SHA256", stamp, scope,
+    await sha256Hex(enc.encode(canonical))
+  ].join("\n")
+
+  let key = await hmac(enc.encode("AWS4" + secretAccessKey), day)
+  key = await hmac(key, region)
+  key = await hmac(key, service)
+  key = await hmac(key, "aws4_request")
+  const signature = hex(await hmac(key, toSign))
+
+  return {
+    ...all,
+    Authorization:
+      `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, ` +
+      `SignedHeaders=${signedHeaders}, Signature=${signature}`
+  }
+}
+
+// ───────────────────────── S3-совместимое ─────────────────────────
+// Cloudflare R2 (S3 API), Backblaze B2, Wasabi, MinIO, Storj и т.д.
+
+export function s3Store(env, fetcher = fetch) {
+  const needed = [
+    "S3_ENDPOINT", "S3_BUCKET",
+    "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"
+  ]
+  const missing = needed.filter(name => !env[name])
+  if (missing.length) {
+    throw new Error("S3: не заданы " + missing.join(", "))
+  }
+  const endpoint = requireHttps(env.S3_ENDPOINT, "S3").origin
+  const region = env.S3_REGION || "auto"
+  const prefix = cleanPrefix(env.S3_PREFIX, "muninn/")
+
+  const urlFor = key =>
+    `${endpoint}/${encodeURIComponent(env.S3_BUCKET)}/` +
+    encodeKey(prefix + key)
+
+  async function call(method, key, body) {
+    const url = urlFor(key)
+    const payloadHash = body
+      ? await sha256Hex(body)
+      : await sha256Hex(new Uint8Array(0))
+    const headers = await signV4({
+      method, url, payloadHash, region,
+      headers: body ? { "content-type": "application/octet-stream" } : {},
+      accessKeyId: env.S3_ACCESS_KEY_ID,
+      secretAccessKey: env.S3_SECRET_ACCESS_KEY
+    })
+    delete headers.host
+    return fetcher(url, { method, headers, body })
+  }
+
+  return {
+    name: "s3",
+
+    async get(key) {
+      const response = await call("GET", key)
+      if (response.status === 404) return null
+      if (!response.ok) throw new Error("S3 GET " + response.status)
+      return response.arrayBuffer()
+    },
+
+    async put(key, bytes) {
+      const response = await call("PUT", key, bytes)
+      if (!response.ok) throw new Error("S3 PUT " + response.status)
+    },
+
+    async has(key) {
+      const response = await call("HEAD", key)
+      if (response.status === 404) return false
+      if (!response.ok) throw new Error("S3 HEAD " + response.status)
+      return true
+    },
+
+    async delete(key) {
+      const response = await call("DELETE", key)
+      if (!response.ok && response.status !== 404) {
+        throw new Error("S3 DELETE " + response.status)
+      }
+    }
+  }
+}
+
+// ───────────────────────── WebDAV ─────────────────────────
+// Nextcloud, ownCloud, Koofr, Яндекс.Диск, pCloud, Box, NAS.
+
+export function webdavStore(env, fetcher = fetch) {
+  const missing = ["WEBDAV_URL", "WEBDAV_USER", "WEBDAV_PASSWORD"]
+    .filter(name => !env[name])
+  if (missing.length) {
+    throw new Error("WebDAV: не заданы " + missing.join(", "))
+  }
+  const base = requireHttps(env.WEBDAV_URL, "WebDAV")
+    .href.replace(/\/+$/, "")
+  const prefix = cleanPrefix(env.WEBDAV_PREFIX, "muninn/")
+  const auth = "Basic " + btoa(
+    String.fromCharCode(...enc.encode(
+      env.WEBDAV_USER + ":" + env.WEBDAV_PASSWORD)))
+  const made = new Set()
+
+  const urlFor = key => `${base}/${encodeKey(prefix + key)}`
+
+  function call(method, url, body) {
+    return fetcher(url, {
+      method,
+      headers: {
+        Authorization: auth,
+        ...(body ? { "Content-Type": "application/octet-stream" } : {})
+      },
+      body
+    })
+  }
+
+  // WebDAV не создаёт родительские каталоги сам: 409 на PUT —
+  // создаём цепочку MKCOL и повторяем.
+  async function ensureDirs(key) {
+    const parts = (prefix + key).split("/").slice(0, -1)
+    let path = ""
+    for (const part of parts) {
+      path += (path ? "/" : "") + part
+      if (made.has(path)) continue
+      const response = await call("MKCOL", `${base}/${encodeKey(path)}/`)
+      // 201 создан, 405 уже есть, 301/302 — сервер добавил слэш.
+      if (![201, 405, 301, 302, 200].includes(response.status)) {
+        throw new Error("WebDAV MKCOL " + response.status)
+      }
+      made.add(path)
+    }
+  }
+
+  return {
+    name: "webdav",
+
+    async get(key) {
+      const response = await call("GET", urlFor(key))
+      if (response.status === 404) return null
+      if (!response.ok) throw new Error("WebDAV GET " + response.status)
+      return response.arrayBuffer()
+    },
+
+    async put(key, bytes) {
+      let response = await call("PUT", urlFor(key), bytes)
+      if (response.status === 409 || response.status === 404) {
+        await ensureDirs(key)
+        response = await call("PUT", urlFor(key), bytes)
+      }
+      if (!response.ok) throw new Error("WebDAV PUT " + response.status)
+    },
+
+    async has(key) {
+      const response = await call("HEAD", urlFor(key))
+      if (response.status === 404) return false
+      if (!response.ok) throw new Error("WebDAV HEAD " + response.status)
+      return true
+    },
+
+    async delete(key) {
+      const response = await call("DELETE", urlFor(key))
+      if (!response.ok && response.status !== 404) {
+        throw new Error("WebDAV DELETE " + response.status)
+      }
+    }
+  }
+}
+
+// ───────────────────────── primary: KV / R2 ─────────────────────────
+
+export function bindingStore(binding) {
+  return {
+    name: "primary",
+
+    async get(key) {
+      const value = await binding.get(key, "arrayBuffer")
+        .catch(() => binding.get(key))
+      if (!value) return null
+      if (value instanceof ArrayBuffer) return value
+      if (typeof value.arrayBuffer === "function") {
+        return value.arrayBuffer()
+      }
+      return null
+    },
+
+    async put(key, bytes) {
+      try {
+        await binding.put(key, bytes, {
+          httpMetadata: { contentType: "application/octet-stream" }
+        })
+      } catch {
+        await binding.put(key, bytes)
+      }
+    },
+
+    async has(key) {
+      return (await this.get(key)) !== null
+    },
+
+    async delete(key) {
+      await binding.delete(key)
+    }
+  }
+}
+
+// ───────────────────────── сборка из окружения ─────────────────────────
+
+const BUILDERS = { s3: s3Store, webdav: webdavStore }
+
+function external(env, role, fetcher) {
+  const choice = String(env[role] || "").toLowerCase()
+  if (!choice) return null
+  const build = BUILDERS[choice]
+  if (!build) throw new Error(role + ": неизвестный провайдер " + choice)
+  return build(env, fetcher)
+}
+
+// Порог для bulk: мелкие объекты (заметки, манифест) остаются
+// в primary — там они читаются быстрее всего.
+export function isBulkKind(kind) {
+  return kind === "attachment"
+}
+
+export function createBlobStore(env, fetcher = fetch) {
+  const primary = bindingStore(env.VAULT)
+  const bulk = external(env, "BLOB_BULK", fetcher)
+  const mirror = external(env, "BLOB_MIRROR", fetcher)
+
+  // Порядок чтения: где объект должен лежать по правилам, затем
+  // всё остальное. Так старые объекты (до включения bulk) находятся.
+  function readOrder(kind) {
+    const order = isBulkKind(kind) && bulk
+      ? [bulk, primary, mirror]
+      : [primary, bulk, mirror]
+    return [...new Set(order.filter(Boolean))]
+  }
+
+  return {
+    describe() {
+      return {
+        primary: "kv-or-r2",
+        bulk: bulk ? bulk.name : null,
+        mirror: mirror ? mirror.name : null
+      }
+    },
+
+    // verify(bytes) → boolean: проверка SHA-256 из D1. Повреждённая
+    // или отсутствующая реплика не останавливает чтение.
+    async get(key, kind, verify) {
+      let last = null
+      for (const store of readOrder(kind)) {
+        try {
+          const bytes = await store.get(key)
+          if (!bytes) continue
+          if (verify && !(await verify(bytes))) {
+            last = "integrity"
+            continue
+          }
+          return { bytes, from: store.name, failedIntegrity: last === "integrity" }
+        } catch {
+          last = "unavailable"
+        }
+      }
+      return { bytes: null, from: null, failedIntegrity: last === "integrity" }
+    },
+
+    // Запись в основное место обязательна; зеркало — по возможности.
+    // mirrorOk=false сообщает, что копию нужно догнать синхронизацией.
+    async put(key, bytes, kind) {
+      const main = isBulkKind(kind) && bulk ? bulk : primary
+      await main.put(key, bytes)
+      let mirrorOk = true
+      if (mirror && mirror !== main) {
+        try { await mirror.put(key, bytes) } catch { mirrorOk = false }
+      }
+      return { mirrorOk, wrote: main.name }
+    },
+
+    async delete(key) {
+      for (const store of new Set([primary, bulk, mirror])) {
+        if (store) await store.delete(key).catch(() => {})
+      }
+    },
+
+    // Догнать зеркало: копирует только то, чего в нём нет.
+    async syncMirror(entries, verifyFor) {
+      if (!mirror) {
+        return { enabled: false, copied: 0, present: 0, failed: 0 }
+      }
+      let copied = 0, present = 0, failed = 0
+      for (const { key, kind, sha } of entries) {
+        try {
+          if (await mirror.has(key)) { present++; continue }
+          const found = await this.get(key, kind, verifyFor(sha))
+          if (!found.bytes || found.from === mirror.name) { failed++; continue }
+          await mirror.put(key, found.bytes)
+          copied++
+        } catch { failed++ }
+      }
+      return { enabled: true, copied, present, failed }
+    }
+  }
+}

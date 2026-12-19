@@ -1,0 +1,222 @@
+import { expect, it, describe } from "vitest"
+import {
+  createBlobStore, signV4, s3Store, webdavStore
+} from "./blobstore.js"
+
+const EMPTY_SHA =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+function memoryBinding(initial = {}) {
+  const data = new Map(Object.entries(initial))
+  return {
+    data,
+    async get(key) {
+      const v = data.get(key)
+      return v ? v.slice(0).buffer ?? v : null
+    },
+    async put(key, bytes) { data.set(key, new Uint8Array(bytes)) },
+    async delete(key) { data.delete(key) }
+  }
+}
+
+// Фейковый WebDAV/S3-сервер поверх fetch.
+function fakeRemote({ requireDirs = false } = {}) {
+  const files = new Map()
+  const dirs = new Set()
+  const log = []
+  async function fetcher(url, init = {}) {
+    const method = init.method || "GET"
+    const path = new URL(url).pathname
+    log.push(method + " " + path)
+    if (method === "MKCOL") {
+      const dir = path.replace(/\/$/, "")
+      if (dirs.has(dir)) return new Response(null, { status: 405 })
+      dirs.add(dir)
+      return new Response(null, { status: 201 })
+    }
+    if (method === "PUT") {
+      const parent = path.slice(0, path.lastIndexOf("/"))
+      if (requireDirs && !dirs.has(parent)) {
+        return new Response(null, { status: 409 })
+      }
+      files.set(path, new Uint8Array(init.body))
+      return new Response(null, { status: 201 })
+    }
+    if (method === "GET" || method === "HEAD") {
+      const f = files.get(path)
+      if (!f) return new Response(null, { status: 404 })
+      return new Response(method === "GET" ? f : null, { status: 200 })
+    }
+    if (method === "DELETE") {
+      files.delete(path)
+      return new Response(null, { status: 204 })
+    }
+    return new Response(null, { status: 500 })
+  }
+  return { fetcher, files, dirs, log }
+}
+
+describe("AWS Signature V4", () => {
+  it("совпадает с официальным тестовым вектором AWS (GET Object)", async () => {
+    const headers = await signV4({
+      method: "GET",
+      url: "https://examplebucket.s3.amazonaws.com/test.txt",
+      headers: { Range: "bytes=0-9" },
+      payloadHash: EMPTY_SHA,
+      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      region: "us-east-1",
+      now: new Date("2013-05-24T00:00:00Z")
+    })
+    expect(headers.Authorization).toContain(
+      "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+    expect(headers.Authorization).toContain(
+      "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date")
+  })
+})
+
+describe("WebDAV", () => {
+  const env = {
+    WEBDAV_URL: "https://dav.example.com/remote.php/dav/files/me",
+    WEBDAV_USER: "me", WEBDAV_PASSWORD: "p@ss"
+  }
+
+  it("создаёт каталоги при 409 и читает обратно", async () => {
+    const remote = fakeRemote({ requireDirs: true })
+    const dav = webdavStore(env, remote.fetcher)
+    await dav.put("objects/abc", new Uint8Array([1, 2, 3]))
+    expect(remote.log.filter(l => l.startsWith("MKCOL")).length).toBe(2)
+    expect([...new Uint8Array(await dav.get("objects/abc"))]).toEqual([1, 2, 3])
+    expect(await dav.has("objects/abc")).toBe(true)
+    expect(await dav.get("objects/nope")).toBeNull()
+    await dav.delete("objects/abc")
+    expect(await dav.has("objects/abc")).toBe(false)
+  })
+
+  it("отказывается работать по http", () => {
+    expect(() => webdavStore({ ...env, WEBDAV_URL: "http://dav.example.com" }))
+      .toThrow(/https/)
+  })
+
+  it("сообщает, каких настроек не хватает", () => {
+    expect(() => webdavStore({ WEBDAV_URL: "https://x.example" }))
+      .toThrow(/WEBDAV_USER/)
+  })
+})
+
+describe("S3", () => {
+  const env = {
+    S3_ENDPOINT: "https://s3.example.com", S3_BUCKET: "vault",
+    S3_ACCESS_KEY_ID: "id", S3_SECRET_ACCESS_KEY: "secret"
+  }
+
+  it("пишет подписанным запросом и читает обратно", async () => {
+    const remote = fakeRemote()
+    const seen = []
+    const s3 = s3Store(env, (url, init) => {
+      seen.push(init.headers)
+      return remote.fetcher(url, init)
+    })
+    await s3.put("objects/x", new Uint8Array([9, 9]))
+    expect(seen[0].Authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=id\//)
+    expect(seen[0]["x-amz-content-sha256"]).toHaveLength(64)
+    expect([...new Uint8Array(await s3.get("objects/x"))]).toEqual([9, 9])
+    expect(remote.files.has("/vault/muninn/objects/x")).toBe(true)
+  })
+})
+
+describe("раскладка и зеркало", () => {
+  const dav = {
+    WEBDAV_URL: "https://dav.example.com/root",
+    WEBDAV_USER: "u", WEBDAV_PASSWORD: "p"
+  }
+
+  it("без внешних хранилищ всё лежит в primary", async () => {
+    const VAULT = memoryBinding()
+    const blobs = createBlobStore({ VAULT })
+    await blobs.put("objects/a", new Uint8Array([1]), "attachment")
+    expect(VAULT.data.has("objects/a")).toBe(true)
+    expect(blobs.describe()).toEqual({
+      primary: "kv-or-r2", bulk: null, mirror: null
+    })
+  })
+
+  it("вложения уходят в bulk, заметки остаются в primary", async () => {
+    const VAULT = memoryBinding()
+    const remote = fakeRemote()
+    const blobs = createBlobStore(
+      { VAULT, BLOB_BULK: "webdav", ...dav }, remote.fetcher)
+    await blobs.put("objects/img", new Uint8Array([1]), "attachment")
+    await blobs.put("objects/note", new Uint8Array([2]), "note")
+    expect(VAULT.data.has("objects/img")).toBe(false)
+    expect(remote.files.has("/root/muninn/objects/img")).toBe(true)
+    expect(VAULT.data.has("objects/note")).toBe(true)
+  })
+
+  it("старый объект из primary находится после включения bulk", async () => {
+    const VAULT = memoryBinding({ "objects/old": new Uint8Array([7]) })
+    const blobs = createBlobStore(
+      { VAULT, BLOB_BULK: "webdav", ...dav }, fakeRemote().fetcher)
+    const found = await blobs.get("objects/old", "attachment")
+    expect([...new Uint8Array(found.bytes)]).toEqual([7])
+  })
+
+  it("зеркало получает копию, сбой зеркала не ломает запись", async () => {
+    const VAULT = memoryBinding()
+    const remote = fakeRemote()
+    const ok = createBlobStore(
+      { VAULT, BLOB_MIRROR: "webdav", ...dav }, remote.fetcher)
+    expect((await ok.put("objects/a", new Uint8Array([1]), "note")).mirrorOk)
+      .toBe(true)
+    expect(remote.files.size).toBe(1)
+
+    const broken = createBlobStore(
+      { VAULT, BLOB_MIRROR: "webdav", ...dav },
+      async () => { throw new Error("сеть") })
+    const result = await broken.put("objects/b", new Uint8Array([2]), "note")
+    expect(result.mirrorOk).toBe(false)
+    expect(VAULT.data.has("objects/b")).toBe(true)
+  })
+
+  it("повреждённая реплика пропускается, берётся целая из зеркала", async () => {
+    const VAULT = memoryBinding({ "objects/a": new Uint8Array([6, 6, 6]) })
+    const remote = fakeRemote()
+    remote.files.set("/root/muninn/objects/a", new Uint8Array([1, 2, 3]))
+    const blobs = createBlobStore(
+      { VAULT, BLOB_MIRROR: "webdav", ...dav }, remote.fetcher)
+    const found = await blobs.get("objects/a", "note",
+      async bytes => new Uint8Array(bytes)[0] === 1)
+    expect(found.from).toBe("webdav")
+    expect([...new Uint8Array(found.bytes)]).toEqual([1, 2, 3])
+  })
+
+  it("если целой реплики нет нигде — сообщает о нарушении целостности", async () => {
+    const VAULT = memoryBinding({ "objects/a": new Uint8Array([6]) })
+    const blobs = createBlobStore({ VAULT })
+    const found = await blobs.get("objects/a", "note", async () => false)
+    expect(found.bytes).toBeNull()
+    expect(found.failedIntegrity).toBe(true)
+  })
+
+  it("syncMirror копирует только недостающее", async () => {
+    const VAULT = memoryBinding({
+      "objects/a": new Uint8Array([1]),
+      "objects/b": new Uint8Array([2])
+    })
+    const remote = fakeRemote()
+    remote.files.set("/root/muninn/objects/a", new Uint8Array([1]))
+    const blobs = createBlobStore(
+      { VAULT, BLOB_MIRROR: "webdav", ...dav }, remote.fetcher)
+    const result = await blobs.syncMirror([
+      { key: "objects/a", kind: "note", sha: "x" },
+      { key: "objects/b", kind: "note", sha: "y" }
+    ], () => async () => true)
+    expect(result).toMatchObject({ copied: 1, present: 1, failed: 0 })
+    expect(remote.files.has("/root/muninn/objects/b")).toBe(true)
+  })
+
+  it("неизвестный провайдер — понятная ошибка", () => {
+    expect(() => createBlobStore({ VAULT: memoryBinding(), BLOB_MIRROR: "ftp" }))
+      .toThrow(/ftp/)
+  })
+})

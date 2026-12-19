@@ -1,3 +1,4 @@
+import { markersToObsidian } from "./editor/inline-images"
 import { zipSync, strToU8 } from "fflate"
 import { bytes64, type Envelope } from "./crypto"
 import { noteTitle, type Vault } from "./models"
@@ -93,7 +94,19 @@ export function buildObsidianZip(vault: Vault): Uint8Array {
       ""
     ].join("\n")
 
-    let md = frontmatter + "\n" + n.body
+    const extOf = (type: string) =>
+      type === "image/jpeg" ? "jpg"
+      : type === "image/webp" ? "webp"
+      : "png"
+
+    // Картинки, вставленные в текст (Ctrl+V), встают на своё место,
+    // остальные дописываются в конец, как раньше.
+    const inline = markersToObsidian(n.body, id => {
+      const found = n.images.find(image => image.id.toLowerCase() === id)
+      return found ? found.id + "." + extOf(found.type) : null
+    })
+
+    let md = frontmatter + "\n" + inline.body
 
     for (const image of n.images) {
       const ext =
@@ -113,7 +126,9 @@ export function buildObsidianZip(vault: Vault): Uint8Array {
       files["Attachments/" + imageName] =
         bytes64(image.data)
 
-      md += "\n\n![[Attachments/" + imageName + "]]"
+      if (!inline.used.has(image.id.toLowerCase())) {
+        md += "\n\n![[Attachments/" + imageName + "]]"
+      }
     }
 
     files[name] = strToU8(md)

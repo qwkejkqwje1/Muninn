@@ -16,7 +16,8 @@ import {
   Eye,
   Pencil,
   ListTree,
-  Waypoints
+  Waypoints,
+  History
 } from "lucide-react"
 
 import {
@@ -53,6 +54,13 @@ import { extractHashtags } from "../core/organization/tags"
 import { remarkHighlight } from "../core/editor/remark-highlight"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { loadAttachment } from "../core/attachment-cache"
+import HistoryPanel from "./HistoryPanel"
+import { markCheckpoint } from "../core/history"
+import {
+  imageIdFromSrc,
+  imageMarkdown,
+  muninnUrlTransform
+} from "../core/editor/inline-images"
 import Gallery, {
   Thumb,
   LoadProgress,
@@ -149,6 +157,7 @@ export default function Editor({
   const [galleryIndex, setGalleryIndex] = useState<number | null>(null)
   const [showOutline, setShowOutline] = useState(false)
   const [showGraph, setShowGraph] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
   const editorHandleRef =
     useRef<MarkdownEditorHandle | null>(null)
   const [editorSettings] = useState(readEditorSettings)
@@ -396,16 +405,20 @@ export default function Editor({
     }
   }
 
-  async function addImages(files: FileList | File[]) {
+  async function addImages(
+    files: FileList | File[]
+  ): Promise<ImageData[]> {
+    const added: ImageData[] = []
     for (const file of [...files]) {
-      await addImage(file)
+      added.push(...await addImage(file))
     }
+    return added
   }
 
-  async function addImage(file: File) {
+  async function addImage(file: File): Promise<ImageData[]> {
     if (draftRef.current.images.length >= 10) {
       setError("Не более 10 изображений в заметке.")
-      return
+      return []
     }
     try {
       setImgBusy(true)
@@ -413,9 +426,10 @@ export default function Editor({
         quality: "balanced",
         maxOutputBytes: 2 * 1024 * 1024
       })
-      await addProcessed([processed], [file.name])
+      return await addProcessed([processed], [file.name])
     } catch {
       setError("Не удалось обработать изображение. Допустимы JPG, PNG, WebP.")
+      return []
     } finally {
       setImgBusy(false)
     }
@@ -424,7 +438,7 @@ export default function Editor({
   async function addProcessed(
     images: ProcessedImage[],
     names: string[] = []
-  ) {
+  ): Promise<ImageData[]> {
     const added: ImageData[] = []
     for (const [i, img] of images.entries()) {
       const image: ImageData = {
@@ -446,6 +460,29 @@ export default function Editor({
       images: [...old.images, ...added].slice(0, 10)
     }))
     setError("")
+    return added
+  }
+
+  // Ctrl+V / перетаскивание в поле заметки: картинка сохраняется
+  // вложением и встаёт в текст в позицию курсора.
+  async function insertImageFiles(files: File[]): Promise<string[]> {
+    const added = await addImages(files)
+    return added.map(imageMarkdown)
+  }
+
+  // Восстановление версии из истории. Текущее состояние уйдёт в
+  // историю принудительно, поэтому откат можно отменить.
+  function restoreVersion(version: Note) {
+    markCheckpoint(draftRef.current.id)
+    setDraft(old => ({
+      ...old,
+      title: version.title,
+      body: version.body,
+      tags: version.tags
+    }))
+    setTags(version.tags.join(", "))
+    setStatus("dirty")
+    setShowHistory(false)
   }
 
   const statusText =
@@ -502,6 +539,16 @@ export default function Editor({
               className={showOutline ? "nav-active" : ""}
             >
               <ListTree size={18} />
+            </button>
+          )}
+
+          {exists && (
+            <button
+              onClick={() => setShowHistory(true)}
+              title="История версий"
+              aria-label="История версий"
+            >
+              <History size={18} />
             </button>
           )}
 
@@ -576,12 +623,34 @@ export default function Editor({
                 remarkWikiLinks
               ]}
               skipHtml
+              urlTransform={muninnUrlTransform}
               components={{
-                img: ({ alt }) => (
-                  <span>
-                    [Внешнее изображение отключено: {alt}]
-                  </span>
-                ),
+                img: ({ src, alt }) => {
+                  const id = imageIdFromSrc(src)
+                  if (!id) {
+                    return (
+                      <span>
+                        [Внешнее изображение отключено: {alt}]
+                      </span>
+                    )
+                  }
+                  const index = draft.images.findIndex(
+                    image => image.id.toLowerCase() === id)
+                  if (index < 0) {
+                    return (
+                      <span className="muted">
+                        [Изображение удалено: {alt}]
+                      </span>
+                    )
+                  }
+                  return (
+                    <InlineImage
+                      session={session}
+                      image={draft.images[index]}
+                      onOpen={() => setGalleryIndex(index)}
+                    />
+                  )
+                },
 
                 a: ({ href, children }) => {
                   const wikiTitle = wikiTitleFromHref(href)
@@ -673,6 +742,7 @@ export default function Editor({
             lineNumbers={editorSettings.lineNumbers}
             fontSize={editorSettings.fontSize}
             handleRef={editorHandleRef}
+            onImageFiles={insertImageFiles}
           />
           </>
         )}
@@ -726,6 +796,16 @@ export default function Editor({
           <p className="muted">
             Граф появится после первого сохранения заметки.
           </p>
+        )}
+
+        {showHistory && (
+          <HistoryPanel
+            session={session}
+            current={draft}
+            entries={session.v2?.history?.[draft.id] ?? []}
+            onRestore={restoreVersion}
+            onClose={() => setShowHistory(false)}
+          />
         )}
 
         <div className="images">
@@ -882,5 +962,35 @@ function EditorImage({
         <X size={15} />
       </button>
     </div>
+  )
+}
+
+function InlineImage({
+  session,
+  image,
+  onOpen
+}: {
+  session: Session
+  image: ImageData
+  onOpen: () => void
+}) {
+  // До загрузки оригинала видна миниатюра; потом — полный размер.
+  const result = useFullImage(session, image)
+  const full = result.full
+
+  return (
+    <button
+      type="button"
+      className="inline-image"
+      title="Открыть изображение"
+      onClick={onOpen}
+    >
+      {full?.data
+        ? <img
+            alt={image.name}
+            src={`data:${full.type};base64,${full.data}`}
+          />
+        : <Thumb image={image} />}
+    </button>
   )
 }

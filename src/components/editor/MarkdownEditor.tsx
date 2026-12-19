@@ -35,6 +35,9 @@ export interface MarkdownEditorProps {
   lineNumbers: boolean
   fontSize: number
   handleRef: MutableRefObject<MarkdownEditorHandle | null>
+  // Ctrl+V / перетаскивание картинок: Editor обрабатывает файлы и
+  // возвращает Markdown-вставки, которые встают в позицию курсора.
+  onImageFiles?: (files: File[]) => Promise<string[]>
 }
 
 export function MarkdownEditor(props: MarkdownEditorProps) {

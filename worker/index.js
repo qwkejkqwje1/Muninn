@@ -1,3 +1,5 @@
+import { createBlobStore } from "./blobstore.js"
+
 const MAX_BYTES = 24 * 1024 * 1024
 
 const ROOT_SNAPSHOT = "ROOT"
@@ -207,32 +209,24 @@ function validEnvelope(value) {
 }
 
 
-// Хранилище шифротекста: R2, если подключён биндинг VAULT как R2,
-// иначе Workers KV (тот же интерфейс get/put/delete по ключу).
-// R2 требует активации в дашборде Cloudflare; KV работает сразу.
+// Хранилище шифротекста: primary (биндинг VAULT — Workers KV или R2)
+// плюс необязательные bulk и mirror на S3/WebDAV (см. blobstore.js).
 // Формат объектов и клиента от выбора не зависят.
-async function vaultGet(env, key) {
-  const value = await env.VAULT.get(key, "arrayBuffer").catch(() =>
-    env.VAULT.get(key)
-  )
-  if (!value) return null
-  if (value instanceof ArrayBuffer) return value
-  if (typeof value.arrayBuffer === "function") return value.arrayBuffer()
-  return null
+function store(env) {
+  return createBlobStore(env)
 }
 
-async function vaultPut(env, key, bytes) {
-  try {
-    await env.VAULT.put(key, bytes, {
-      httpMetadata: { contentType: "application/json" }
-    })
-  } catch {
-    await env.VAULT.put(key, bytes)
-  }
+async function vaultGet(env, key, kind, verify) {
+  const found = await store(env).get(key, kind, verify)
+  return found.bytes
+}
+
+async function vaultPut(env, key, bytes, kind) {
+  return store(env).put(key, bytes, kind)
 }
 
 async function vaultDelete(env, key) {
-  await env.VAULT.delete(key)
+  await store(env).delete(key)
 }
 
 async function latestSnapshot(env) {
@@ -619,7 +613,7 @@ async function putObject(request, env, id) {
   if (existing && existing.content_sha256 !== checksum && kind !== "header")
     return failure(409, "OBJECT_CONFLICT", "Объект уже существует с другим содержимым.")
   if (!existing || kind === "header") {
-    await vaultPut(env, "objects/" + id, new Uint8Array(bytes))
+    await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
     await env.DB.prepare(`INSERT INTO cloud_objects
       (object_id, kind, encrypted_size, content_sha256, created_at)
       VALUES (?, ?, ?, ?, ?)
@@ -638,10 +632,18 @@ async function getObject(env, id) {
     "SELECT content_sha256 FROM cloud_objects WHERE object_id = ?"
   ).bind(id).first()
   if (!row) return failure(404, "NOT_FOUND", "Объект не найден.")
-  const bytes = await vaultGet(env, "objects/" + id)
-  if (!bytes) return failure(503, "OBJECT_MISSING", "Объект недоступен.")
-  if (await sha256(bytes) !== row.content_sha256)
-    return failure(503, "INTEGRITY_ERROR", "Ошибка проверки целостности.")
+  const kindRow = await env.DB.prepare(
+    "SELECT kind FROM cloud_objects WHERE object_id = ?"
+  ).bind(id).first()
+  const found = await store(env).get(
+    "objects/" + id, kindRow?.kind,
+    async candidate => await sha256(candidate) === row.content_sha256)
+  if (!found.bytes) {
+    return found.failedIntegrity
+      ? failure(503, "INTEGRITY_ERROR", "Ошибка проверки целостности.")
+      : failure(503, "OBJECT_MISSING", "Объект недоступен.")
+  }
+  const bytes = found.bytes
   return new Response(bytes, { headers: {
     "Content-Type": "application/octet-stream",
     "Cache-Control": "no-store, private",
@@ -838,6 +840,50 @@ async function deleteDevice(env, id) {
   return json({ ok: true })
 }
 
+// Состояние хранилищ: что подключено (без доступов и адресов).
+function backendsInfo(env) {
+  try {
+    return json({ ok: true, backends: createBlobStore(env).describe() })
+  } catch (error) {
+    return failure(500, "BACKEND_CONFIG", String(error.message || error))
+  }
+}
+
+// Догнать зеркало порциями: клиент вызывает, пока done=false.
+// Копируются только объекты, которых в зеркале нет; каждый объект
+// перед копированием проверяется по SHA-256 из D1.
+const MIRROR_BATCH = 40
+
+async function syncMirror(request, env) {
+  let body
+  try { body = await request.json() } catch { body = {} }
+  const offset = Number.isSafeInteger(body?.offset) && body.offset >= 0
+    ? body.offset : 0
+
+  const { results } = await env.DB.prepare(`
+    SELECT object_id, kind, content_sha256
+    FROM cloud_objects ORDER BY object_id LIMIT ? OFFSET ?`)
+    .bind(MIRROR_BATCH, offset).all()
+  const rows = results ?? []
+
+  const blobs = createBlobStore(env)
+  const entries = rows.map(row => ({
+    key: "objects/" + row.object_id,
+    kind: row.kind,
+    sha: row.content_sha256
+  }))
+  const result = await blobs.syncMirror(
+    entries,
+    sha => async bytes => await sha256(bytes) === sha)
+
+  return json({
+    ok: true,
+    ...result,
+    nextOffset: offset + rows.length,
+    done: rows.length < MIRROR_BATCH
+  })
+}
+
 async function api(request, env) {
   const url = new URL(request.url)
 
@@ -883,6 +929,10 @@ async function api(request, env) {
     return getVault(env)
   }
 
+  if (url.pathname === "/api/v1/backends" && request.method === "GET")
+    return backendsInfo(env)
+  if (url.pathname === "/api/v1/mirror/sync" && request.method === "POST")
+    return syncMirror(request, env)
   if (url.pathname === "/api/v1/head2" && request.method === "GET")
     return getHead2(env)
   if (url.pathname === "/api/v1/publish" && request.method === "POST")

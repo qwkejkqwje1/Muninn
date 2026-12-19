@@ -61,8 +61,17 @@ export type Envelope = z.infer<typeof envelopeSchema>
 export interface V2State {
   manifestId: string | null
   generation: number
-  noteObjects: Record<string, { objectId: string; hash: string }>
+  noteObjects: Record<string, {
+    objectId: string
+    hash: string
+    // 0.5.0: когда версия записана и какие объекты вложений
+    // ей принадлежат; нужны истории версий. Опционально.
+    at?: number
+    refs?: string[]
+  }>
   attachments: Record<string, string>
+  // 0.5.0: история версий заметок (noteId → версии), опционально.
+  history?: Record<string, import("./history").VersionEntry[]>
 }
 
 export interface Session {

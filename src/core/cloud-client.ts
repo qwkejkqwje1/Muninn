@@ -460,3 +460,35 @@ export async function deleteDevice(id: string): Promise<void> {
     method: "DELETE"
   })
 }
+
+export interface BackendsInfo {
+  primary: string
+  bulk: string | null
+  mirror: string | null
+}
+
+export async function getBackends(): Promise<BackendsInfo> {
+  const data = await request<{ ok: boolean; backends: BackendsInfo }>(
+    "/api/v1/backends"
+  )
+  return data.backends
+}
+
+export interface MirrorSyncResult {
+  enabled: boolean
+  copied: number
+  present: number
+  failed: number
+  nextOffset: number
+  done: boolean
+}
+
+export async function syncMirrorBatch(
+  offset: number
+): Promise<MirrorSyncResult> {
+  return request<MirrorSyncResult>("/api/v1/mirror/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ offset })
+  })
+}

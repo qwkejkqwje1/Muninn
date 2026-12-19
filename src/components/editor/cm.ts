@@ -104,6 +104,10 @@ export interface MountedEditor {
   destroy: () => void
 }
 
+function imageFilesOf(list: FileList | null | undefined): File[] {
+  return [...(list ?? [])].filter(f => f.type.startsWith("image/"))
+}
+
 export function mount(
   host: HTMLElement,
   propsRef: { current: MarkdownEditorProps },
@@ -114,6 +118,29 @@ export function mount(
     focused: boolean
   }
 ): MountedEditor {
+  async function insertImages(
+    view: EditorView, files: File[], position: number
+  ) {
+    const handler = propsRef.current.onImageFiles
+    if (!handler) return
+    let snippets: string[] = []
+    try { snippets = await handler(files) } catch { return }
+    if (!snippets.length) return
+
+    const doc = view.state.doc
+    const at = Math.min(position, doc.length)
+    const line = doc.lineAt(at)
+    const before = line.text.slice(0, at - line.from).trim()
+    const text = (before ? "\n" : "") + snippets.join("\n\n") + "\n"
+
+    view.dispatch({
+      changes: { from: at, to: at, insert: text },
+      selection: { anchor: at + text.length },
+      userEvent: "input.paste"
+    })
+    view.focus()
+  }
+
   function render(state: EditorState): DecorationState {
     const ranges: Range<Decoration>[] = []
     const atomic: Range<Decoration>[] = []
@@ -342,6 +369,31 @@ export function mount(
           ...defaultKeymap
         ]),
         EditorView.domEventHandlers({
+          paste(event, view) {
+            const files = imageFilesOf(event.clipboardData?.files)
+            if (!files.length || !propsRef.current.onImageFiles) {
+              return false
+            }
+            // stopPropagation: общий обработчик вставки в Editor
+            // не должен добавить те же файлы второй раз.
+            event.preventDefault()
+            event.stopPropagation()
+            void insertImages(view, files, view.state.selection.main.head)
+            return true
+          },
+          drop(event, view) {
+            const files = imageFilesOf(event.dataTransfer?.files)
+            if (!files.length || !propsRef.current.onImageFiles) {
+              return false
+            }
+            event.preventDefault()
+            event.stopPropagation()
+            const at = view.posAtCoords({
+              x: event.clientX, y: event.clientY
+            }) ?? view.state.selection.main.head
+            void insertImages(view, files, at)
+            return true
+          },
           click(event) {
             const title = (event.target as HTMLElement)
               .closest<HTMLElement>("[data-wiki-title]")

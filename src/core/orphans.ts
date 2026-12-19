@@ -1,5 +1,6 @@
 import type { V2State } from "./crypto"
 import type { Vault } from "./models"
+import { historyObjectIds } from "./history"
 
 export interface ObjectMeta {
   id: string
@@ -30,7 +31,9 @@ export function findOrphans(
   const live = new Set<string>([
     "header",
     state.manifestId,
-    ...Object.values(state.noteObjects).map(note => note.objectId)
+    ...Object.values(state.noteObjects).map(note => note.objectId),
+    // Версии заметок и их вложения — не мусор.
+    ...historyObjectIds(state.history)
   ])
 
   for (const note of vault.notes) {

@@ -99,6 +99,7 @@ import {
   toggleTask as toggleTaskBody
 } from "./core/tasks"
 import { StorageMeter } from "./components/StorageMeter"
+import BackendsPanel from "./components/BackendsPanel"
 import ImportPanel from "./components/ImportPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
 import {
@@ -2194,6 +2195,8 @@ function Workspace({
                       : ""}
                   </p>
                 )}
+
+                <BackendsPanel />
 
                 {dataTask && <p className="muted">{dataTask}</p>}
 
