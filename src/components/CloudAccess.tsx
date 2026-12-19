@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useState,
   type FormEvent,
   type ReactNode
@@ -13,6 +14,7 @@ import {
 import {
   connectCloud
 } from "../core/cloud-client"
+import { loadTrusted } from "../core/trusted"
 
 interface Props {
   children: ReactNode
@@ -32,6 +34,16 @@ export default function CloudAccess({
 
   const [error, setError] =
     useState("")
+
+  useEffect(() => {
+    loadTrusted().then(async trusted => {
+      if (!trusted) return
+      try {
+        await connectCloud(trusted.token)
+        setConnected(true)
+      } catch { /* покажем обычную форму */ }
+    }).catch(() => {})
+  }, [])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -143,7 +155,7 @@ export default function CloudAccess({
         </div>
 
         <small>
-          Muninn Cloud · 0.1.5-alpha
+          Muninn Cloud · 0.6.0-alpha
         </small>
       </form>
     </main>

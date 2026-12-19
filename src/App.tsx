@@ -120,6 +120,8 @@ import { processImage } from "./core/image-processing"
 import { FolderTree } from "./components/organization/FolderTree"
 import { buildFolderTree, belongsToFolder } from "./core/organization/folders"
 import { collectTagStatistics, normalizeTag, isValidTag } from "./core/organization/tags"
+import { buildCapture } from "./core/quick-parse"
+import { forgetTrusted, skipTrustedOnce } from "./core/trusted"
 import { useNoteSelection, updateSelectedNotes } from "./core/organization/selection"
 
 import {
@@ -207,6 +209,7 @@ export default function App() {
     <Workspace
       initial={session}
       lock={() => {
+        skipTrustedOnce()
         document.documentElement.style.visibility = "hidden"
         location.reload()
       }}
@@ -905,23 +908,64 @@ function Workspace({
     patch(n, { body: toggleTaskBody(n, taskId) })
   }
 
-  async function addQuick(asTask = false) {
-    const text = quick.trim()
-
-    if (!text || busy) return
-
-    const n = newNote(
-      asTask ? "- [ ] " + text : text
-    )
-
-    n.folder = folder || "Входящие"
-
-    if (asTask) {
-      n.title = text.slice(0, 100)
-    }
-
+  async function addQuick(mode: "note" | "task" | "checklist" = "note") {
+    const capture = buildCapture(mode, quick)
+    if (!capture || busy) return
+    const n = newNote(capture.body)
+    n.title = capture.title
+    n.folder = capture.folder || folder || "Входящие"
+    n.tags = capture.tags
     await put(n)
     setQuick("")
+  }
+
+  async function createFolder() {
+    const path = prompt("Название папки (можно вложенную: Работа/Проекты)")
+    if (!path?.trim()) return
+    const clean = path.trim().replace(/^\/+|\/+$/g, "")
+    await change(v => ({
+      ...v,
+      folders: [...new Set([
+        ...(v.folders ?? []).map(f => f.path), clean
+      ])].map(path => ({ path }))
+    }))
+    go("cards"); setFolder(clean)
+  }
+
+  async function renameFolder() {
+    if (!folder) return
+    const next = prompt("Новое название папки", folder)
+    if (!next?.trim() || next.trim() === folder) return
+    const target = next.trim().replace(/^\/+|\/+$/g, "")
+    await change(v => ({
+      ...v,
+      folders: (v.folders ?? []).map(f => ({
+        path: f.path === folder || f.path.startsWith(folder + "/")
+          ? target + f.path.slice(folder.length) : f.path
+      })),
+      notes: v.notes.map(n => ({
+        ...n,
+        folder: n.folder === folder || n.folder.startsWith(folder + "/")
+          ? target + n.folder.slice(folder.length) : n.folder
+      }))
+    }))
+    setFolder(target)
+  }
+
+  async function deleteFolder() {
+    if (!folder) return
+    if (!confirm("Убрать папку «" + folder + "»? Заметки переедут во Входящие.")) return
+    await change(v => ({
+      ...v,
+      folders: (v.folders ?? []).filter(f =>
+        f.path !== folder && !f.path.startsWith(folder + "/")),
+      notes: v.notes.map(n => ({
+        ...n,
+        folder: n.folder === folder || n.folder.startsWith(folder + "/")
+          ? "Входящие" : n.folder
+      }))
+    }))
+    setFolder("")
   }
 
   async function addQuickImages(files: FileList) {
@@ -1463,9 +1507,22 @@ function Workspace({
           })}
         </nav>
 
-        <div className="section-label">Папки</div>
+        <div className="section-label">Папки
+          <button title="Новая папка" onClick={() => run(createFolder())}>+</button>
+          {folder && (
+            <>
+              <button title="Переименовать папку" onClick={() => run(renameFolder())}>✎</button>
+              <button title="Убрать папку" onClick={() => run(deleteFolder())}>×</button>
+            </>
+          )}
+        </div>
         <FolderTree
-          nodes={buildFolderTree(active)}
+          nodes={buildFolderTree([
+            ...active,
+            ...(vault.folders ?? []).map(f => ({
+              folder: f.path, deleted: false
+            }))
+          ])}
           selected={folder || null}
           onSelect={f => { go("cards"); setFolder(f) }}
         />
@@ -1806,14 +1863,12 @@ function Workspace({
                 value={quick}
                 spellCheck={false}
                 maxLength={100000}
-                placeholder={page === "tasks"
-                  ? "Добавить задачу…"
-                  : "Записать мысль, ссылку или задачу…"}
+                placeholder="Мысль или задача… #тег @Папка завтра !!"
                 onChange={e => setQuick(e.target.value)}
                 onKeyDown={e => {
                   if (e.ctrlKey && e.key === "Enter") {
                     e.preventDefault()
-                    run(addQuick(page === "tasks"))
+                    run(addQuick(page === "tasks" ? "task" : "note"))
                   }
                 }}
               />
@@ -1844,12 +1899,18 @@ function Workspace({
 
                 <button
                   disabled={busy}
-                  onClick={() => run(addQuick(true))}
+                  onClick={() => run(addQuick("task"))}
                 >
                   <ListChecks size={17} />
                   Задача
                 </button>
 
+                <button
+                  disabled={busy}
+                  onClick={() => run(addQuick("checklist"))}
+                >
+                  Чеклист
+                </button>
                 {page !== "tasks" && (
                   <button
                     className="primary"
@@ -2170,6 +2231,12 @@ function Workspace({
                   <LockKeyhole size={17} />
                   Заблокировать
                 </button>
+                <button onClick={async () => {
+                  await forgetTrusted()
+                  setError("Устройство забыто: следующий вход с паролями.")
+                }}>
+                  Забыть это устройство
+                </button>
               </section>
 
               <section className="panel">
@@ -2260,7 +2327,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.4.1-alpha · Editor &amp; Links</p>
+                <p>Версия 0.6.0-alpha · Storage &amp; History</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 

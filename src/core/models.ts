@@ -61,11 +61,19 @@ export const noteSchema = z.object({
   updated: z.number().int().nonnegative()
 })
 
+export const folderSchema = z.object({
+  path: z.string().max(200),
+  color: z.string().max(20).optional()
+})
+
 export const vaultSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().uuid(),
-  notes: z.array(noteSchema).max(20000)
+  notes: z.array(noteSchema).max(20000),
+  folders: z.array(folderSchema).max(1000).optional()
 })
+
+export type FolderEntry = z.infer<typeof folderSchema>
 
 export type Note = z.infer<typeof noteSchema>
 export type Vault = z.infer<typeof vaultSchema>

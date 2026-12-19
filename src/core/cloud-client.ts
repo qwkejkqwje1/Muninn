@@ -492,3 +492,7 @@ export async function syncMirrorBatch(
     body: JSON.stringify({ offset })
   })
 }
+
+export function currentAccessToken(): string | null {
+  return accessToken
+}

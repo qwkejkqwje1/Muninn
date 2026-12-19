@@ -32,6 +32,7 @@ interface Manifest {
     refs?: string[]
   }[]
   attachments: Record<string, string>
+  folders?: { path: string; color?: string }[]
   // 0.1.6: опционально, манифесты 0.1.5 без thumbs открываются как есть.
   thumbs?: Record<string, string>
   // 0.3.0: устройство последнего писателя, опционально; экран
@@ -283,6 +284,7 @@ export async function persistV2(
       refs: noteObjects[n.id].refs
     })),
     attachments,
+    folders: vault.folders ?? [],
     thumbs,
     ...(Object.keys(history).length ? { history } : {}),
     ...(deviceId ? { deviceId } : {})
@@ -404,7 +406,8 @@ export async function loadRemoteState(
     deviceId: manifest.deviceId,
     vault: vaultSchema.parse({
       schemaVersion: 1, id: manifest.vaultId, notes
-    }),
+    , folders: manifest.folders ?? []
+  }),
     state: {
       manifestId: head.manifestId,
       generation: manifest.generation,

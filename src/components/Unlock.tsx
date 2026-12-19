@@ -14,6 +14,8 @@ import {
 
 import { openV2, publishNew, importV1ToV2 } from "../core/vault-v2"
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
+import { saveTrusted, trustedPassword } from "../core/trusted"
+import { currentAccessToken } from "../core/cloud-client"
 
 interface Props {
   existing: Envelope | null
@@ -40,6 +42,18 @@ export default function Unlock({
     } | null>(null)
 
   const [confirmed, setConfirmed] = useState(false)
+  const [trust, setTrust] = useState(true)
+
+  // Доверенное устройство: открываем без ввода.
+  useEffect(() => {
+    const saved = trustedPassword()
+    if (!saved || !existing || busy) return
+    setBusy(true)
+    openV2(existing, saved)
+      .then(onOpen)
+      .catch(() => setBusy(false))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existing])
 
   const source = imported ?? existing
 
@@ -111,6 +125,10 @@ export default function Unlock({
           opened = await importV1ToV2(imported, password)
         } else {
           opened = await openV2(existing!, password, recover, nextPass)
+        }
+        if (trust && !recover) {
+          const token = currentAccessToken()
+          if (token) await saveTrusted(token, password).catch(() => {})
         }
         onOpen(opened)
       }
@@ -283,6 +301,16 @@ export default function Unlock({
         )}
 
         {error && <p className="error">{error}</p>}
+          {source && !recover && (
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={trust}
+                onChange={e => setTrust(e.target.checked)}
+              />
+              Доверять этому устройству 30 дней — вход без паролей
+            </label>
+          )}
 
         <button
           className="primary full"
@@ -371,7 +399,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.1.5-alpha · Облачное хранилище
+          Muninn 0.6.0-alpha · Облачное хранилище
         </small>
       </form>
     </main>
