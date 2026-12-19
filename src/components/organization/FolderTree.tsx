@@ -1,6 +1,8 @@
 import { useState } from "react"
+import { Folder } from "lucide-react"
 
 import type {
+  FolderColor,
   FolderTreeNode
 } from "../../core/organization/folder-ops"
 
@@ -17,7 +19,7 @@ interface FolderTreeProps {
   onSelect: (folder: string) => void
   onMoveNotes?: (ids: string[], folder: string) => void
   // Действия над папкой: подпапка, переименование, перенос, цвет,
-  // удаление. Без обработчика дерево остаётся только для просмотра.
+  // удаление. Без обработчика список остаётся только для просмотра.
   onAction?: (action: FolderAction, node: FolderTreeNode) => void
 }
 
@@ -29,6 +31,32 @@ const ACTIONS: [FolderAction, string][] = [
   ["delete", "Удалить…"]
 ]
 
+// Палитра прототипа: терракота, синий, фиолетовый, зелёный, янтарный.
+// Папке без заданного цвета цвет назначается по кругу из этой палитры.
+const PALETTE = ["#d88861", "#7b99be", "#9c87c7", "#81a48a", "#d5aa53"]
+
+const COLOR_HEX: Record<Exclude<FolderColor, "default">, string> = {
+  violet: "#9c87c7",
+  blue: "#7b99be",
+  green: "#81a48a",
+  amber: "#d5aa53",
+  rose: "#cf7d8c"
+}
+
+interface FlatFolder {
+  node: FolderTreeNode
+  depth: number
+}
+
+// Плоский список как в прототипе: вложенные папки идут следом за
+// родителем с лёгким отступом, дерево не сворачивается.
+function flatten(nodes: FolderTreeNode[], depth = 0): FlatFolder[] {
+  return nodes.flatMap(node => [
+    { node, depth },
+    ...flatten(node.children, depth + 1)
+  ])
+}
+
 export function FolderTree({
   nodes,
   selected,
@@ -36,29 +64,14 @@ export function FolderTree({
   onMoveNotes,
   onAction
 }: FolderTreeProps) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [menu, setMenu] = useState<string | null>(null)
+  const flat = flatten(nodes)
 
-  function toggle(path: string) {
-    setExpanded(previous => {
-      const next = new Set(previous)
-      if (next.has(path)) next.delete(path)
-      else next.add(path)
-      return next
-    })
-  }
-
-  // Выбранная папка раскрывает всех своих предков.
-  const open = new Set(expanded)
-  if (selected) {
-    const parts = selected.split("/")
-    for (let i = 1; i < parts.length; i++) {
-      open.add(parts.slice(0, i).join("/"))
-    }
-  }
-
-  function renderNode(node: FolderTreeNode) {
-    const isOpen = open.has(node.path)
+  function renderRow({ node, depth }: FlatFolder, index: number) {
+    const color =
+      node.color && node.color !== "default"
+        ? COLOR_HEX[node.color]
+        : PALETTE[index % PALETTE.length]
 
     return (
       <li key={node.path}>
@@ -66,6 +79,7 @@ export function FolderTree({
           className="folder-row"
           data-selected={selected === node.path}
           data-empty={node.empty}
+          style={{ paddingInlineStart: 13 + depth * 16 }}
           onDragOver={event => {
             if (
               onMoveNotes &&
@@ -94,35 +108,23 @@ export function FolderTree({
             }
           }}
         >
-          {node.children.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => toggle(node.path)}
-              aria-expanded={isOpen}
-              aria-label={isOpen ? "Свернуть" : "Развернуть"}
-            >
-              {isOpen ? "▾" : "▸"}
-            </button>
-          ) : (
-            <span className="folder-spacer" />
-          )}
-
           <button
             type="button"
             className="folder-name"
+            title={node.path}
             onClick={() => onSelect(node.path)}
           >
-            <span
-              className="folder-dot"
-              data-color={node.color ?? "default"}
+            <Folder
+              size={19}
+              color={color}
+              fill={color + "24"}
+              strokeWidth={1.8}
               aria-hidden="true"
             />
-            {node.name}
+            <span>{node.name}</span>
           </button>
 
-          <span className="folder-count">
-            {node.empty ? "пусто" : node.totalCount}
-          </span>
+          <span className="folder-count">{node.totalCount}</span>
 
           {onAction && (
             <button
@@ -154,17 +156,13 @@ export function FolderTree({
             ))}
           </div>
         )}
-
-        {isOpen && node.children.length > 0 && (
-          <ul>{node.children.map(renderNode)}</ul>
-        )}
       </li>
     )
   }
 
   return (
     <nav aria-label="Папки">
-      <ul className="folder-tree">{nodes.map(renderNode)}</ul>
+      <ul className="folder-tree">{flat.map(renderRow)}</ul>
     </nav>
   )
 }

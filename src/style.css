@@ -2512,3 +2512,49 @@ header {
     height: 24px;
   }
 }
+
+/* ===== Дизайн 0.6.4: папки плоским списком как в прототипе ===== */
+.folder-tree ul { padding-inline-start: 0; }
+.folder-row {
+  min-height: 41px;
+  padding: 0 13px 0 13px;
+  gap: 8px;
+  border-radius: 9px;
+  font-weight: 600;
+}
+.folder-row[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent, #b65d39) 16%, transparent);
+  font-weight: 730;
+}
+.folder-name {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+.folder-name svg { flex: none; }
+.folder-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-count {
+  margin-left: auto;
+  color: var(--muted);
+  opacity: 1;
+  font-size: 12px;
+  font-weight: 600;
+}
+.folder-more {
+  margin-left: 0;
+  padding: 2px 4px;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity .16s;
+}
+.folder-row:hover .folder-more,
+.folder-row:focus-within .folder-more { opacity: 1; }
+@media (hover: none) {
+  .folder-more { opacity: .55; }
+}
+.folder-actions { margin: 2px 0 6px 45px; }
+.section-label { font-size: 11px; text-transform: uppercase; }

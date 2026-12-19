@@ -1671,13 +1671,6 @@ function Workspace({
           onAction={(action, node) =>
             setFolderDialog({ mode: action, node } as FolderDialogState)}
         />
-        <button
-          className="folder-add"
-          disabled={busy}
-          onClick={() => setFolderDialog({ mode: "create", node: null })}
-        >
-          + Новая папка
-        </button>
         </>)}
         <div className="section-label">Теги</div>
         <nav>
@@ -2535,7 +2528,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.6.3-alpha · Storage &amp; History</p>
+                <p>Версия 0.6.4-alpha · Storage &amp; History</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
