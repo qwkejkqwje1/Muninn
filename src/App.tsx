@@ -171,7 +171,15 @@ const navigation = [
   { id: "settings", name: "Настройки", icon: Settings }
 ] as const
 
-const themes = ["graphite", "paper", "oled"]
+const themes = ["ember", "paper", "oled"]
+
+function greeting(): string {
+  const h = new Date().getHours()
+  if (h < 5) return "Доброй ночи!"
+  if (h < 12) return "Доброе утро!"
+  if (h < 18) return "Добрый день!"
+  return "Добрый вечер!"
+}
 
 function readStartPage(): StartPage {
   const parsed = pageSchema.safeParse(
@@ -290,7 +298,9 @@ function Workspace({
 
   const [theme, setTheme] = useState(() => {
     const t = localStorage.getItem("muninn.theme")
-    return t && themes.includes(t) ? t : "graphite"
+    // Graphite заменён тёплой тёмной темой 0.6.2
+    if (t === "graphite") return "ember"
+    return t && themes.includes(t) ? t : "ember"
   })
 
   const [minutes, setMinutes] = useState(() => {
@@ -328,6 +338,7 @@ function Workspace({
   const [templateMenu, setTemplateMenu] = useState(false)
 
   const [drawer, setDrawer] = useState(false)
+  const [foldersOpen, setFoldersOpen] = useState(true)
   const [query, setQuery] = useState("")
   const [folder, setFolder] = useState("")
   const [quick, setQuick] = useState("")
@@ -1555,7 +1566,7 @@ function Workspace({
 
         <button className="primary full" onClick={create}>
           <Plus size={18} />
-          Создать заметку
+          Новая заметка
         </button>
 
         <div className="row">
@@ -1614,12 +1625,29 @@ function Workspace({
                     {openTasks.length}
                   </span>
                 )}
+                {item.id === "cards" && (
+                  <span className="badge">{active.length}</span>
+                )}
+                {item.id === "favorites" && (
+                  <span className="badge">
+                    {active.filter(n => n.pinned).length}
+                  </span>
+                )}
               </button>
             )
           })}
         </nav>
 
-        <div className="section-label">Папки</div>
+        <div className="section-label">
+          <span>Папки</span>
+          <button
+            aria-label={foldersOpen ? "Свернуть папки" : "Развернуть папки"}
+            onClick={() => setFoldersOpen(!foldersOpen)}
+          >
+            {foldersOpen ? "−" : "+"}
+          </button>
+        </div>
+        {foldersOpen && (<>
         <FolderTree
           nodes={buildFullTree({ notes: active, folders: vault.folders })}
           selected={folder || null}
@@ -1634,6 +1662,7 @@ function Workspace({
         >
           + Новая папка
         </button>
+        </>)}
         <div className="section-label">Теги</div>
         <nav>
           {collectTagStatistics(active).slice(0, 20).map(t => (
@@ -1703,13 +1732,17 @@ function Workspace({
             )}
           </div>
 
-          <button
-            disabled={busy}
-            onClick={() => void lock()}
-            title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
-          >
-            <LockKeyhole size={18} />
-          </button>
+          <div className="header-status">
+            <CloudIndicator sync={syncInfo} />
+            <button
+              disabled={busy}
+              onClick={() => void lock()}
+              title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
+            >
+              <LockKeyhole size={18} />
+            </button>
+            <img className="avatar" src="/icon-192.png" alt="" />
+          </div>
         </header>
 
         <div className="content">
@@ -1957,10 +1990,40 @@ function Workspace({
           )}
 
           {page === "home" && (
-            <p className="muted">
-              {active.length} заметок · {openTasks.length}
-              {" "}открытых задач
-            </p>
+            <section className="hero">
+              <h1>{greeting()}</h1>
+              <div className="hero-date">
+                <CalendarDays size={17} />
+                {new Date().toLocaleDateString("ru-RU", {
+                  weekday: "long",
+                  day: "numeric",
+                  month: "long",
+                  year: "numeric"
+                })}
+              </div>
+              <div className="hero-actions">
+                <button
+                  className="hero-day"
+                  disabled={busy}
+                  onClick={openDaily}
+                >
+                  <CalendarDays size={16} />
+                  Заметка дня
+                </button>
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={create}
+                >
+                  <Plus size={16} />
+                  Новая заметка
+                </button>
+              </div>
+              <div className="hero-counts">
+                {active.length} заметок · {openTasks.length}
+                {" "}открытых задач
+              </div>
+            </section>
           )}
 
           {["home", "feed", "tasks"].includes(page) && (
@@ -2200,8 +2263,8 @@ function Workspace({
                     value={theme}
                     onChange={e => setTheme(e.target.value)}
                   >
-                    <option value="graphite">Graphite</option>
-                    <option value="paper">Paper</option>
+                    <option value="ember">Тёплая тёмная</option>
+                    <option value="paper">Paper (светлая)</option>
                     <option value="oled">OLED Black</option>
                   </select>
                 </label>
@@ -2465,7 +2528,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.6.1-alpha · Storage &amp; History</p>
+                <p>Версия 0.6.2-alpha · Storage &amp; History</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
@@ -2490,7 +2553,7 @@ function Workspace({
 
               <button className="primary" onClick={create}>
                 <Plus size={18} />
-                Создать заметку
+                Новая заметка
               </button>
             </div>
           )}

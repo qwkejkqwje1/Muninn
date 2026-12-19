@@ -5,6 +5,10 @@ import App from "./App"
 import CloudAccess from "./components/CloudAccess"
 import UpdateBanner from "./components/UpdateBanner"
 
+import "@fontsource-variable/manrope"
+import "@fontsource/lora/400.css"
+import "@fontsource/lora/500.css"
+import "@fontsource/lora/600.css"
 import "./style.css"
 
 ReactDOM.createRoot(

@@ -1,26 +1,31 @@
 :root {
   color-scheme: dark;
 
-  --bg: #101116;
-  --side: #15161d;
-  --surface: #1b1d26;
-  --hover: #252836;
-  --border: #2a2d39;
-  --text: #e9ebf5;
-  --muted: #989eb3;
-  --accent: #ad9aff;
-  --primary: #7861db;
-  --danger: #ff8c9b;
-  --radius: 16px;
+  /* Тёплая тёмная тема: уголь вместо бумаги, терракотовый акцент */
+  --bg: #171410;
+  --side: #1e1a14;
+  --surface: #23201a;
+  --hover: #2c2720;
+  --border: #37312a;
+  --text: #f0e9dc;
+  --muted: #a99e8c;
+  --accent: #e0915f;
+  --primary: #b65d39;
+  --primary-hover: #a85231;
+  --danger: #e58a76;
+  --radius: 15px;
+  --side-w: clamp(234px, 18.5vw, 278px);
+  --serif: Lora, Georgia, serif;
   /* Цвета узлов графа по папкам */
-  --graph-1: #ad9aff;
-  --graph-2: #4a98ff;
-  --graph-3: #35c78e;
-  --graph-4: #f0b541;
-  --graph-5: #f16e91;
-  --graph-6: #4fd1c5;
+  --graph-1: #e0915f;
+  --graph-2: #7fa8c9;
+  --graph-3: #8fae7e;
+  --graph-4: #d9b45c;
+  --graph-5: #d98a9e;
+  --graph-6: #7fb5a8;
 
-  font-family: Inter, "Segoe UI", Roboto, system-ui, sans-serif;
+  font-family: "Manrope Variable", "Segoe UI", system-ui, sans-serif;
+  font-weight: 500;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
 }
@@ -28,30 +33,31 @@
 [data-theme="paper"] {
   color-scheme: light;
 
-  --bg: #f5f6fa;
-  --side: #ffffff;
+  --bg: #fcfbf8;
+  --side: #f5f3ee;
   --surface: #ffffff;
-  --hover: #edeef6;
-  --border: #e1e4ee;
-  --text: #212331;
-  --muted: #646b82;
-  --accent: #6651c1;
-  --primary: #6751ca;
+  --hover: #f0ece3;
+  --border: #e8e5de;
+  --text: #292923;
+  --muted: #828078;
+  --accent: #b65d39;
+  --primary: #bc613d;
+  --primary-hover: #a85231;
   --danger: #b42a44;
-  --graph-1: #6651c1;
-  --graph-2: #2563eb;
-  --graph-3: #15803d;
+  --graph-1: #b65d39;
+  --graph-2: #4a7ba6;
+  --graph-3: #5d7d4f;
   --graph-4: #b45309;
   --graph-5: #be185d;
-  --graph-6: #0f766e;
+  --graph-6: #3f7d72;
 }
 
 [data-theme="oled"] {
   --bg: #000000;
-  --side: #08080b;
-  --surface: #101014;
-  --hover: #191920;
-  --border: #24242b;
+  --side: #0a0806;
+  --surface: #12100c;
+  --hover: #1d1913;
+  --border: #29241c;
 }
 
 * {
@@ -135,7 +141,7 @@ button svg {
 }
 
 .primary:hover {
-  background: #8872e5;
+  background: var(--primary-hover);
 }
 
 .outlined {
@@ -226,7 +232,7 @@ aside {
   position: fixed;
   top: 0;
   bottom: 0;
-  width: 252px;
+  width: var(--side-w);
   padding: 20px 14px;
   background: var(--side);
   border-right: 1px solid var(--border);
@@ -279,7 +285,7 @@ aside nav button:hover {
 
 aside nav button.nav-active {
   color: var(--accent);
-  background: rgba(145, 120, 255, .13);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .section-label {
@@ -313,8 +319,8 @@ aside nav button.nav-active {
 }
 
 .workspace {
-  width: calc(100% - 252px);
-  margin-left: 252px;
+  width: calc(100% - var(--side-w));
+  margin-left: var(--side-w);
   min-width: 0;
 }
 
@@ -484,7 +490,7 @@ kbd {
   padding: 3px 7px;
   border-radius: 7px;
   color: var(--accent);
-  background: rgba(145, 120, 255, .12);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .color-violet {
@@ -596,7 +602,7 @@ progress {
   background:
     radial-gradient(
       ellipse at 50% 15%,
-      rgba(120, 91, 220, .13),
+      rgba(182, 93, 57, .16),
       transparent 50%
     ),
     var(--bg);
@@ -2211,3 +2217,231 @@ progress {
 
 .due { color: var(--muted); }
 .due[data-overdue="true"] { color: var(--danger); font-weight: 600; }
+
+/* ===== Дизайн 0.6.2: тёплая тёмная тема по прототипу ===== */
+
+.brand strong {
+  font-family: var(--serif);
+  font-size: 27px;
+  font-weight: 500;
+  letter-spacing: -1.2px;
+  line-height: 1.1;
+}
+
+.brand small {
+  letter-spacing: .4px;
+}
+
+aside {
+  padding: 22px 17px 18px;
+}
+
+aside .primary.full {
+  min-height: 44px;
+  border-radius: 10px;
+  font-weight: 650;
+  box-shadow: 0 2px 6px rgba(116, 56, 24, .25);
+  margin-bottom: 10px;
+}
+
+aside nav button {
+  min-height: 41px;
+  border-radius: 9px;
+  padding: 0 13px;
+  gap: 13px;
+  font-weight: 600;
+}
+
+aside nav button.nav-active {
+  font-weight: 730;
+}
+
+.section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+  letter-spacing: 1.25px;
+  font-weight: 800;
+}
+
+.section-label button {
+  padding: 2px 6px;
+  color: var(--muted);
+}
+
+header {
+  min-height: 73px;
+  padding: 0 clamp(22px, 3vw, 56px);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.search {
+  max-width: 425px;
+  height: 39px;
+  border-radius: 10px;
+  background: var(--side);
+  font-size: 13px;
+}
+
+.search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.header-status {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.header-status .cloud-indicator {
+  background: none;
+  padding: 0;
+}
+
+.avatar {
+  width: 35px;
+  height: 35px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+  border: 1px solid var(--border);
+}
+
+.content {
+  max-width: 1430px;
+  padding: 28px clamp(22px, 3vw, 56px) 56px;
+}
+
+.content > .row h1,
+.gate-box h1 {
+  font-family: var(--serif);
+  font-weight: 500;
+  letter-spacing: -1px;
+}
+
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  /* Компактно, без баннера-иллюстрации (решение Amy) */
+  border-radius: 15px;
+  padding: 20px 22px;
+  margin-bottom: 18px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+}
+
+.hero h1 {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: clamp(25px, 2.2vw, 34px);
+  line-height: 1.2;
+  letter-spacing: -1.1px;
+  margin: 0;
+  max-width: 54vw;
+}
+
+.hero .hero-date {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  margin-top: 10px;
+  font-size: 14px;
+}
+
+.hero .hero-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 21px;
+}
+
+.hero .hero-actions button {
+  height: 38px;
+  padding: 0 15px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.hero .hero-day {
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  border: 1px solid var(--border);
+}
+
+.hero .hero-day:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hero .hero-counts {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.card {
+  box-shadow: 0 2px 4px rgba(20, 12, 4, .18);
+  transition: box-shadow .2s, transform .2s, border-color .16s;
+}
+
+.card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(20, 12, 4, .28);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.card-main strong {
+  letter-spacing: -.3px;
+}
+
+.quick,
+.panel {
+  border-radius: 15px;
+}
+
+.quick:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+}
+
+.content h3 {
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: -.5px;
+}
+
+.bottom .new-mobile {
+  border-radius: 50%;
+  box-shadow: 0 4px 16px rgba(116, 56, 24, .45);
+}
+
+@media (max-width: 800px) {
+  header {
+    min-height: 60px;
+    padding: 0 15px;
+  }
+
+  .header-status .cloud-indicator span {
+    display: none;
+  }
+
+  .content {
+    padding: 16px 15px 110px;
+  }
+
+  .hero {
+    padding: 20px 18px;
+  }
+
+  .hero h1 {
+    font-size: 25px;
+    max-width: 88vw;
+  }
+}
