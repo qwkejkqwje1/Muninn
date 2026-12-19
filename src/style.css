@@ -2526,10 +2526,17 @@ header {
   background: color-mix(in srgb, var(--accent, #b65d39) 16%, transparent);
   font-weight: 730;
 }
-.folder-name {
+.folder-row .folder-name {
   display: flex;
   align-items: center;
   gap: 13px;
+  /* Глобальное правило aside nav button width:100% не должно
+     растягивать кнопки строки папки: иначе невидимая «⋯»
+     сжимает имя до иконки (баг 0.6.4). */
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
 }
 .folder-name svg { flex: none; }
 .folder-name span {
@@ -2544,7 +2551,9 @@ header {
   font-size: 12px;
   font-weight: 600;
 }
-.folder-more {
+.folder-row .folder-more {
+  width: auto;
+  flex: none;
   margin-left: 0;
   padding: 2px 4px;
   color: var(--muted);
