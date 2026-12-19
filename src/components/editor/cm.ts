@@ -1,0 +1,529 @@
+import {
+  Annotation,
+  EditorState,
+  StateField,
+  type Range
+} from "@codemirror/state"
+import {
+  Decoration,
+  EditorView,
+  WidgetType,
+  highlightActiveLine,
+  keymap,
+  lineNumbers,
+  placeholder
+} from "@codemirror/view"
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  redo,
+  undo
+} from "@codemirror/commands"
+import { markdown } from "@codemirror/lang-markdown"
+import {
+  codeFolding,
+  foldGutter,
+  foldKeymap,
+  foldService,
+  unfoldAll
+} from "@codemirror/language"
+import {
+  openSearchPanel,
+  search,
+  searchKeymap
+} from "@codemirror/search"
+import { autocompletion } from "@codemirror/autocomplete"
+
+import { applyFormatting } from "../../core/editor/formatting"
+import {
+  headingOf,
+  inlineTokens,
+  taskLineOf,
+  toggleTaskLine
+} from "../../core/editor/markdown-tokens"
+import {
+  normalizeTitle,
+  parseWikiLinks
+} from "../../core/links"
+import type {
+  MarkdownEditorHandle,
+  MarkdownEditorProps
+} from "./MarkdownEditor"
+
+// Этот модуль грузится только динамическим импортом из
+// MarkdownEditor: CodeMirror — отдельный чанк, основной бандл
+// и экран разблокировки его не тянут.
+
+const externalChange = Annotation.define<boolean>()
+const refreshDecorations = Annotation.define<boolean>()
+
+class CheckWidget extends WidgetType {
+  constructor(readonly checked: boolean) {
+    super()
+  }
+
+  eq(other: CheckWidget) {
+    return other.checked === this.checked
+  }
+
+  toDOM(view: EditorView) {
+    const input = document.createElement("input")
+    input.type = "checkbox"
+    input.checked = this.checked
+    input.className = "cm-task-check"
+    input.setAttribute("aria-label", "Выполнено")
+    input.addEventListener("change", () => {
+      // Переключение меняет только символ состояния: текст и
+      // маркер muninn-task в конце строки сохраняются.
+      const line = view.state.doc.lineAt(view.posAtDOM(input))
+      view.dispatch({
+        changes: {
+          from: line.from,
+          to: line.to,
+          insert: toggleTaskLine(line.text)
+        }
+      })
+    })
+    return input
+  }
+}
+
+interface DecorationState {
+  decorations: ReturnType<typeof Decoration.set>
+  atomic: ReturnType<typeof Decoration.set>
+}
+
+export interface MountedEditor {
+  handle: MarkdownEditorHandle
+  // Внешняя замена текста (не из редактора): черновик в React
+  // изменился не через ввод. Курсор сохраняется, насколько можно.
+  syncExternal: (value: string) => void
+  refresh: () => void
+  destroy: () => void
+}
+
+export function mount(
+  host: HTMLElement,
+  propsRef: { current: MarkdownEditorProps },
+  initial: {
+    value: string
+    selectionStart: number
+    selectionEnd: number
+    focused: boolean
+  }
+): MountedEditor {
+  function render(state: EditorState): DecorationState {
+    const ranges: Range<Decoration>[] = []
+    const atomic: Range<Decoration>[] = []
+    const titles = propsRef.current.titles
+    let fenced = false
+
+    for (let i = 1; i <= state.doc.lines; i++) {
+      const line = state.doc.line(i)
+      const { from, to, text } = line
+      const active =
+        state.selection.main.head >= from &&
+        state.selection.main.head <= to
+
+      const lineClass = (cls: string) =>
+        ranges.push(Decoration.line({ class: cls }).range(from))
+      const mark = (
+        a: number,
+        b: number,
+        cls: string,
+        attributes?: Record<string, string>
+      ) => {
+        if (b > a) {
+          ranges.push(
+            Decoration.mark({ class: cls, attributes })
+              .range(from + a, from + b)
+          )
+        }
+      }
+      // Маркеры форматирования приглушены, на строке курсора
+      // видны сильнее: текст остаётся честным Markdown.
+      const syntax = (a: number, b: number) =>
+        mark(a, b, active ? "cm-syntax cm-syntax-active" : "cm-syntax")
+
+      if (/^```/.test(text)) {
+        fenced = !fenced
+        lineClass("cm-code-line")
+        continue
+      }
+      if (fenced) {
+        lineClass("cm-code-line")
+        continue
+      }
+
+      const heading = headingOf(text)
+      if (heading) {
+        lineClass("cm-heading cm-h" + heading.level)
+        syntax(0, heading.prefix)
+      }
+
+      if (text.startsWith("> ")) {
+        lineClass("cm-quote")
+        syntax(0, 2)
+      }
+
+      const task = taskLineOf(text)
+      if (task) {
+        const indent = task.prefix - 6
+        ranges.push(
+          Decoration.replace({
+            widget: new CheckWidget(task.checked)
+          }).range(from + indent, from + task.prefix - 1)
+        )
+        if (task.checked) lineClass("cm-task-done")
+      }
+
+      // Маркер задачи — служебные данные, в редакторе скрыт и
+      // атомарен для курсора, чтобы случайно не разрезать UUID.
+      for (const match of text.matchAll(
+        /[ \t]*<!--\s*muninn-task:[^>]*-->/g
+      )) {
+        const start = from + (match.index ?? 0)
+        const end = start + match[0].length
+        const hidden = Decoration.replace({})
+        ranges.push(hidden.range(start, end))
+        atomic.push(hidden.range(start, end))
+      }
+
+      for (const token of inlineTokens(text)) {
+        mark(token.from, token.to, "cm-" + token.kind)
+        if (token.marker) {
+          syntax(token.from, token.from + token.marker)
+          syntax(token.to - token.marker, token.to)
+        }
+      }
+
+      for (const link of parseWikiLinks(text)) {
+        const count =
+          titles.get(normalizeTitle(link.title))?.length ?? 0
+        mark(
+          link.from,
+          link.to,
+          "cm-wiki" +
+            (!count
+              ? " cm-wiki-missing"
+              : count > 1
+                ? " cm-wiki-duplicate"
+                : ""),
+          {
+            "data-wiki-title": link.title,
+            title: !count
+              ? "Ctrl + клик — создать заметку"
+              : count > 1
+                ? `${count} заметок с этим заголовком · откроется последняя изменённая`
+                : "Ctrl + клик — открыть заметку"
+          }
+        )
+      }
+    }
+
+    return {
+      decorations: Decoration.set(ranges, true),
+      atomic: Decoration.set(atomic, true)
+    }
+  }
+
+  const decorationField = StateField.define<DecorationState>({
+    create: render,
+    update: (old, tr) =>
+      tr.docChanged ||
+      tr.selection ||
+      tr.annotation(refreshDecorations)
+        ? render(tr.state)
+        : old,
+    provide: field => [
+      EditorView.decorations.from(field, value => value.decorations),
+      EditorView.atomicRanges.of(
+        view => view.state.field(field).atomic
+      )
+    ]
+  })
+
+  const view = new EditorView({
+    parent: host,
+    state: EditorState.create({
+      doc: initial.value,
+      selection: {
+        anchor: Math.min(initial.selectionStart, initial.value.length),
+        head: Math.min(initial.selectionEnd, initial.value.length)
+      },
+      extensions: [
+        markdown(),
+        history(),
+        codeFolding(),
+        foldGutter({ openText: "⌄", closedText: "›" }),
+        foldService.of((state, lineStart, lineEnd) => {
+          const heading = headingOf(
+            state.doc.lineAt(lineStart).text
+          )
+          if (!heading) return null
+          let to = lineEnd
+          for (
+            let i = state.doc.lineAt(lineStart).number + 1;
+            i <= state.doc.lines;
+            i++
+          ) {
+            const next = state.doc.line(i)
+            const nextHeading = headingOf(next.text)
+            if (nextHeading && nextHeading.level <= heading.level) {
+              break
+            }
+            to = next.to
+          }
+          return to > lineEnd ? { from: lineEnd, to } : null
+        }),
+        EditorView.lineWrapping,
+        highlightActiveLine(),
+        placeholder("Начните писать…"),
+        propsRef.current.lineNumbers ? lineNumbers() : [],
+        search({ top: true }),
+        EditorState.phrases.of({
+          Find: "Найти",
+          Replace: "Заменить",
+          next: "далее",
+          previous: "назад",
+          all: "все",
+          replace: "заменить",
+          "replace all": "заменить всё",
+          "match case": "регистр",
+          "by word": "по словам",
+          regexp: "рег. выражение",
+          close: "закрыть"
+        }),
+        decorationField,
+        autocompletion({
+          override: [
+            context => {
+              const match = context.matchBefore(
+                /\[\[[^\[\]|\n]*/
+              )
+              if (!match) return null
+              const options = [...propsRef.current.titles.values()]
+                .filter(group => group[0].title.trim())
+                .map(group => ({
+                  label: group[0].title,
+                  detail: group.length > 1
+                    ? `${group.length} совпадений · последняя изменённая`
+                    : group[0].folder,
+                  apply(
+                    editorView: EditorView,
+                    _completion: unknown,
+                    from: number,
+                    to: number
+                  ) {
+                    const end =
+                      editorView.state.sliceDoc(to, to + 2) === "]]"
+                        ? to + 2
+                        : to
+                    const insert = group[0].title + "]]"
+                    editorView.dispatch({
+                      changes: { from, to: end, insert },
+                      selection: {
+                        anchor: from + insert.length
+                      }
+                    })
+                  }
+                }))
+              return { from: match.from + 2, options }
+            }
+          ]
+        }),
+        keymap.of([
+          ...searchKeymap,
+          ...historyKeymap,
+          ...foldKeymap,
+          indentWithTab,
+          ...defaultKeymap
+        ]),
+        EditorView.domEventHandlers({
+          click(event) {
+            const title = (event.target as HTMLElement)
+              .closest<HTMLElement>("[data-wiki-title]")
+              ?.dataset.wikiTitle
+            if (title && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault()
+              propsRef.current.onFollowLink(title)
+              return true
+            }
+            return false
+          }
+        }),
+        EditorView.updateListener.of(update => {
+          if (
+            update.docChanged &&
+            !update.transactions.some(
+              tr => tr.annotation(externalChange)
+            )
+          ) {
+            propsRef.current.onChange(
+              update.state.doc.toString()
+            )
+          }
+        }),
+        EditorView.theme({
+          "&": {
+            fontSize: propsRef.current.fontSize + "px",
+            backgroundColor: "var(--bg)",
+            color: "var(--text)",
+            border: "1px solid var(--border)",
+            borderRadius: "12px"
+          },
+          "&.cm-focused": {
+            outline: "none",
+            borderColor: "var(--accent)"
+          },
+          ".cm-scroller": {
+            fontFamily: "inherit",
+            lineHeight: "1.7",
+            minHeight: "35dvh",
+            maxHeight: "55dvh"
+          },
+          ".cm-content": {
+            padding: "18px",
+            caretColor: "var(--accent)"
+          },
+          ".cm-gutters": {
+            backgroundColor: "var(--bg)",
+            color: "var(--muted)",
+            border: "none"
+          },
+          ".cm-activeLine": {
+            backgroundColor:
+              "color-mix(in srgb, var(--hover) 45%, transparent)"
+          },
+          ".cm-activeLineGutter": {
+            backgroundColor: "transparent",
+            color: "var(--accent)"
+          },
+          ".cm-selectionBackground, &.cm-focused .cm-selectionBackground":
+            {
+              backgroundColor:
+                "color-mix(in srgb, var(--accent) 32%, transparent)"
+            },
+          ".cm-cursor": { borderLeftColor: "var(--accent)" },
+          ".cm-placeholder": { color: "var(--muted)" },
+          ".cm-panels": {
+            backgroundColor: "var(--surface)",
+            color: "var(--text)",
+            borderColor: "var(--border)"
+          },
+          ".cm-panel input, .cm-panel button": {
+            backgroundColor: "var(--bg)",
+            color: "var(--text)",
+            border: "1px solid var(--border)",
+            borderRadius: "8px",
+            padding: "4px 8px"
+          },
+          ".cm-tooltip": {
+            backgroundColor: "var(--surface)",
+            color: "var(--text)",
+            border: "1px solid var(--border)",
+            borderRadius: "10px"
+          },
+          ".cm-tooltip-autocomplete ul li[aria-selected]": {
+            backgroundColor: "var(--hover)",
+            color: "var(--text)"
+          },
+          ".cm-foldPlaceholder": {
+            backgroundColor: "var(--hover)",
+            color: "var(--muted)",
+            border: "none"
+          },
+          // На телефоне шрифт не мельче 16px: иначе iOS зумит
+          // страницу при фокусе редактора и клавиатура прыгает.
+          "@media (max-width: 800px)": {
+            "&": {
+              fontSize:
+                `max(${propsRef.current.fontSize}px, 16px)`
+            }
+          }
+        })
+      ]
+    })
+  })
+
+  if (initial.focused) view.focus()
+
+  const handle: MarkdownEditorHandle = {
+    format(action) {
+      const { from, to } = view.state.selection.main
+      const edit = applyFormatting(
+        view.state.doc.toString(),
+        from,
+        to,
+        action
+      )
+      view.dispatch({
+        changes: {
+          from: 0,
+          to: view.state.doc.length,
+          insert: edit.value
+        },
+        selection: {
+          anchor: edit.selectionStart,
+          head: edit.selectionEnd
+        },
+        scrollIntoView: true
+      })
+      view.focus()
+    },
+    jump(offset) {
+      unfoldAll(view)
+      view.dispatch({
+        selection: {
+          anchor: Math.min(offset, view.state.doc.length)
+        },
+        scrollIntoView: true
+      })
+      view.focus()
+    },
+    undo() {
+      undo(view)
+      view.focus()
+    },
+    redo() {
+      redo(view)
+      view.focus()
+    },
+    search() {
+      openSearchPanel(view)
+    },
+    focus() {
+      view.focus()
+    }
+  }
+
+  return {
+    handle,
+    syncExternal(value) {
+      if (view.state.doc.toString() === value) return
+      const selection = view.state.selection.main
+      view.dispatch({
+        changes: {
+          from: 0,
+          to: view.state.doc.length,
+          insert: value
+        },
+        selection: {
+          anchor: Math.min(selection.anchor, value.length),
+          head: Math.min(selection.head, value.length)
+        },
+        annotations: externalChange.of(true)
+      })
+    },
+    refresh() {
+      view.dispatch({
+        annotations: refreshDecorations.of(true)
+      })
+    },
+    destroy() {
+      view.destroy()
+    }
+  }
+}

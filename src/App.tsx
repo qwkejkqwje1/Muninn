@@ -25,12 +25,26 @@ import {
   Download,
   Link2,
   ImagePlus,
+  Waypoints,
+  CalendarDays,
+  LayoutTemplate,
   Check,
   CheckSquare
 } from "lucide-react"
 
 import Unlock from "./components/Unlock"
 import Editor from "./components/Editor"
+import { Graph } from "./components/Graph"
+import {
+  DAILY_FOLDER,
+  TEMPLATES_FOLDER,
+  dailyName,
+  dailyTemplate,
+  fillTemplate,
+  findDaily,
+  isTemplate,
+  templateNotes
+} from "./core/templates"
 
 import {
   type Note,
@@ -119,6 +133,7 @@ type Page =
   | "trash"
   | "settings"
   | "links"
+  | "graph"
 
 const navigation = [
   { id: "home", name: "Главная", icon: Home },
@@ -126,6 +141,7 @@ const navigation = [
   { id: "feed", name: "Лента", icon: MessageSquare },
   { id: "tasks", name: "Задачи", icon: ListChecks },
   { id: "links", name: "Ссылки", icon: Link2 },
+  { id: "graph", name: "Граф", icon: Waypoints },
   { id: "favorites", name: "Избранное", icon: Star },
   { id: "archive", name: "Архив", icon: Archive },
   { id: "trash", name: "Корзина", icon: Trash2 },
@@ -226,6 +242,30 @@ function Workspace({
       ? value
       : 15
   })
+
+  // Настройки редактора и базы знаний (0.4.0), локально на
+  // устройстве: номера строк, размер шрифта, формат даты
+  // дневника, видимость шаблонов в поиске и графе.
+  const [editorNumbers, setEditorNumbers] = useState(
+    () => localStorage.getItem("muninn.editorNumbers") === "1"
+  )
+  const [editorFont, setEditorFont] = useState(() => {
+    const value = Number(
+      localStorage.getItem("muninn.editorFont") ?? 15
+    )
+    return [13, 15, 17, 19].includes(value) ? value : 15
+  })
+  const [dailyFormat, setDailyFormat] = useState(() => {
+    const value = localStorage.getItem("muninn.dailyFormat")
+    return value && ["YYYY-MM-DD", "DD.MM.YYYY", "DD-MM-YYYY"]
+      .includes(value)
+      ? value
+      : "YYYY-MM-DD"
+  })
+  const [showTemplates, setShowTemplates] = useState(
+    () => localStorage.getItem("muninn.showTemplates") === "1"
+  )
+  const [templateMenu, setTemplateMenu] = useState(false)
 
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState("")
@@ -781,6 +821,26 @@ function Workspace({
     }))
   }
 
+  // Переименование заметки вместе с обновлением [[ссылок]] в
+  // других заметках — одним change(), чтобы синхронизация
+  // Huginn видела одно атомарное изменение.
+  async function saveWithRename(
+    n: Note,
+    renamed: { id: string; body: string }[]
+  ) {
+    const bodies = new Map(renamed.map(item => [item.id, item.body]))
+    await change(v => ({
+      ...v,
+      notes: v.notes.map(x => {
+        if (x.id === n.id) return n
+        const body = bodies.get(x.id)
+        return body === undefined
+          ? x
+          : { ...x, body, updated: Date.now() }
+      })
+    }))
+  }
+
   function patch(n: Note, update: Partial<Note>) {
     run(put({
       ...n,
@@ -898,10 +958,58 @@ function Workspace({
 
   function create() {
     setDrawer(false)
+    setTemplateMenu(false)
 
     const n = newNote()
     n.folder = folder || "Входящие"
 
+    setEditor(n)
+  }
+
+  // Daily Notes: заметка дня в папке «Дневник». Существующая
+  // открывается, новая создаётся из шаблона «Дневник», если он
+  // есть в папке «Шаблоны».
+  function openDaily() {
+    setDrawer(false)
+    setTemplateMenu(false)
+    const today = new Date()
+    const existing = findDaily(vault.notes, today, dailyFormat)
+    if (existing) {
+      setEditor(existing)
+      return
+    }
+    const title = dailyName(today, dailyFormat)
+    const template = dailyTemplate(vault.notes)
+    const n = newNote(
+      template
+        ? fillTemplate(template.body, title, today, dailyFormat)
+        : ""
+    )
+    n.title = title
+    n.folder = DAILY_FOLDER
+    if (template) n.tags = [...template.tags]
+    setEditor(n)
+  }
+
+  function createFromTemplate(template: Note) {
+    setDrawer(false)
+    setTemplateMenu(false)
+    const n = newNote(
+      fillTemplate(template.body, "", new Date(), dailyFormat)
+    )
+    n.folder = folder && folder !== TEMPLATES_FOLDER
+      ? folder
+      : "Входящие"
+    n.tags = [...template.tags]
+    setEditor(n)
+  }
+
+  // Новая заметка по несуществующей [[ссылке]]: заголовок уже
+  // задан, сохранение — обычным автосейвом редактора.
+  function createTitled(title: string) {
+    const n = newNote()
+    n.title = title
+    n.folder = folder || "Входящие"
     setEditor(n)
   }
 
@@ -923,6 +1031,18 @@ function Workspace({
     if (
       page === "links" &&
       !/https?:\/\/\S+/i.test(n.body)
+    ) {
+      return false
+    }
+
+    // Шаблоны по умолчанию не шумят в списках и поиске, но в
+    // своей папке и в архиве/корзине видны всегда.
+    if (
+      !showTemplates &&
+      isTemplate(n) &&
+      folder !== TEMPLATES_FOLDER &&
+      page !== "archive" &&
+      page !== "trash"
     ) {
       return false
     }
@@ -1281,6 +1401,40 @@ function Workspace({
           Создать заметку
         </button>
 
+        <div className="row">
+          <button className="flex" onClick={openDaily}>
+            <CalendarDays size={17} />
+            Сегодня
+          </button>
+          <button
+            className="flex"
+            onClick={() => setTemplateMenu(!templateMenu)}
+          >
+            <LayoutTemplate size={17} />
+            Из шаблона
+          </button>
+        </div>
+
+        {templateMenu && (
+          <nav className="template-menu">
+            {templateNotes(vault.notes).map(template => (
+              <button
+                key={template.id}
+                onClick={() => createFromTemplate(template)}
+              >
+                {noteTitle(template)}
+              </button>
+            ))}
+            {!templateNotes(vault.notes).length && (
+              <small className="muted">
+                Шаблонов пока нет. Создайте заметку в папке
+                «Шаблоны» — она появится здесь. Плейсхолдеры:
+                {" {{date}} {{time}} {{title}}"}
+              </small>
+            )}
+          </nav>
+        )}
+
         <nav>
           {navigation.map(item => {
             const Icon = item.icon
@@ -1364,7 +1518,8 @@ function Workspace({
                 if (
                   page === "home" ||
                   page === "settings" ||
-                  page === "tasks"
+                  page === "tasks" ||
+                  page === "graph"
                 ) {
                   setPage("cards")
                 }
@@ -1593,6 +1748,7 @@ function Workspace({
 
 
 
+
           {error && (
             <div className="error">
               {error}
@@ -1784,6 +1940,26 @@ function Workspace({
             </section>
           )}
 
+          {page === "graph" && (
+            <section className="panel graph-panel">
+              <p className="muted">
+                Узлы — заметки, рёбра — ссылки [[...]] между
+                ними. Цвет по папке, размер по числу связей.
+                Клик по узлу открывает заметку.
+              </p>
+              <Graph
+                notes={vault.notes}
+                templates={showTemplates}
+                open={id => {
+                  const target = vault.notes.find(
+                    n => n.id === id
+                  )
+                  if (target) setEditor(target)
+                }}
+              />
+            </section>
+          )}
+
           {[
             "cards",
             "favorites",
@@ -1857,6 +2033,107 @@ function Workspace({
                     <option value="tasks">Задачи</option>
                   </select>
                 </label>
+              </section>
+
+              <section className="panel">
+                <h3>Редактор</h3>
+
+                <label className="setting">
+                  Номера строк
+
+                  <input
+                    type="checkbox"
+                    checked={editorNumbers}
+                    onChange={e => {
+                      setEditorNumbers(e.target.checked)
+                      localStorage.setItem(
+                        "muninn.editorNumbers",
+                        e.target.checked ? "1" : "0"
+                      )
+                    }}
+                  />
+                </label>
+
+                <label className="setting">
+                  Размер шрифта редактора
+
+                  <select
+                    value={editorFont}
+                    onChange={e => {
+                      setEditorFont(Number(e.target.value))
+                      localStorage.setItem(
+                        "muninn.editorFont",
+                        e.target.value
+                      )
+                    }}
+                  >
+                    {[13, 15, 17, 19].map(size => (
+                      <option key={size} value={size}>
+                        {size} px
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <p className="muted">
+                  Live preview, сворачивание по заголовкам,
+                  структура заметки, поиск Ctrl+F, ссылки
+                  [[Заголовок]] с автодополнением и переходом
+                  по Ctrl+клику.
+                </p>
+              </section>
+
+              <section className="panel">
+                <h3>Дневник и шаблоны</h3>
+
+                <label className="setting">
+                  Формат даты дневника
+
+                  <select
+                    value={dailyFormat}
+                    onChange={e => {
+                      setDailyFormat(e.target.value)
+                      localStorage.setItem(
+                        "muninn.dailyFormat",
+                        e.target.value
+                      )
+                    }}
+                  >
+                    <option value="YYYY-MM-DD">
+                      2026-12-19
+                    </option>
+                    <option value="DD.MM.YYYY">
+                      19.12.2026
+                    </option>
+                    <option value="DD-MM-YYYY">
+                      19-12-2026
+                    </option>
+                  </select>
+                </label>
+
+                <label className="setting">
+                  Показывать шаблоны в поиске и графе
+
+                  <input
+                    type="checkbox"
+                    checked={showTemplates}
+                    onChange={e => {
+                      setShowTemplates(e.target.checked)
+                      localStorage.setItem(
+                        "muninn.showTemplates",
+                        e.target.checked ? "1" : "0"
+                      )
+                    }}
+                  />
+                </label>
+
+                <p className="muted">
+                  Кнопка «Сегодня» открывает заметку дня в папке
+                  «Дневник». Шаблоны — заметки папки «Шаблоны»;
+                  шаблон с заголовком «Дневник» используется для
+                  заметки дня. Плейсхолдеры:
+                  {" {{date}} {{time}} {{title}}"}.
+                </p>
               </section>
 
               <section className="panel">
@@ -1980,7 +2257,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.3.1-alpha · Huginn Sync</p>
+                <p>Версия 0.4.1-alpha · Editor &amp; Links</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
@@ -2062,12 +2339,19 @@ function Workspace({
 
       {editor && (
         <Editor
-        session={session}
-        allTags={collectTagStatistics(active).map(t => t.name)}
+          // key по id: переход по wiki-ссылке перемонтирует
+          // редактор с черновиком новой заметки.
+          key={editor.id}
+          session={session}
+          allTags={collectTagStatistics(active).map(t => t.name)}
           note={editor}
           exists={vault.notes.some(n => n.id === editor.id)}
           close={() => setEditor(null)}
           save={put}
+          notes={vault.notes}
+          onOpenNote={setEditor}
+          onCreateNote={createTitled}
+          saveWithRename={saveWithRename}
         />
       )}
     </div>

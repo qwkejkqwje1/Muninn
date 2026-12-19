@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState
 } from "react"
@@ -13,13 +14,33 @@ import {
   Check,
   ImagePlus,
   Eye,
-  Pencil
+  Pencil,
+  ListTree,
+  Waypoints
 } from "lucide-react"
 
 import {
   type Note,
-  type ImageData
+  type ImageData,
+  noteTitle
 } from "../core/models"
+import {
+  buildLinkIndex,
+  normalizeTitle,
+  parseWikiLinks,
+  planRename,
+  resolveTitle
+} from "../core/links"
+import {
+  remarkWikiLinks,
+  wikiTitleFromHref
+} from "../core/editor/remark-wiki"
+import { outlineOf } from "../core/editor/markdown-tokens"
+import {
+  MarkdownEditor,
+  type MarkdownEditorHandle
+} from "./editor/MarkdownEditor"
+import { Graph } from "./Graph"
 
 import { base64, type Session } from "../core/crypto"
 import { processImage, type ProcessedImage } from "../core/image-processing"
@@ -45,6 +66,34 @@ interface Props {
   close: () => void
   save: (n: Note) => Promise<void>
   allTags?: string[]
+  // Все заметки хранилища: индекс wiki-ссылок, backlinks,
+  // локальный граф и план переименования строятся по ним.
+  notes: Note[]
+  // Переход к другой заметке из ссылки/backlinks/графа. Текущий
+  // черновик перед переходом сохраняется самим Editor.
+  onOpenNote: (note: Note) => void
+  // Создание заметки по несуществующей [[ссылке]] после
+  // подтверждения владельца.
+  onCreateNote: (title: string) => void
+  // Сохранение переименованной заметки вместе с обновлёнными
+  // ссылками одним change() в App.
+  saveWithRename: (
+    note: Note,
+    renamed: { id: string; body: string }[]
+  ) => Promise<void>
+}
+
+function readEditorSettings() {
+  const fontSize = Number(
+    localStorage.getItem("muninn.editorFont") ?? 15
+  )
+  return {
+    lineNumbers:
+      localStorage.getItem("muninn.editorNumbers") === "1",
+    fontSize: [13, 15, 17, 19].includes(fontSize)
+      ? fontSize
+      : 15
+  }
 }
 
 type Status = "saved" | "dirty" | "saving" | "error"
@@ -84,7 +133,11 @@ export default function Editor({
   exists,
   close,
   save,
-  allTags = []
+  allTags = [],
+  notes,
+  onOpenNote,
+  onCreateNote,
+  saveWithRename
 }: Props) {
   const [draft, setDraft] = useState<Note>(note)
   const [tags, setTags] = useState(note.tags.join(", "))
@@ -94,7 +147,11 @@ export default function Editor({
   const [ink, setInk] = useState(false)
   const [inkBase, setInkBase] = useState<ImageBitmap | undefined>()
   const [galleryIndex, setGalleryIndex] = useState<number | null>(null)
-  const bodyRef = useRef<HTMLTextAreaElement>(null)
+  const [showOutline, setShowOutline] = useState(false)
+  const [showGraph, setShowGraph] = useState(false)
+  const editorHandleRef =
+    useRef<MarkdownEditorHandle | null>(null)
+  const [editorSettings] = useState(readEditorSettings)
   const [status, setStatus] = useState<Status>("saved")
   const [savedAt, setSavedAt] = useState<Date | null>(null)
   const [error, setError] = useState("")
@@ -104,6 +161,11 @@ export default function Editor({
   const existsRef = useRef(exists)
   const savingRef = useRef(false)
   const queuedRef = useRef(false)
+  // Заголовок, с которым заметка последний раз сохранялась:
+  // переименование ловится сравнением при сохранении.
+  const savedTitleRef = useRef(note.title)
+  const notesRef = useRef(notes)
+  notesRef.current = notes
   const savedSnapshotRef = useRef(
     snapshot(normalized(note, note.tags.join(", ")))
   )
@@ -142,7 +204,42 @@ export default function Editor({
         setStatus("saving")
 
         try {
-          await save({ ...current, updated: Date.now() })
+          const toSave = { ...current, updated: Date.now() }
+          const renamed =
+            existsRef.current && savedTitleRef.current.trim()
+              ? planRename(
+                  notesRef.current,
+                  current.id,
+                  savedTitleRef.current,
+                  current.title
+                )
+              : []
+
+          if (renamed.length) {
+            // Переименование: предложить обновить [[ссылки]] в
+            // других заметках. Отказ не повторяется при каждом
+            // автосейве — заголовок всё равно считается новым.
+            const list = renamed
+              .map(item => "• " + noteTitle(item.note))
+              .join("\n")
+            if (confirm(
+              `Заголовок изменён: «${savedTitleRef.current}» → ` +
+              `«${current.title}».\n\nОбновить ссылки ` +
+              `[[${savedTitleRef.current}]] в заметках:\n${list}`
+            )) {
+              await saveWithRename(
+                toSave,
+                renamed.map(item => ({
+                  id: item.note.id,
+                  body: item.body
+                }))
+              )
+            } else {
+              await save(toSave)
+            }
+          } else {
+            await save(toSave)
+          }
         } catch (e) {
           setStatus("error")
           setError(
@@ -154,6 +251,7 @@ export default function Editor({
         }
 
         savedSnapshotRef.current = snap
+        savedTitleRef.current = current.title
         existsRef.current = true
         setSavedAt(new Date())
         setError("")
@@ -166,7 +264,7 @@ export default function Editor({
     } finally {
       savingRef.current = false
     }
-  }, [save])
+  }, [save, saveWithRename])
 
   useEffect(() => {
     const current = normalized(draft, tags)
@@ -208,6 +306,14 @@ export default function Editor({
       }
 
       if (e.key === "Escape") {
+        // Esc в панели поиска CodeMirror и в автодополнении
+        // закрывает их, а не редактор целиком.
+        const target = e.target as HTMLElement | null
+        if (target?.closest?.(
+          ".cm-panel, .cm-tooltip-autocomplete"
+        )) {
+          return
+        }
         e.preventDefault()
         void finish()
       }
@@ -220,6 +326,74 @@ export default function Editor({
 
   function update(value: Partial<Note>) {
     setDraft(old => ({ ...old, ...value }))
+  }
+
+  // Индекс wiki-ссылок по хранилищу с текущим заголовком
+  // черновика: переименование в поле заголовка сразу видно
+  // автодополнению и подсветке, тело черновика индекс не дёргает.
+  const linkIndex = useMemo(() => {
+    const withDraft = notes.some(n => n.id === draft.id)
+      ? notes.map(n =>
+          n.id === draft.id ? { ...n, title: draft.title } : n
+        )
+      : [...notes, draft]
+    return buildLinkIndex(withDraft)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notes, draft.id, draft.title])
+
+  const backlinks = useMemo(() => {
+    const entries = linkIndex.backlinks.get(draft.id)
+    if (!entries) return []
+    return [...entries.entries()]
+      .map(([id, context]) => ({
+        note: notes.find(n => n.id === id),
+        context
+      }))
+      .filter(
+        (item): item is { note: Note; context: string } =>
+          Boolean(item.note)
+      )
+  }, [linkIndex, notes, draft.id])
+
+  const outgoingCount = useMemo(
+    () => new Set(
+      parseWikiLinks(draft.body).map(link =>
+        normalizeTitle(link.title)
+      )
+    ).size,
+    [draft.body]
+  )
+
+  const duplicateCount =
+    linkIndex.byTitle.get(normalizeTitle(draft.title))?.length ?? 0
+
+  const outline = useMemo(
+    () => outlineOf(draft.body),
+    [draft.body]
+  )
+
+  // Переход к другой заметке: сначала честно сохранить черновик,
+  // иначе автосейв-дебаунс потерял бы последние правки.
+  async function navigate(target: Note) {
+    if (target.id === draft.id) return
+    if (await persist()) {
+      onOpenNote(target)
+    }
+  }
+
+  async function followLink(title: string) {
+    const target = resolveTitle(linkIndex, title)
+    if (target) {
+      await navigate(target)
+      return
+    }
+    if (confirm(
+      `Заметки «${title}» пока нет. Создать её?`
+    )) {
+      if (await persist()) {
+        onCreateNote(title)
+      }
+    }
   }
 
   async function addImages(files: FileList | File[]) {
@@ -320,6 +494,26 @@ export default function Editor({
 
           <div className="spacer" />
 
+          {!preview && (
+            <button
+              onClick={() => setShowOutline(!showOutline)}
+              title="Структура заметки"
+              aria-label="Структура заметки"
+              className={showOutline ? "nav-active" : ""}
+            >
+              <ListTree size={18} />
+            </button>
+          )}
+
+          <button
+            onClick={() => setShowGraph(!showGraph)}
+            title="Локальный граф связей"
+            aria-label="Локальный граф связей"
+            className={showGraph ? "nav-active" : ""}
+          >
+            <Waypoints size={18} />
+          </button>
+
           <button onClick={() => setPreview(!preview)}>
             {preview
               ? <Pencil size={18} />
@@ -376,7 +570,11 @@ export default function Editor({
         {preview ? (
           <article className="markdown">
             <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkHighlight]}
+              remarkPlugins={[
+                remarkGfm,
+                remarkHighlight,
+                remarkWikiLinks
+              ]}
               skipHtml
               components={{
                 img: ({ alt }) => (
@@ -385,8 +583,39 @@ export default function Editor({
                   </span>
                 ),
 
-                a: ({ href, children }) =>
-                  href && /^https?:\/\//i.test(href)
+                a: ({ href, children }) => {
+                  const wikiTitle = wikiTitleFromHref(href)
+                  if (wikiTitle) {
+                    const count =
+                      linkIndex.byTitle.get(
+                        normalizeTitle(wikiTitle)
+                      )?.length ?? 0
+                    return (
+                      <a
+                        href="#"
+                        className={
+                          "muninn-wiki" +
+                          (!count
+                            ? " muninn-wiki-missing"
+                            : count > 1
+                              ? " muninn-wiki-duplicate"
+                              : "")
+                        }
+                        title={!count
+                          ? "Заметки пока нет — клик предложит создать"
+                          : count > 1
+                            ? `${count} заметок с этим заголовком · откроется последняя изменённая`
+                            : "Открыть заметку"}
+                        onClick={e => {
+                          e.preventDefault()
+                          void followLink(wikiTitle)
+                        }}
+                      >
+                        {children}
+                      </a>
+                    )
+                  }
+                  return href && /^https?:\/\//i.test(href)
                     ? (
                       <a
                         href={href}
@@ -397,6 +626,7 @@ export default function Editor({
                       </a>
                     )
                     : <span>{children}</span>
+                }
               }}
             >
               {draft.body}
@@ -405,27 +635,97 @@ export default function Editor({
         ) : (
           <>
           <FormattingToolbar
-            editorRef={bodyRef}
-            value={draft.body}
-            onChange={body => update({ body })}
+            handleRef={editorHandleRef}
             onDraw={() => { setInkBase(undefined); setInk(true) }}
             onImage={() => setUploader(true)}
           />
-          <textarea
-            ref={bodyRef}
-            className="editor-body"
-            maxLength={1000000}
-            placeholder={
-              "# Новая заметка\n\n" +
-              "Начните писать…\n\n" +
-              "- [ ] Новая задача\n" +
-              "- [x] Выполненная задача"
-            }
+          {showOutline && (
+            <nav className="outline" aria-label="Структура">
+              {outline.length
+                ? outline.map((item, index) => (
+                    <button
+                      key={index}
+                      type="button"
+                      style={{
+                        paddingLeft:
+                          10 + (item.level - 1) * 16
+                      }}
+                      onClick={() =>
+                        editorHandleRef.current?.jump(item.offset)
+                      }
+                    >
+                      {item.text}
+                    </button>
+                  ))
+                : (
+                  <small className="muted">
+                    Заголовков пока нет: строка с # в начале
+                    станет заголовком
+                  </small>
+                )}
+            </nav>
+          )}
+          <MarkdownEditor
             value={draft.body}
-            spellCheck={false}
-            onChange={e => update({ body: e.target.value })}
+            onChange={body => update({ body })}
+            titles={linkIndex.byTitle}
+            onFollowLink={title => void followLink(title)}
+            lineNumbers={editorSettings.lineNumbers}
+            fontSize={editorSettings.fontSize}
+            handleRef={editorHandleRef}
           />
           </>
+        )}
+
+        {(backlinks.length > 0 || outgoingCount > 0 ||
+          duplicateCount > 1) && (
+          <section className="backlinks">
+            <div className="row wrap">
+              <strong>Ссылки</strong>
+              <small className="muted">
+                исходящих: {outgoingCount} · сюда ссылаются:{" "}
+                {backlinks.length}
+              </small>
+            </div>
+            {duplicateCount > 1 && (
+              <p className="muted">
+                Заметок с заголовком «{draft.title}»:{" "}
+                {duplicateCount}. Ссылки [[{draft.title}]]
+                открывают последнюю изменённую.
+              </p>
+            )}
+            {backlinks.map(({ note: source, context }) => (
+              <button
+                key={source.id}
+                type="button"
+                className="backlink"
+                onClick={() => void navigate(source)}
+              >
+                <strong>{noteTitle(source)}</strong>
+                <small>{context}</small>
+              </button>
+            ))}
+          </section>
+        )}
+
+        {showGraph && exists && (
+          <section className="local-graph">
+            <strong>Связи заметки</strong>
+            <Graph
+              notes={notes}
+              root={draft.id}
+              templates={false}
+              open={id => {
+                const target = notes.find(n => n.id === id)
+                if (target) void navigate(target)
+              }}
+            />
+          </section>
+        )}
+        {showGraph && !exists && (
+          <p className="muted">
+            Граф появится после первого сохранения заметки.
+          </p>
         )}
 
         <div className="images">

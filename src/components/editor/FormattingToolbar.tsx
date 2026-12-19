@@ -1,154 +1,44 @@
-import type {
-  RefObject,
-} from "react";
+import type { MutableRefObject } from "react"
+import { Redo2, Search, Undo2 } from "lucide-react"
 
-import {
-  applyFormatting,
-} from "../../core/editor/formatting";
+import type { FormatAction } from "../../core/editor/formatting"
+import type { MarkdownEditorHandle } from "./MarkdownEditor"
 
-import type {
-  FormatAction,
-} from "../../core/editor/formatting";
+// Панель форматирования работает через handle редактора: одинаково
+// с CodeMirror и с резервной textarea, выделение не теряется —
+// onMouseDown preventDefault не даёт кнопкам украсть фокус, что
+// особенно важно на телефоне с открытой клавиатурой.
 
 interface FormattingToolbarProps {
-  editorRef: RefObject<HTMLTextAreaElement>;
-
-  value: string;
-
-  onChange: (
-    value: string,
-  ) => void;
-
-  onDraw: () => void;
-
-  onImage: () => void;
+  handleRef: MutableRefObject<MarkdownEditorHandle | null>
+  onDraw: () => void
+  onImage: () => void
 }
 
 const BUTTONS: {
-  id: FormatAction;
-
-  label: string;
-
-  title: string;
+  id: FormatAction
+  label: string
+  title: string
 }[] = [
-  {
-    id: "bold",
-    label: "B",
-    title: "Жирный",
-  },
-
-  {
-    id: "italic",
-    label: "I",
-    title: "Курсив",
-  },
-
-  {
-    id: "strike",
-    label: "S̶",
-    title: "Зачёркнутый",
-  },
-
-  {
-    id: "highlight",
-    label: "🖍",
-    title: "Выделить маркером",
-  },
-
-  {
-    id: "heading",
-    label: "H1",
-    title: "Заголовок",
-  },
-
-  {
-    id: "subheading",
-    label: "H2",
-    title: "Подзаголовок",
-  },
-
-  {
-    id: "task",
-    label: "☐",
-    title: "Задача",
-  },
-
-  {
-    id: "bullet",
-    label: "•",
-    title: "Список",
-  },
-
-  {
-    id: "quote",
-    label: "❝",
-    title: "Цитата",
-  },
-
-  {
-    id: "code",
-    label: "</>",
-    title: "Код",
-  },
-
-  {
-    id: "link",
-    label: "🔗",
-    title: "Ссылка",
-  },
-
-  {
-    id: "divider",
-    label: "—",
-    title: "Разделитель",
-  },
-];
+  { id: "bold", label: "B", title: "Жирный" },
+  { id: "italic", label: "I", title: "Курсив" },
+  { id: "strike", label: "S̶", title: "Зачёркнутый" },
+  { id: "highlight", label: "🖍", title: "Выделить маркером" },
+  { id: "heading", label: "H1", title: "Заголовок" },
+  { id: "subheading", label: "H2", title: "Подзаголовок" },
+  { id: "task", label: "☐", title: "Задача" },
+  { id: "bullet", label: "•", title: "Список" },
+  { id: "quote", label: "❝", title: "Цитата" },
+  { id: "code", label: "</>", title: "Код" },
+  { id: "link", label: "🔗", title: "Ссылка" },
+  { id: "divider", label: "—", title: "Разделитель" }
+]
 
 export function FormattingToolbar({
-  editorRef,
-  value,
-  onChange,
+  handleRef,
   onDraw,
-  onImage,
+  onImage
 }: FormattingToolbarProps) {
-  function format(action: FormatAction) {
-    const editor = editorRef.current;
-
-    if (!editor) {
-      return;
-    }
-
-    const edit = applyFormatting(
-      value,
-
-      editor.selectionStart,
-
-      editor.selectionEnd,
-
-      action,
-    );
-
-    onChange(edit.value);
-
-    requestAnimationFrame(() => {
-      const target = editorRef.current;
-
-      if (!target) {
-        return;
-      }
-
-      target.focus({
-        preventScroll: true,
-      });
-
-      target.setSelectionRange(
-        edit.selectionStart,
-
-        edit.selectionEnd,
-      );
-    });
-  }
-
   return (
     <div
       className="formatting-toolbar"
@@ -158,24 +48,45 @@ export function FormattingToolbar({
       {BUTTONS.map(button => (
         <button
           key={button.id}
-
           type="button"
-
           title={button.title}
-
           aria-label={button.title}
-
-          onMouseDown={event =>
-            event.preventDefault()
-          }
-
-          onClick={() =>
-            format(button.id)
-          }
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => handleRef.current?.format(button.id)}
         >
           {button.label}
         </button>
       ))}
+
+      <button
+        type="button"
+        title="Отменить (Ctrl+Z)"
+        aria-label="Отменить"
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => handleRef.current?.undo()}
+      >
+        <Undo2 size={16} />
+      </button>
+
+      <button
+        type="button"
+        title="Повторить (Ctrl+Shift+Z)"
+        aria-label="Повторить"
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => handleRef.current?.redo()}
+      >
+        <Redo2 size={16} />
+      </button>
+
+      <button
+        type="button"
+        title="Найти в заметке (Ctrl+F)"
+        aria-label="Найти в заметке"
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => handleRef.current?.search()}
+      >
+        <Search size={16} />
+      </button>
 
       <button
         type="button"
@@ -195,5 +106,5 @@ export function FormattingToolbar({
         ✎
       </button>
     </div>
-  );
+  )
 }
