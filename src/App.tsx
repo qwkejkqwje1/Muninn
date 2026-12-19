@@ -30,7 +30,8 @@ import {
   CalendarDays,
   LayoutTemplate,
   Check,
-  CheckSquare
+  CheckSquare,
+  ChevronDown
 } from "lucide-react"
 
 import Unlock from "./components/Unlock"
@@ -117,6 +118,7 @@ import {
   type CloudStorageStats
 } from "./core/cloud-client"
 import Gallery, { Thumb } from "./components/Gallery"
+import RavenLogo from "./components/RavenLogo"
 import { hydrateVault } from "./core/attachment-cache"
 import { createThumbnailSafe } from "./core/thumbnails"
 import { findOrphans } from "./core/orphans"
@@ -160,26 +162,21 @@ type Page =
 
 const navigation = [
   { id: "home", name: "Главная", icon: Home },
-  { id: "cards", name: "Карточки", icon: LayoutGrid },
-  { id: "feed", name: "Лента", icon: MessageSquare },
+  { id: "cards", name: "Все заметки", icon: LayoutGrid },
   { id: "tasks", name: "Задачи", icon: ListChecks },
   { id: "links", name: "Ссылки", icon: Link2 },
-  { id: "graph", name: "Граф", icon: Waypoints },
   { id: "favorites", name: "Избранное", icon: Star },
+  { id: "feed", name: "Лента", icon: MessageSquare },
+  { id: "graph", name: "Граф", icon: Waypoints },
   { id: "archive", name: "Архив", icon: Archive },
   { id: "trash", name: "Корзина", icon: Trash2 },
   { id: "settings", name: "Настройки", icon: Settings }
 ] as const
 
-const themes = ["ember", "paper", "oled"]
+const mainNavigation = navigation.slice(0, 7)
+const bottomNavigation = navigation.slice(7)
 
-function greeting(): string {
-  const h = new Date().getHours()
-  if (h < 5) return "Доброй ночи!"
-  if (h < 12) return "Доброе утро!"
-  if (h < 18) return "Добрый день!"
-  return "Добрый вечер!"
-}
+const themes = ["ember", "paper", "oled"]
 
 function readStartPage(): StartPage {
   const parsed = pageSchema.safeParse(
@@ -1236,6 +1233,14 @@ function Workspace({
       ).values()]
     : []
 
+  const linkCount = new Set(
+    active.flatMap(n =>
+      [...n.body.matchAll(/https?:\/\/[^\s<>()\[\]]+/gi)].map(m =>
+        m[0].replace(/[.,;:!?]+$/, "")
+      )
+    )
+  ).size
+
   const currentTitle = folder ||
     navigation.find(n => n.id === page)?.name
 
@@ -1556,12 +1561,8 @@ function Workspace({
 
       <aside className={drawer ? "open" : ""}>
         <div className="brand">
-          <img src="/icon-192.png" alt="" />
-
-          <div>
-            <strong>Muninn</strong>
-            <small>Личное пространство</small>
-          </div>
+          <RavenLogo size={44} />
+          <strong>Muninn</strong>
         </div>
 
         <button className="primary full" onClick={create}>
@@ -1572,7 +1573,7 @@ function Workspace({
         <div className="row">
           <button className="flex" onClick={openDaily}>
             <CalendarDays size={17} />
-            Сегодня
+            Заметка дня
           </button>
           <button
             className="flex"
@@ -1604,7 +1605,7 @@ function Workspace({
         )}
 
         <nav>
-          {navigation.map(item => {
+          {mainNavigation.map(item => {
             const Icon = item.icon
 
             return (
@@ -1633,18 +1634,33 @@ function Workspace({
                     {active.filter(n => n.pinned).length}
                   </span>
                 )}
+                {item.id === "links" && (
+                  <span className="badge">{linkCount}</span>
+                )}
               </button>
             )
           })}
         </nav>
 
         <div className="section-label">
-          <span>Папки</span>
           <button
+            className="section-toggle"
             aria-label={foldersOpen ? "Свернуть папки" : "Развернуть папки"}
             onClick={() => setFoldersOpen(!foldersOpen)}
           >
-            {foldersOpen ? "−" : "+"}
+            <span>Папки</span>
+            <ChevronDown
+              size={14}
+              style={{ transform: foldersOpen ? "" : "rotate(-90deg)" }}
+            />
+          </button>
+          <button
+            aria-label="Создать папку"
+            title="Создать папку"
+            disabled={busy}
+            onClick={() => setFolderDialog({ mode: "create", node: null })}
+          >
+            <Plus size={18} />
           </button>
         </div>
         {foldersOpen && (<>
@@ -1672,6 +1688,22 @@ function Workspace({
               #{t.name} <span className="badge">{t.count}</span>
             </button>
           ))}
+        </nav>
+
+        <nav className="sidebar-bottom-nav">
+          {bottomNavigation.map(item => {
+            const Icon = item.icon
+            return (
+              <button
+                key={item.id}
+                className={page === item.id && !folder ? "nav-active" : ""}
+                onClick={() => go(item.id)}
+              >
+                <Icon size={18} />
+                {item.name}
+              </button>
+            )
+          })}
         </nav>
 
         <div className="sidebar-footer">
@@ -1989,43 +2021,6 @@ function Workspace({
             </div>
           )}
 
-          {page === "home" && (
-            <section className="hero">
-              <h1>{greeting()}</h1>
-              <div className="hero-date">
-                <CalendarDays size={17} />
-                {new Date().toLocaleDateString("ru-RU", {
-                  weekday: "long",
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric"
-                })}
-              </div>
-              <div className="hero-actions">
-                <button
-                  className="hero-day"
-                  disabled={busy}
-                  onClick={openDaily}
-                >
-                  <CalendarDays size={16} />
-                  Заметка дня
-                </button>
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={create}
-                >
-                  <Plus size={16} />
-                  Новая заметка
-                </button>
-              </div>
-              <div className="hero-counts">
-                {active.length} заметок · {openTasks.length}
-                {" "}открытых задач
-              </div>
-            </section>
-          )}
-
           {["home", "feed", "tasks"].includes(page) && (
             <div className="quick">
               <textarea
@@ -2048,6 +2043,18 @@ function Workspace({
                 <small>Ctrl + Enter</small>
 
                 <div className="spacer" />
+
+                {page === "home" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={openDaily}
+                    title="Открыть заметку дня"
+                  >
+                    <CalendarDays size={17} />
+                    Заметка дня
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -2528,7 +2535,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.6.2-alpha · Storage &amp; History</p>
+                <p>Версия 0.6.3-alpha · Storage &amp; History</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
@@ -2560,6 +2567,15 @@ function Workspace({
         </div>
       </main>
 
+      <button
+        className="new-mobile"
+        onClick={create}
+        aria-label="Создать заметку"
+        title="Создать заметку"
+      >
+        <Plus size={24} />
+      </button>
+
       <nav className="bottom">
         <button onClick={() => go("home")}>
           <Home size={20} />Главная
@@ -2567,10 +2583,6 @@ function Workspace({
 
         <button onClick={() => go("feed")}>
           <MessageSquare size={20} />Лента
-        </button>
-
-        <button className="new-mobile" onClick={create}>
-          <Plus size={24} />
         </button>
 
         <button onClick={() => go("tasks")}>

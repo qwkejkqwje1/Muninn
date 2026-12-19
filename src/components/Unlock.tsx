@@ -14,6 +14,7 @@ import {
 
 import { openV2, publishNew, importV1ToV2 } from "../core/vault-v2"
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
+import RavenLogo from "./RavenLogo"
 
 interface Props {
   existing: Envelope | null
@@ -217,11 +218,9 @@ export default function Unlock({
   return (
     <main className="gate">
       <form className="gate-box" onSubmit={submit}>
-        <img
-          className="logo-big"
-          src="/icon-192.png"
-          alt=""
-        />
+        <div className="logo-big">
+          <RavenLogo size={74} />
+        </div>
 
         <h1>Muninn</h1>
 
@@ -388,7 +387,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.6.2-alpha · Облачное хранилище
+          Muninn 0.6.3-alpha · Облачное хранилище
         </small>
       </form>
     </main>
