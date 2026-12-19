@@ -2152,3 +2152,62 @@ progress {
   cursor: zoom-in;
 }
 .inline-image img { max-width: 100%; border-radius: 12px; display: block; }
+
+/* Папки */
+.folder-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  vertical-align: middle;
+}
+.folder-dot[data-color="violet"] { background: #ad9aff; }
+.folder-dot[data-color="blue"] { background: #4a98ff; }
+.folder-dot[data-color="green"] { background: #35c78e; }
+.folder-dot[data-color="amber"] { background: #f0b541; }
+.folder-dot[data-color="rose"] { background: #f16e91; }
+.folder-row[data-empty="true"] .folder-name { opacity: .7; }
+.folder-more { margin-left: auto; padding: 2px 8px; }
+.folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 6px 22px;
+}
+.folder-actions button { font-size: 13px; padding: 4px 10px; }
+.folder-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(420px, 100%);
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.folder-colors { display: grid; gap: 6px; }
+.folder-colors button { justify-content: flex-start; }
+.folder-add { width: 100%; justify-content: flex-start; }
+
+/* Уведомление */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .35);
+}
+
+.due { color: var(--muted); }
+.due[data-overdue="true"] { color: var(--danger); font-weight: 600; }

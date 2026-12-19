@@ -14,12 +14,10 @@ import {
 
 import { openV2, publishNew, importV1ToV2 } from "../core/vault-v2"
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
-import { saveTrusted, trustedPassword } from "../core/trusted"
-import { currentAccessToken } from "../core/cloud-client"
 
 interface Props {
   existing: Envelope | null
-  onOpen: (s: Session) => void
+  onOpen: (s: Session, remember: boolean) => void
 }
 
 export default function Unlock({
@@ -42,18 +40,8 @@ export default function Unlock({
     } | null>(null)
 
   const [confirmed, setConfirmed] = useState(false)
-  const [trust, setTrust] = useState(true)
-
-  // Доверенное устройство: открываем без ввода.
-  useEffect(() => {
-    const saved = trustedPassword()
-    if (!saved || !existing || busy) return
-    setBusy(true)
-    openV2(existing, saved)
-      .then(onOpen)
-      .catch(() => setBusy(false))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [existing])
+  // Запомнить устройство: следующий вход без пароля и ключа.
+  const [remember, setRemember] = useState(true)
 
   const source = imported ?? existing
 
@@ -126,11 +114,7 @@ export default function Unlock({
         } else {
           opened = await openV2(existing!, password, recover, nextPass)
         }
-        if (trust && !recover) {
-          const token = currentAccessToken()
-          if (token) await saveTrusted(token, password).catch(() => {})
-        }
-        onOpen(opened)
+        onOpen(opened, remember)
       }
     } catch (e) {
       if (e instanceof DOMException) {
@@ -158,7 +142,7 @@ export default function Unlock({
 
     try {
       const opened = await publishNew(pending.session)
-      onOpen(opened)
+      onOpen(opened, remember)
     } catch {
       setError(
         "Не удалось сохранить хранилище в облако. " +
@@ -301,16 +285,21 @@ export default function Unlock({
         )}
 
         {error && <p className="error">{error}</p>}
-          {source && !recover && (
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={trust}
-                onChange={e => setTrust(e.target.checked)}
-              />
-              Доверять этому устройству 30 дней — вход без паролей
-            </label>
-          )}
+
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={e => setRemember(e.target.checked)}
+          />
+          Запомнить это устройство: в следующий раз вход без пароля
+        </label>
+        {remember && (
+          <small className="muted">
+            Пароль не сохраняется. Устройство получает свой токен и
+            неизвлекаемый ключ; отозвать можно в Настройки → Устройства.
+          </small>
+        )}
 
         <button
           className="primary full"
@@ -399,7 +388,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.6.0-alpha · Облачное хранилище
+          Muninn 0.6.1-alpha · Облачное хранилище
         </small>
       </form>
     </main>

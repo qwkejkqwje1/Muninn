@@ -35,6 +35,11 @@ export function backup(envelope: Envelope) {
   )
 }
 
+function safeFolderPath(path: string) {
+  return path.split("/").filter(part => part.trim()).map(safeName).join("/")
+    || "Входящие"
+}
+
 function safeName(s: string) {
   let value = s
     .normalize("NFC")
@@ -63,9 +68,10 @@ export function buildObsidianZip(vault: Vault): Uint8Array {
   for (const n of vault.notes) {
     if (n.deleted) continue
 
+    // Вложенность сохраняется: каждый сегмент пути чистится отдельно.
     const folder = n.archived
       ? "Архив"
-      : safeName(n.folder || "Входящие")
+      : safeFolderPath(n.folder || "Входящие")
 
     let title = safeName(noteTitle(n))
 
@@ -132,6 +138,14 @@ export function buildObsidianZip(vault: Vault): Uint8Array {
     }
 
     files[name] = strToU8(md)
+  }
+
+  // Пустые папки из реестра: каталог без файлов, как в Obsidian.
+  for (const meta of vault.folders ?? []) {
+    const dir = safeFolderPath(meta.path) + "/"
+    if (!Object.keys(files).some(name => name.startsWith(dir))) {
+      files[dir] = new Uint8Array(0)
+    }
   }
 
   files[".muninn/manifest.json"] = strToU8(

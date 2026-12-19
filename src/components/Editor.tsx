@@ -55,6 +55,7 @@ import { remarkHighlight } from "../core/editor/remark-highlight"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { loadAttachment } from "../core/attachment-cache"
 import HistoryPanel from "./HistoryPanel"
+import { installImagePaste } from "../core/paste"
 import { markCheckpoint } from "../core/history"
 import {
   imageIdFromSrc,
@@ -469,6 +470,19 @@ export default function Editor({
     const added = await addImages(files)
     return added.map(imageMarkdown)
   }
+
+  // Ctrl+V сразу после открытия заметки, без клика в текст: общий
+  // обработчик страницы. Если вставку уже принял CodeMirror или блок
+  // редактора, defaultPrevented не даёт добавить файлы дважды.
+  const pasteRef = useRef(insertImageFiles)
+  pasteRef.current = insertImageFiles
+  useEffect(() => installImagePaste(files => {
+    void pasteRef.current(files).then(snippets => {
+      if (snippets.length) {
+        editorHandleRef.current?.insertText(snippets.join("\n\n"))
+      }
+    })
+  }), [])
 
   // Восстановление версии из истории. Текущее состояние уйдёт в
   // историю принудительно, поэтому откат можно отменить.

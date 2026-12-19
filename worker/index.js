@@ -1,4 +1,7 @@
 import { createBlobStore } from "./blobstore.js"
+import {
+  authenticateDevice, issueDeviceToken, revokeDeviceTokens
+} from "./access.js"
 
 const MAX_BYTES = 24 * 1024 * 1024
 
@@ -814,7 +817,9 @@ async function registerDevice(request, env) {
 
 async function listDevices(env) {
   const { results } = await env.DB.prepare(
-    "SELECT id, name, created, last_seen FROM devices " +
+    "SELECT id, name, created, last_seen, " +
+    "(SELECT scope FROM device_tokens t WHERE t.device_id = devices.id " +
+    "LIMIT 1) AS scope FROM devices " +
     "ORDER BY last_seen DESC"
   ).all()
 
@@ -824,7 +829,8 @@ async function listDevices(env) {
       id: row.id,
       name: row.name,
       created: Number(row.created),
-      lastSeen: Number(row.last_seen)
+      lastSeen: Number(row.last_seen),
+      access: row.scope ?? null
     }))
   })
 }
@@ -833,11 +839,34 @@ async function deleteDevice(env, id) {
   if (!UUID_PATTERN.test(id || ""))
     return failure(400, "INVALID_DEVICE", "Некорректный ID устройства.")
 
+  // Сначала токены: устройство теряет доступ немедленно.
+  await revokeDeviceTokens(env, id)
   await env.DB.prepare(
     "DELETE FROM devices WHERE id = ?"
   ).bind(id).run()
 
   return json({ ok: true })
+}
+
+// Выдача токена доверенному устройству или расширению. Вызывается
+// только с полным доступом: токен нельзя получить из другого токена
+// ограниченной области.
+async function trustDevice(request, env) {
+  let body
+  try { body = await request.json() } catch {
+    return failure(400, "INVALID_JSON", "Некорректные данные.")
+  }
+  const { id, name, scope = "full" } = body ?? {}
+  if (
+    !UUID_PATTERN.test(id || "") ||
+    typeof name !== "string" || !name.trim() || name.trim().length > 80 ||
+    !["full", "inbox"].includes(scope)
+  ) {
+    return failure(400, "INVALID_DEVICE", "Проверьте имя, ID и область доступа.")
+  }
+  const issued = await issueDeviceToken(
+    env, { deviceId: id, name: name.trim(), scope })
+  return json({ ok: true, token: issued.token, expiresAt: issued.expiresAt })
 }
 
 // Состояние хранилищ: что подключено (без доступов и адресов).
@@ -907,13 +936,29 @@ async function api(request, env) {
     )
   }
 
-  if (!await authorized(request, env)) {
+  // Главный ключ или токен доверенного устройства. Токен области
+  // inbox пускает только в приём вырезок.
+  const access = await authorized(request, env)
+    ? { scope: "full", deviceId: null }
+    : await authenticateDevice(request, env)
+
+  if (!access) {
     return failure(
       401,
       "UNAUTHORIZED",
       "Нет доступа к серверу."
     )
   }
+
+  if (
+    access.scope !== "full" &&
+    !(url.pathname === "/api/v1/inbox" && request.method === "POST")
+  ) {
+    return failure(403, "SCOPE_DENIED", "Этому доступу действие запрещено.")
+  }
+
+  if (url.pathname === "/api/v1/devices/trust" && request.method === "POST")
+    return trustDevice(request, env)
 
   if (
     url.pathname === "/api/v1/head" &&

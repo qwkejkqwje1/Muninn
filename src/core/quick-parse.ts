@@ -1,154 +1,207 @@
-// Быстрый ввод: #тег, @Папка/Вложенная, даты словами
-// (сегодня/завтра/послезавтра/через N дней/в пятницу/25.12),
-// приоритет !!!/!!/!. Задача собирается в формате Obsidian Tasks.
+// Быстрый ввод: одна строка → заметка или задача со сроком.
+//
+//   Купить молоко завтра @Дом !!      → задача, срок завтра, папка «Дом»
+//   Отчёт в пятницу #работа           → срок в ближайшую пятницу
+//   Позвонить через 3 дня             → срок +3 дня
+//   Сдать до 25.12 / 2026-12-25       → явная дата
+//
+// Формат задачи совместим с плагином Obsidian Tasks:
+//   - [ ] текст 📅 2026-12-25 ⏫
+
+export type Priority = 0 | 1 | 2 | 3
+
+export const PRIORITY_MARK: Record<Priority, string> = {
+  0: "", 1: "🔼", 2: "⏫", 3: "🔺"
+}
 
 export interface QuickParsed {
   text: string
-  tags: string[]
   folder?: string
   due?: string
-  priority: 0 | 1 | 2 | 3
+  priority: Priority
 }
 
-const WEEKDAYS: Record<string, number> = {
-  "воскресенье": 0, "понедельник": 1, "вторник": 2, "среду": 3,
-  "среда": 3, "четверг": 4, "пятницу": 5, "пятница": 5, "субботу": 6,
-  "суббота": 6
-}
-
-function iso(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
+export function formatDate(date: Date): string {
+  const m = String(date.getMonth() + 1).padStart(2, "0")
+  const d = String(date.getDate()).padStart(2, "0")
+  return `${date.getFullYear()}-${m}-${d}`
 }
 
 function addDays(base: Date, days: number): Date {
-  const d = new Date(base)
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate())
   d.setDate(d.getDate() + days)
   return d
 }
 
-export function parseQuick(input: string, now = new Date()): QuickParsed {
-  let text = " " + input.trim() + " "
-  const tags: string[] = []
-  let folder: string | undefined
-  let due: string | undefined
-  let priority: QuickParsed["priority"] = 0
+const WEEKDAYS: [RegExp, number][] = [
+  [/воскресень[ея]/i, 0],
+  [/понедельник/i, 1],
+  [/вторник/i, 2],
+  [/сред[уа]/i, 3],
+  [/четверг/i, 4],
+  [/пятниц[уа]/i, 5],
+  [/суббот[уа]/i, 6]
+]
 
-  text = text.replace(/\s#([\p{L}\p{N}_/-]+)/gu, (_, tag) => {
-    tags.push(tag.toLowerCase())
-    return " "
-  })
-  text = text.replace(/\s@"([^"]+)"/, (_, f) => { folder = f; return " " })
-  text = text.replace(/\s@([\p{L}\p{N}_/-]+)/u, (_, f) => {
-    folder = f
-    return " "
-  })
+const WORD = "(?<![\\p{L}\\d])"
+const END = "(?![\\p{L}\\d])"
 
-  const prio = text.match(/\s(!{1,3})(?=\s|$)/)
-  if (prio) {
-    priority = prio[1].length as QuickParsed["priority"]
-    text = text.replace(prio[0], " ")
-  }
-
-  const lower = text.toLowerCase()
-  const take = (re: RegExp, make: (m: RegExpMatchArray) => string | undefined) => {
-    if (due) return
-    const m = lower.match(re)
-    if (!m) return
-    const value = make(m)
-    if (!value) return
-    due = value
-    text = text.slice(0, m.index) + " " + text.slice(m.index! + m[0].length)
-  }
-
-  take(/(?<![\p{L}])послезавтра(?![\p{L}])/u, () => iso(addDays(now, 2)))
-  take(/(?<![\p{L}])завтра(?![\p{L}])/u, () => iso(addDays(now, 1)))
-  take(/(?<![\p{L}])сегодня(?![\p{L}])/u, () => iso(now))
-  take(/(?<![\p{L}])через\s+(\d+)\s+(?:дней|дня|день)(?![\p{L}])/u,
-    m => iso(addDays(now, Number(m[1]))))
-  take(/(?<![\p{L}])через\s+неделю(?![\p{L}])/u, () => iso(addDays(now, 7)))
-  take(/(?<![\p{L}])через\s+(\d+)\s+недел[юиь](?![\p{L}])/u,
-    m => iso(addDays(now, Number(m[1]) * 7)))
-  take(/(?<![\p{L}])через\s+месяц(?![\p{L}])/u, () => {
-    const d = new Date(now); d.setMonth(d.getMonth() + 1); return iso(d)
-  })
-  take(/(?<![\p{L}])в\s+(воскресенье|понедельник|вторник|среду|четверг|пятницу|субботу)(?![\p{L}])/u,
-    m => {
-      const target = WEEKDAYS[m[1]]
-      let delta = (target - now.getDay() + 7) % 7
-      if (delta === 0) delta = 7
-      return iso(addDays(now, delta))
-    })
-  take(/\b(?:до\s+)?(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\b/, m => {
-    const day = Number(m[1]), month = Number(m[2])
-    let year = m[3] ? Number(m[3]) : now.getFullYear()
-    const d = new Date(year, month - 1, day)
-    if (d.getDate() !== day || d.getMonth() !== month - 1)
-      return undefined
-    if (!m[3] && iso(d) < iso(now)) {
-      year += 1
-      return iso(new Date(year, month - 1, day))
-    }
-    return iso(d)
-  })
-  take(/\b(\d{4})-(\d{2})-(\d{2})\b/, m => m[0])
-
-  return {
-    text: text.replace(/[ \t]+/g, " ").replace(/ \n/g, "\n").trim(),
-    tags, folder, due, priority
-  }
+function validDate(y: number, m: number, d: number): Date | null {
+  const date = new Date(y, m - 1, d)
+  return date.getFullYear() === y &&
+    date.getMonth() === m - 1 && date.getDate() === d
+    ? date : null
 }
 
-const PRIO_ICON = ["", "🔽", "🔼", "⏫"]
+interface DateHit { date: Date; from: number; to: number }
+
+function findDate(text: string, today: Date): DateHit | null {
+  const tryRe = (re: RegExp, build: (m: RegExpExecArray) => Date | null) => {
+    const m = re.exec(text)
+    if (!m) return null
+    const date = build(m)
+    return date ? { date, from: m.index, to: m.index + m[0].length } : null
+  }
+  const pre = "(?:(?:на|до|в|во|к)\\s+)?"
+
+  return (
+    // 2026-12-25
+    tryRe(new RegExp(`${WORD}${pre}(\\d{4})-(\\d{2})-(\\d{2})${END}`, "iu"),
+      m => validDate(+m[1], +m[2], +m[3])) ??
+    // 25.12 или 25.12.2026
+    tryRe(new RegExp(`${WORD}${pre}(\\d{1,2})\\.(\\d{1,2})(?:\\.(\\d{4}))?${END}`, "iu"), m => {
+      const year = m[3] ? +m[3] : today.getFullYear()
+      const date = validDate(year, +m[2], +m[1])
+      if (!date) return null
+      // Без года: если дата уже прошла, имеется в виду следующий год.
+      if (!m[3] && date < new Date(today.getFullYear(), today.getMonth(), today.getDate())) {
+        return validDate(year + 1, +m[2], +m[1])
+      }
+      return date
+    }) ??
+    // послезавтра / завтра / сегодня
+    tryRe(new RegExp(`${WORD}${pre}(послезавтра|завтра|сегодня)${END}`, "iu"), m =>
+      addDays(today, { послезавтра: 2, завтра: 1, сегодня: 0 }[m[1].toLowerCase() as "завтра"])) ??
+    // через N дней/недель/месяцев
+    tryRe(new RegExp(`${WORD}через\\s+(?:(\\d{1,3})\\s+)?(день|дня|дней|неделю|недели|недель|месяц|месяца|месяцев)${END}`, "iu"), m => {
+      const n = m[1] ? +m[1] : 1
+      const unit = m[2].toLowerCase()
+      if (unit.startsWith("д")) return addDays(today, n)
+      if (unit.startsWith("н")) return addDays(today, 7 * n)
+      const d = new Date(today.getFullYear(), today.getMonth() + n, today.getDate())
+      return d
+    }) ??
+    // день недели: ближайший строго после сегодняшнего
+    (() => {
+      for (const [re, day] of WEEKDAYS) {
+        const hit = tryRe(
+          new RegExp(`${WORD}${pre}(${re.source})${END}`, "iu"),
+          () => {
+            const ahead = ((day - today.getDay() + 7) % 7) || 7
+            return addDays(today, ahead)
+          })
+        if (hit) return hit
+      }
+      return null
+    })()
+  )
+}
+
+function cut(text: string, from: number, to: number): string {
+  return (text.slice(0, from) + " " + text.slice(to))
+}
+
+export function parseQuick(
+  input: string, now: Date = new Date()
+): QuickParsed {
+  let text = input
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+
+  // @Папка или @"Папка с пробелами"
+  let folder: string | undefined
+  const folderHit = /(?<![\p{L}\d])@(?:"([^"\n]+)"|([^\s#@"]+))/u.exec(text)
+  if (folderHit) {
+    folder = (folderHit[1] ?? folderHit[2]).replace(/^\/+|\/+$/g, "")
+    text = cut(text, folderHit.index, folderHit.index + folderHit[0].length)
+  }
+
+  // !, !!, !!! — приоритет
+  let priority: Priority = 0
+  const prio = /(?:^|\s)(!{1,3})(?=\s|$)/.exec(text)
+  if (prio) {
+    priority = prio[1].length as Priority
+    text = cut(text, prio.index, prio.index + prio[0].length)
+  }
+
+  const hit = findDate(text, today)
+  const due = hit ? formatDate(hit.date) : undefined
+  if (hit) text = cut(text, hit.from, hit.to)
+
+  text = text.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").trim()
+
+  return { text, folder: folder || undefined, due, priority }
+}
+
+export type CaptureKind = "note" | "task" | "checklist"
 
 export interface Capture {
-  title: string
   body: string
+  title: string
   folder?: string
-  tags: string[]
 }
 
+function taskLine(p: QuickParsed): string {
+  return "- [ ] " + [
+    p.text,
+    PRIORITY_MARK[p.priority],
+    p.due ? "📅 " + p.due : ""
+  ].filter(Boolean).join(" ")
+}
+
+// Собирает заготовку заметки по режиму создания.
 export function buildCapture(
-  mode: "note" | "task" | "checklist",
-  input: string,
-  now = new Date()
+  kind: CaptureKind, raw: string, now: Date = new Date(),
+  // В обычной заметке «@имя» может быть упоминанием человека, поэтому
+  // как папка она читается только если такая папка уже есть.
+  knownFolders?: string[]
 ): Capture | null {
-  if (mode === "checklist") {
-    const lines = input.split("\n").map(l => l.trim()).filter(Boolean)
-    if (!lines.length) return null
-    const items: string[] = []
-    let folder: string | undefined
-    const tags: string[] = []
-    for (const line of lines) {
-      const clean = line.replace(/^(-\s*)?\[\s?\]\s*/, "")
-      const p = parseQuick(clean, now)
-      if (!p.text) continue
-      folder = folder ?? p.folder
-      tags.push(...p.tags)
-      items.push("- [ ] " + p.text +
-        (p.priority ? " " + PRIO_ICON[p.priority] : "") +
-        (p.due ? " 📅 " + p.due : ""))
+  if (!raw.trim()) return null
+
+  if (kind === "note") {
+    const parsed = parseQuick(raw, now)
+    if (knownFolders) {
+      const canonical = knownFolders.find(
+        f => f.toLowerCase() === parsed.folder?.toLowerCase())
+      if (!canonical) return { body: raw.trim(), title: "" }
+      parsed.folder = canonical
     }
-    if (!items.length) return null
+    // Даты и приоритет в обычной заметке — просто текст: разбор
+    // применяется только к папке.
+    const folderOnly = raw
+      .replace(/(?<![\p{L}\d])@(?:"[^"\n]+"|[^\s#@"]+)/u, "")
+      .replace(/[ \t]+$/gm, "")
+      .trim()
+    return { body: folderOnly, title: "", folder: parsed.folder }
+  }
+
+  if (kind === "task") {
+    const parsed = parseQuick(raw.replace(/\n+/g, " "), now)
+    if (!parsed.text) return null
     return {
-      title: items[0].replace("- [ ] ", "").slice(0, 100),
-      body: items.join("\n"), folder, tags: [...new Set(tags)]
+      body: taskLine(parsed),
+      title: parsed.text.slice(0, 100),
+      folder: parsed.folder
     }
   }
 
-  const p = parseQuick(input, now)
-  if (!p.text) return null
-  if (mode === "task") {
-    return {
-      title: p.text.slice(0, 100),
-      body: "- [ ] " + p.text +
-        (p.priority ? " " + PRIO_ICON[p.priority] : "") +
-        (p.due ? " 📅 " + p.due : ""),
-      folder: p.folder, tags: p.tags
-    }
-  }
-  return {
-    title: p.text.split("\n")[0].slice(0, 100),
-    body: p.text, folder: p.folder, tags: p.tags
-  }
+  // checklist: каждая непустая строка — отдельный пункт
+  let folder: string | undefined
+  const lines = raw.split("\n").map(l => l.trim()).filter(Boolean)
+    .map(line => {
+      const parsed = parseQuick(line.replace(/^(?:[-*+]\s*)?(?:\[[ xX]\]\s*)?/, ""), now)
+      folder ??= parsed.folder
+      return parsed.text ? taskLine(parsed) : ""
+    }).filter(Boolean)
+  if (!lines.length) return null
+  return { body: lines.join("\n"), title: "", folder }
 }

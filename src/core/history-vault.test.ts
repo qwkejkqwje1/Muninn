@@ -109,4 +109,16 @@ describe("история версий в хранилище", () => {
     s = await persistV2(s, { ...s.vault, notes: [] })
     expect(s.v2!.history![noteId]).toBeUndefined()
   })
+
+  it("реестр папок (пустые папки, цвет) переживает сохранение", async () => {
+    const { session } = await setup()
+    const next = await persistV2(session, {
+      ...session.vault,
+      folders: [{ path: "Идеи/Черновики", color: "green" }, { path: "Пусто" }]
+    })
+    const remote = await loadRemoteState(next.key)
+    expect(remote.vault.folders).toEqual([
+      { path: "Идеи/Черновики", color: "green" }, { path: "Пусто" }
+    ])
+  })
 })

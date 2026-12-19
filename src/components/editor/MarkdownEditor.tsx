@@ -17,6 +17,8 @@ import type { MountedEditor } from "./cm"
 // текст не теряется ни при каком сбое редактора.
 
 export interface MarkdownEditorHandle {
+  // Вставить блок текста в позицию курсора (или в конец).
+  insertText: (text: string) => void
   format: (action: FormatAction) => void
   jump: (offset: number) => void
   undo: () => void
@@ -58,6 +60,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     // Пока CodeMirror не загрузился (или если он упал), панель
     // форматирования работает с textarea тем же applyFormatting.
     propsRef.current.handleRef.current = {
+      insertText(text) {
+        const at = area.selectionStart ?? area.value.length
+        const before = area.value.slice(0, at)
+        const lead = before.trim() && !before.endsWith("\n") ? "\n" : ""
+        const edit = before + lead + text + "\n" + area.value.slice(at)
+        propsRef.current.onChange(edit)
+      },
       format(action) {
         const edit = applyFormatting(
           area.value,

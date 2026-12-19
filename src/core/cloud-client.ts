@@ -425,6 +425,10 @@ export interface DeviceRecord {
   name: string
   created: number
   lastSeen: number
+  // Область токена: "full" — доверенное устройство, "inbox" —
+  // расширение браузера, null — токена нет (устройство со старым
+  // общим ключом).
+  access?: "full" | "inbox" | null
 }
 
 export async function registerDevice(
@@ -495,4 +499,30 @@ export async function syncMirrorBatch(
 
 export function currentAccessToken(): string | null {
   return accessToken
+}
+
+export async function requestTrust(
+  id: string,
+  name: string,
+  scope: "full" | "inbox"
+): Promise<{ token: string; expiresAt: number }> {
+  const data = await request<{
+    ok: boolean
+    token: string
+    expiresAt: number
+  }>("/api/v1/devices/trust", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name, scope })
+  })
+
+  if (typeof data.token !== "string" || !data.token.startsWith("mdt_")) {
+    throw new CloudError(
+      "Сервер вернул некорректный токен.",
+      "INVALID_RESPONSE",
+      500
+    )
+  }
+
+  return { token: data.token, expiresAt: data.expiresAt }
 }

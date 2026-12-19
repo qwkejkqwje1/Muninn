@@ -176,6 +176,7 @@ describe("офлайн-очередь", () => {
       vault: {
         schemaVersion: 1,
         id: "vault-1",
+        folders: [],
         notes: [note("секрет")]
       },
       base: {

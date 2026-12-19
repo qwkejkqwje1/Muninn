@@ -125,8 +125,14 @@ export function mount(
     if (!handler) return
     let snippets: string[] = []
     try { snippets = await handler(files) } catch { return }
-    if (!snippets.length) return
+    placeSnippets(view, snippets, position)
+  }
 
+  // Вставка блока в позицию: отдельной строкой, курсор после него.
+  function placeSnippets(
+    view: EditorView, snippets: string[], position: number
+  ) {
+    if (!snippets.length) return
     const doc = view.state.doc
     const at = Math.min(position, doc.length)
     const line = doc.lineAt(at)
@@ -503,6 +509,11 @@ export function mount(
   if (initial.focused) view.focus()
 
   const handle: MarkdownEditorHandle = {
+    // Вставка без фокуса: курсор запоминается в состоянии редактора,
+    // так что Ctrl+V работает сразу после открытия заметки.
+    insertText(text) {
+      placeSnippets(view, [text], view.state.selection.main.head)
+    },
     format(action) {
       const { from, to } = view.state.selection.main
       const edit = applyFormatting(

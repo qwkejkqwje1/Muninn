@@ -1,0 +1,49 @@
+// Вставка и перетаскивание картинок на уровне страницы.
+//
+// Принцип: тот, кто принял событие первым (CodeMirror, блок редактора),
+// вызывает preventDefault, и страничный обработчик его пропускает.
+// Так одна картинка не добавится дважды, а если никто не принял,
+// сработает общий обработчик и Ctrl+V работает без клика в поле.
+
+export function imageFiles(list: FileList | null | undefined): File[] {
+  return [...(list ?? [])].filter(file => file.type.startsWith("image/"))
+}
+
+// onFiles возвращает false, если не берёт события на себя (например,
+// открыта заметка и картинку примет редактор): тогда событие остаётся
+// для следующего обработчика. Любое другое значение — принято.
+export function installImagePaste(
+  onFiles: (files: File[]) => boolean | void,
+  target: Document = document
+): () => void {
+  const onPaste = (event: ClipboardEvent) => {
+    if (event.defaultPrevented) return
+    const files = imageFiles(event.clipboardData?.files)
+    if (!files.length) return
+    if (onFiles(files) === false) return
+    event.preventDefault()
+  }
+
+  // Без preventDefault на dragover браузер откроет файл вместо drop.
+  const onDragOver = (event: DragEvent) => {
+    if (event.dataTransfer?.types.includes("Files")) event.preventDefault()
+  }
+
+  const onDrop = (event: DragEvent) => {
+    if (event.defaultPrevented) return
+    const files = imageFiles(event.dataTransfer?.files)
+    if (!files.length) return
+    if (onFiles(files) === false) return
+    event.preventDefault()
+  }
+
+  target.addEventListener("paste", onPaste)
+  target.addEventListener("dragover", onDragOver)
+  target.addEventListener("drop", onDrop)
+
+  return () => {
+    target.removeEventListener("paste", onPaste)
+    target.removeEventListener("dragover", onDragOver)
+    target.removeEventListener("drop", onDrop)
+  }
+}

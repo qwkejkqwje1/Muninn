@@ -61,19 +61,24 @@ export const noteSchema = z.object({
   updated: z.number().int().nonnegative()
 })
 
-export const folderSchema = z.object({
-  path: z.string().max(200),
-  color: z.string().max(20).optional()
+// Реестр папок: пустые папки, цвет, порядок. Путь заметки остаётся
+// источником правды, реестр лишь дополняет его.
+export const folderMetaSchema = z.object({
+  path: z.string().min(1).max(1200),
+  color: z.enum([
+    "default", "violet", "blue", "green", "amber", "rose"
+  ]).optional(),
+  order: z.number().int().nonnegative().max(100000).optional()
 })
 
 export const vaultSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().uuid(),
   notes: z.array(noteSchema).max(20000),
-  folders: z.array(folderSchema).max(1000).optional()
+  folders: z.array(folderMetaSchema).max(3000).default([])
 })
 
-export type FolderEntry = z.infer<typeof folderSchema>
+export type FolderEntry = z.infer<typeof folderMetaSchema>
 
 export type Note = z.infer<typeof noteSchema>
 export type Vault = z.infer<typeof vaultSchema>
@@ -84,7 +89,8 @@ export function emptyVault(): Vault {
   return {
     schemaVersion: 1,
     id: crypto.randomUUID(),
-    notes: []
+    notes: [],
+    folders: []
   }
 }
 

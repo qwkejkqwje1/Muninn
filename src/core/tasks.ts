@@ -12,6 +12,33 @@ export interface Task {
   line: number
   title: string
   done: boolean
+  // Срок и приоритет в формате плагина Obsidian Tasks:
+  // «- [ ] текст ⏫ 📅 2026-12-25». Необязательны.
+  due?: string
+  priority: 0 | 1 | 2 | 3
+}
+
+const DUE = /(?:📅|due::)\s*(\d{4}-\d{2}-\d{2})/u
+const PRIORITY: [string, 1 | 2 | 3][] = [["🔺", 3], ["⏫", 2], ["🔼", 1]]
+
+// Срок и приоритет вынимаются из заголовка, чтобы он читался чисто.
+function splitMeta(text: string) {
+  let title = text
+  let due: string | undefined
+  let priority: 0 | 1 | 2 | 3 = 0
+
+  const hit = DUE.exec(title)
+  if (hit) {
+    due = hit[1]
+    title = title.replace(DUE, "")
+  }
+  for (const [mark, level] of PRIORITY) {
+    if (title.includes(mark)) {
+      priority = Math.max(priority, level) as 1 | 2 | 3
+      title = title.split(mark).join("")
+    }
+  }
+  return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority }
 }
 
 export function tasksFromNote(note: {
@@ -40,13 +67,17 @@ export function tasksFromNote(note: {
     const match = /^\s*[-*+] \[([ xX])\](?:[ \t]+(.*))?$/.exec(text)
     if (!match) return
 
+    const meta = splitMeta((match[2] ?? "").replace(marker, "").trim())
+
     tasks.push({
       id: text.match(marker)?.[1].toLowerCase()
         ?? note.id + ":" + line,
       noteId: note.id,
       line,
-      title: (match[2] ?? "").replace(marker, "").trim(),
-      done: match[1] !== " "
+      title: meta.title,
+      done: match[1] !== " ",
+      due: meta.due,
+      priority: meta.priority
     })
   })
 
@@ -109,4 +140,36 @@ export function stripTaskMarkers(body: string): string {
   }
 
   return lines.join("\n")
+}
+
+export interface TaskGroups {
+  overdue: Task[]
+  today: Task[]
+  soon: Task[]
+  later: Task[]
+  none: Task[]
+}
+
+// Открытые задачи по срокам. «Скоро» — ближайшие 7 дней. Внутри
+// группы: выше приоритет, затем раньше срок.
+export function groupTasks(tasks: Task[], today: string, soonDays = 7): TaskGroups {
+  const limit = new Date(today + "T00:00:00")
+  limit.setDate(limit.getDate() + soonDays)
+  const soonEnd = limit.getFullYear() + "-" +
+    String(limit.getMonth() + 1).padStart(2, "0") + "-" +
+    String(limit.getDate()).padStart(2, "0")
+
+  const groups: TaskGroups = { overdue: [], today: [], soon: [], later: [], none: [] }
+  for (const task of tasks) {
+    if (task.done) continue
+    if (!task.due) groups.none.push(task)
+    else if (task.due < today) groups.overdue.push(task)
+    else if (task.due === today) groups.today.push(task)
+    else if (task.due <= soonEnd) groups.soon.push(task)
+    else groups.later.push(task)
+  }
+  const order = (a: Task, b: Task) =>
+    b.priority - a.priority || (a.due ?? "").localeCompare(b.due ?? "")
+  for (const list of Object.values(groups)) list.sort(order)
+  return groups
 }

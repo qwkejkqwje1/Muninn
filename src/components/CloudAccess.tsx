@@ -12,9 +12,10 @@ import {
 } from "lucide-react"
 
 import {
+  CloudError,
   connectCloud
 } from "../core/cloud-client"
-import { loadTrusted } from "../core/trusted"
+import { clearTrust, loadTrust } from "../core/trust"
 
 interface Props {
   children: ReactNode
@@ -35,15 +36,40 @@ export default function CloudAccess({
   const [error, setError] =
     useState("")
 
+  // Доверенное устройство входит само: токен устройства вместо
+  // ручного ввода серверного ключа.
+  const [checking, setChecking] = useState(true)
+  const [retry, setRetry] = useState(0)
+
   useEffect(() => {
-    loadTrusted().then(async trusted => {
-      if (!trusted) return
-      try {
-        await connectCloud(trusted.token)
-        setConnected(true)
-      } catch { /* покажем обычную форму */ }
-    }).catch(() => {})
-  }, [])
+    let active = true
+    setChecking(true)
+
+    loadTrust()
+      .then(async trust => {
+        if (!trust) return
+        try {
+          await connectCloud(trust.token)
+          if (active) setConnected(true)
+        } catch (failure) {
+          if (
+            failure instanceof CloudError &&
+            (failure.status === 401 || failure.status === 403)
+          ) {
+            // Устройство отозвано или токен истёк.
+            await clearTrust()
+          } else if (active) {
+            setError(
+              "Нет связи с сервером. Доверенное устройство войдёт " +
+              "само, когда появится интернет."
+            )
+          }
+        }
+      })
+      .finally(() => { if (active) setChecking(false) })
+
+    return () => { active = false }
+  }, [retry])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -76,6 +102,10 @@ export default function CloudAccess({
 
   if (connected) {
     return <>{children}</>
+  }
+
+  if (checking) {
+    return <main className="gate">Muninn…</main>
   }
 
   return (
@@ -120,6 +150,17 @@ export default function CloudAccess({
         {error && (
           <div className="error">
             {error}
+            {error.startsWith("Нет связи") && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  onClick={() => { setError(""); setRetry(n => n + 1) }}
+                >
+                  Повторить
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -155,7 +196,7 @@ export default function CloudAccess({
         </div>
 
         <small>
-          Muninn Cloud · 0.6.0-alpha
+          Muninn Cloud · 0.6.1-alpha
         </small>
       </form>
     </main>

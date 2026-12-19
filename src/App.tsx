@@ -25,6 +25,7 @@ import {
   Download,
   Link2,
   ImagePlus,
+  ClipboardPaste,
   Waypoints,
   CalendarDays,
   LayoutTemplate,
@@ -69,6 +70,7 @@ import {
   loadHeader,
   loadRemoteState,
   notePayloadHash,
+  openV2WithKey,
   persistV2,
   type RemoteState
 } from "./core/vault-v2"
@@ -94,6 +96,7 @@ import {
   shouldRegisterDevice
 } from "./core/devices"
 import {
+  groupTasks,
   markTasks,
   stripTaskMarkers,
   toggleTask as toggleTaskBody
@@ -104,6 +107,7 @@ import ImportPanel from "./components/ImportPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
 import {
   CloudError,
+  deleteDevice,
   getStorageStats,
   getHead2,
   listDevices,
@@ -116,12 +120,28 @@ import Gallery, { Thumb } from "./components/Gallery"
 import { hydrateVault } from "./core/attachment-cache"
 import { createThumbnailSafe } from "./core/thumbnails"
 import { findOrphans } from "./core/orphans"
+import { clearTrust, loadTrust, rememberDevice } from "./core/trust"
+import { buildCapture, formatDate } from "./core/quick-parse"
+import { installImagePaste } from "./core/paste"
+import { imageMarkdown } from "./core/editor/inline-images"
+import { allFolderPaths } from "./core/organization/folder-ops"
+import { deviceIdentity as thisDevice } from "./core/devices"
 import { processImage } from "./core/image-processing"
 import { FolderTree } from "./components/organization/FolderTree"
+import {
+  buildFullTree,
+  createFolder,
+  deleteFolder,
+  mergeFolderMeta,
+  moveFolder,
+  moveFolderInto,
+  setFolderColor
+} from "./core/organization/folder-ops"
+import FolderDialog, {
+  type FolderDialogState
+} from "./components/organization/FolderDialog"
 import { buildFolderTree, belongsToFolder } from "./core/organization/folders"
 import { collectTagStatistics, normalizeTag, isValidTag } from "./core/organization/tags"
-import { buildCapture } from "./core/quick-parse"
-import { forgetTrusted, skipTrustedOnce } from "./core/trusted"
 import { useNoteSelection, updateSelectedNotes } from "./core/organization/selection"
 
 import {
@@ -170,6 +190,8 @@ export default function App() {
 
   const [loading, setLoading] = useState(true)
   const [fatal, setFatal] = useState("")
+  // Доверенное устройство: вход прошёл без ввода данных.
+  const [trusted, setTrusted] = useState(false)
 
   useEffect(() => {
     if (!window.isSecureContext || !crypto.subtle) {
@@ -178,7 +200,28 @@ export default function App() {
     }
 
     loadHeader()
-      .then(setExisting)
+      .then(async header => {
+        setExisting(header)
+        if (!header) return
+
+        const trust = await loadTrust()
+        if (!trust || trust.vaultId !== header.vaultId) return
+
+        try {
+          setSession(await openV2WithKey(header, trust.key))
+          setTrusted(true)
+        } catch (failure) {
+          // Ключ не подошёл (хранилище заменено) или доступ отозван:
+          // доверие снимается, дальше обычный вход с паролем.
+          if (
+            failure instanceof DOMException ||
+            (failure instanceof CloudError &&
+              (failure.status === 401 || failure.status === 403))
+          ) {
+            await clearTrust()
+          }
+        }
+      })
       .catch(() => {
         setFatal(
           "Не удалось загрузить облачное хранилище. " +
@@ -200,7 +243,12 @@ export default function App() {
     return (
       <Unlock
         existing={existing}
-        onOpen={setSession}
+        onOpen={(opened, remember) => {
+          setSession(opened)
+          if (remember) {
+            void rememberDevice(opened).then(setTrusted)
+          }
+        }}
       />
     )
   }
@@ -208,8 +256,14 @@ export default function App() {
   return (
     <Workspace
       initial={session}
-      lock={() => {
-        skipTrustedOnce()
+      trusted={trusted}
+      lock={async () => {
+        // Доверенное устройство: «выйти» = забыть его и отозвать токен,
+        // иначе перезагрузка сразу вошла бы снова.
+        if (trusted) {
+          await deleteDevice(thisDevice().id).catch(() => {})
+          await clearTrust()
+        }
         document.documentElement.style.visibility = "hidden"
         location.reload()
       }}
@@ -219,10 +273,12 @@ export default function App() {
 
 function Workspace({
   initial,
-  lock
+  lock,
+  trusted
 }: {
   initial: Session
-  lock: () => void
+  lock: () => void | Promise<void>
+  trusted: boolean
 }) {
   const [session, setSession] = useState(initial)
   const sessionRef = useRef(initial)
@@ -287,6 +343,16 @@ function Workspace({
   const [dataTask, setDataTask] = useState("")
   const bulk = useNoteSelection()
   const [selectMode, setSelectMode] = useState(false)
+  const [folderDialog, setFolderDialog] =
+    useState<FolderDialogState | null>(null)
+  const [toast, setToast] =
+    useState<{ text: string; note?: Note } | null>(null)
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), 7000)
+    return () => window.clearTimeout(timer)
+  }, [toast])
   const [bulkTag, setBulkTag] = useState("")
 
   // Huginn Sync: честный статус, очередь и конфликты.
@@ -342,6 +408,7 @@ function Workspace({
   const tasks = active.flatMap(tasksFromNote)
 
   const openTasks = tasks.filter(t => !t.done)
+  const taskGroups = groupTasks(tasks, formatDate(new Date()))
 
   const imagesBytes = vault.notes.reduce(
     (sum, n) => sum + n.images.reduce(
@@ -397,7 +464,26 @@ function Workspace({
     return () => window.removeEventListener("keydown", key)
   }, [editor])
 
+  // Ctrl+V и перетаскивание картинок в любом месте страницы, пока не
+  // открыта заметка (там их принимает редактор): создаётся новая
+  // заметка с картинкой, без предварительного клика.
+  const dropRef = useRef<(files: File[]) => boolean>(() => false)
+  dropRef.current = files => {
+    // Открыта заметка: картинку примет её редактор.
+    if (editor || !files.length) return false
+    if (!busy) run(addQuickImages(files))
+    return true
+  }
+  useEffect(
+    () => installImagePaste(files => dropRef.current(files)),
+    []
+  )
+
   useEffect(() => {
+    // Доверенное устройство не блокируется по таймеру: блокировка
+    // перезагрузкой тут же вошла бы снова, а толку не дала бы.
+    if (trusted) return
+
     let last = Date.now()
 
     const activity = () => {
@@ -444,7 +530,7 @@ function Workspace({
       document.removeEventListener("visibilitychange", check)
       window.removeEventListener("pageshow", check)
     }
-  }, [minutes, lock])
+  }, [minutes, lock, trusted])
 
   useEffect(() => {
     const block = (e: BeforeUnloadEvent) => {
@@ -589,7 +675,9 @@ function Workspace({
             // удалённой generation.
             vaultToSave = {
               ...vaultToSave,
-              notes: result.merged
+              notes: result.merged,
+              folders: mergeFolderMeta(
+                vaultToSave.folders, remote.vault.folders)
             }
             base = {
               ...base,
@@ -816,6 +904,21 @@ function Workspace({
     })
   }
 
+  // Операция над папками: сначала пробный прогон на текущем
+  // хранилище (понятная ошибка прямо в диалоге), затем одно
+  // атомарное сохранение.
+  function folderOp(op: (v: Vault) => Vault) {
+    op(sessionRef.current.vault)
+    run(change(op))
+  }
+
+  // Выбранная папка переехала вместе с содержимым.
+  function followFolder(from: string, to: string) {
+    if (folder === from || folder.startsWith(from + "/")) {
+      setFolder(to + folder.slice(from.length))
+    }
+  }
+
   async function put(n: Note) {
     await change(v => ({
       ...v,
@@ -909,66 +1012,27 @@ function Workspace({
   }
 
   async function addQuick(mode: "note" | "task" | "checklist" = "note") {
-    const capture = buildCapture(mode, quick)
-    if (!capture || busy) return
+    if (!quick.trim() || busy) return
+
+    // Срок, приоритет и @папка разбираются прямо из текста:
+    // «Купить молоко завтра @Дом !!».
+    const capture = buildCapture(
+      mode,
+      quick,
+      new Date(),
+      allFolderPaths({ notes: vault.notes, folders: vault.folders })
+    )
+    if (!capture) return
+
     const n = newNote(capture.body)
     n.title = capture.title
     n.folder = capture.folder || folder || "Входящие"
-    n.tags = capture.tags
+
     await put(n)
     setQuick("")
   }
 
-  async function createFolder() {
-    const path = prompt("Название папки (можно вложенную: Работа/Проекты)")
-    if (!path?.trim()) return
-    const clean = path.trim().replace(/^\/+|\/+$/g, "")
-    await change(v => ({
-      ...v,
-      folders: [...new Set([
-        ...(v.folders ?? []).map(f => f.path), clean
-      ])].map(path => ({ path }))
-    }))
-    go("cards"); setFolder(clean)
-  }
-
-  async function renameFolder() {
-    if (!folder) return
-    const next = prompt("Новое название папки", folder)
-    if (!next?.trim() || next.trim() === folder) return
-    const target = next.trim().replace(/^\/+|\/+$/g, "")
-    await change(v => ({
-      ...v,
-      folders: (v.folders ?? []).map(f => ({
-        path: f.path === folder || f.path.startsWith(folder + "/")
-          ? target + f.path.slice(folder.length) : f.path
-      })),
-      notes: v.notes.map(n => ({
-        ...n,
-        folder: n.folder === folder || n.folder.startsWith(folder + "/")
-          ? target + n.folder.slice(folder.length) : n.folder
-      }))
-    }))
-    setFolder(target)
-  }
-
-  async function deleteFolder() {
-    if (!folder) return
-    if (!confirm("Убрать папку «" + folder + "»? Заметки переедут во Входящие.")) return
-    await change(v => ({
-      ...v,
-      folders: (v.folders ?? []).filter(f =>
-        f.path !== folder && !f.path.startsWith(folder + "/")),
-      notes: v.notes.map(n => ({
-        ...n,
-        folder: n.folder === folder || n.folder.startsWith(folder + "/")
-          ? "Входящие" : n.folder
-      }))
-    }))
-    setFolder("")
-  }
-
-  async function addQuickImages(files: FileList) {
+  async function addQuickImages(files: FileList | File[]) {
     const images: ImageData[] = []
     for (const file of [...files].slice(0, 10)) {
       try {
@@ -994,11 +1058,49 @@ function Workspace({
       }
     }
     if (!images.length) return
-    const n = newNote(quick.trim())
-    n.folder = folder || "Входящие"
+
+    // Текст из поля быстрого ввода + картинки на своих местах.
+    const text = quick.trim()
+    const capture = text
+      ? buildCapture(
+          "note", text, new Date(),
+          allFolderPaths({ notes: vault.notes, folders: vault.folders }))
+      : null
+    const n = newNote([
+      capture?.body ?? "",
+      images.map(imageMarkdown).join("\n\n")
+    ].filter(Boolean).join("\n\n"))
+    n.folder = capture?.folder || folder || "Входящие"
     n.images = images
     await put(n)
     setQuick("")
+    setToast({
+      text: images.length > 1
+        ? `Сохранено картинок: ${images.length}`
+        : "Картинка сохранена в новую заметку",
+      note: n
+    })
+  }
+
+  // Картинка из буфера обмена кнопкой: на телефоне Ctrl+V нет.
+  async function pasteFromClipboard() {
+    try {
+      const files: File[] = []
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith("image/"))
+        if (type) {
+          const blob = await item.getType(type)
+          files.push(new File([blob], "буфер." + type.split("/")[1], { type }))
+        }
+      }
+      if (!files.length) {
+        setError("В буфере обмена нет картинки.")
+        return
+      }
+      await addQuickImages(files)
+    } catch {
+      setError("Нет доступа к буферу обмена. Разрешите его в браузере.")
+    }
   }
 
   function create() {
@@ -1417,6 +1519,16 @@ function Workspace({
           {task.title}
         </button>
 
+        {task.priority > 0 && (
+          <span title="Приоритет">{["", "🔼", "⏫", "🔺"][task.priority]}</span>
+        )}
+        {task.due && (
+          <small className="due" data-overdue={
+            !task.done && task.due < formatDate(new Date())}>
+            📅 {task.due.split("-").reverse().join(".")}
+          </small>
+        )}
+
         <small>{noteTitle(note)}</small>
       </div>
     )
@@ -1507,25 +1619,21 @@ function Workspace({
           })}
         </nav>
 
-        <div className="section-label">Папки
-          <button title="Новая папка" onClick={() => run(createFolder())}>+</button>
-          {folder && (
-            <>
-              <button title="Переименовать папку" onClick={() => run(renameFolder())}>✎</button>
-              <button title="Убрать папку" onClick={() => run(deleteFolder())}>×</button>
-            </>
-          )}
-        </div>
+        <div className="section-label">Папки</div>
         <FolderTree
-          nodes={buildFolderTree([
-            ...active,
-            ...(vault.folders ?? []).map(f => ({
-              folder: f.path, deleted: false
-            }))
-          ])}
+          nodes={buildFullTree({ notes: active, folders: vault.folders })}
           selected={folder || null}
           onSelect={f => { go("cards"); setFolder(f) }}
+          onAction={(action, node) =>
+            setFolderDialog({ mode: action, node } as FolderDialogState)}
         />
+        <button
+          className="folder-add"
+          disabled={busy}
+          onClick={() => setFolderDialog({ mode: "create", node: null })}
+        >
+          + Новая папка
+        </button>
         <div className="section-label">Теги</div>
         <nav>
           {collectTagStatistics(active).slice(0, 20).map(t => (
@@ -1547,9 +1655,9 @@ function Workspace({
           />
           <CloudIndicator sync={syncInfo} />
 
-          <button disabled={busy} onClick={lock}>
+          <button disabled={busy} onClick={() => void lock()}>
             <LockKeyhole size={17} />
-            Заблокировать
+            {trusted ? "Выйти с этого устройства" : "Заблокировать"}
           </button>
         </div>
       </aside>
@@ -1597,8 +1705,8 @@ function Workspace({
 
           <button
             disabled={busy}
-            onClick={lock}
-            title="Заблокировать"
+            onClick={() => void lock()}
+            title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
           >
             <LockKeyhole size={18} />
           </button>
@@ -1878,6 +1986,16 @@ function Workspace({
 
                 <div className="spacer" />
 
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => run(pasteFromClipboard())}
+                  title="Вставить картинку из буфера обмена (Ctrl+V)"
+                >
+                  <ClipboardPaste size={17} />
+                  Из буфера
+                </button>
+
                 <label className="file-button">
                   <ImagePlus size={17} />
                   Картинка
@@ -2044,7 +2162,18 @@ function Workspace({
             <section className="panel">
               <h3>Открытые · {openTasks.length}</h3>
 
-              {openTasks.map(renderTask)}
+              {([
+                ["Просрочено", taskGroups.overdue],
+                ["Сегодня", taskGroups.today],
+                ["Ближайшие 7 дней", taskGroups.soon],
+                ["Позже", taskGroups.later],
+                ["Без срока", taskGroups.none]
+              ] as const).map(([label, list]) => list.length > 0 && (
+                <div key={label}>
+                  <h4>{label} · {list.length}</h4>
+                  {list.map(renderTask)}
+                </div>
+              ))}
 
               <h3>Выполненные</h3>
 
@@ -2201,7 +2330,7 @@ function Workspace({
               <section className="panel">
                 <h3>Безопасность</h3>
 
-                <label className="setting">
+                <label className="setting" hidden={trusted}>
                   Автоблокировка
 
                   <select
@@ -2227,12 +2356,21 @@ function Workspace({
                   AES-256-GCM · PBKDF2-SHA256
                 </p>
 
-                <button onClick={lock}>
+                {trusted && (
+                  <p className="muted">
+                    Это доверенное устройство: вход без пароля,
+                    автоблокировка отключена. «Выйти» забывает
+                    устройство и отзывает его доступ на сервере.
+                  </p>
+                )}
+
+                <button onClick={() => void lock()}>
                   <LockKeyhole size={17} />
-                  Заблокировать
+                  {trusted ? "Выйти с этого устройства" : "Заблокировать"}
                 </button>
                 <button onClick={async () => {
-                  await forgetTrusted()
+                  await deleteDevice(thisDevice().id).catch(() => {})
+                  await clearTrust()
                   setError("Устройство забыто: следующий вход с паролями.")
                 }}>
                   Забыть это устройство
@@ -2327,7 +2465,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.6.0-alpha · Storage &amp; History</p>
+                <p>Версия 0.6.1-alpha · Storage &amp; History</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
@@ -2404,6 +2542,46 @@ function Workspace({
           images={gallery.images}
           index={gallery.index}
           close={() => setGallery(null)}
+        />
+      )}
+
+      {toast && (
+        <div className="toast" role="status">
+          <span>{toast.text}</span>
+          {toast.note && (
+            <button onClick={() => { setEditor(toast.note!); setToast(null) }}>
+              Открыть
+            </button>
+          )}
+          <button onClick={() => setToast(null)} aria-label="Закрыть">×</button>
+        </div>
+      )}
+
+      {folderDialog && (
+        <FolderDialog
+          state={folderDialog}
+          vault={{ notes: active, folders: vault.folders }}
+          onClose={() => setFolderDialog(null)}
+          onCreate={(parent, name) => folderOp(v =>
+            createFolder(v, parent ? parent + "/" + name.trim() : name.trim()))}
+          onRename={(path, name) => {
+            const parent = path.split("/").slice(0, -1).join("/")
+            const target = parent ? parent + "/" + name.trim() : name.trim()
+            folderOp(v => moveFolder(v, path, target))
+            followFolder(path, target)
+          }}
+          onMove={(path, parent) => {
+            const leaf = path.split("/").pop()!
+            const target = parent ? parent + "/" + leaf : leaf
+            folderOp(v => moveFolderInto(v, path, parent))
+            followFolder(path, target)
+          }}
+          onColor={(path, color) =>
+            folderOp(v => setFolderColor(v, path, color))}
+          onDelete={(path, mode) => {
+            folderOp(v => deleteFolder(v, path, mode))
+            if (folder === path || folder.startsWith(path + "/")) setFolder("")
+          }}
         />
       )}
 

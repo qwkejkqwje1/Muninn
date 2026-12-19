@@ -124,6 +124,7 @@ it("orphans оставляет все живые объекты", () => {
   const vault: Vault = {
     schemaVersion: 1,
     id: crypto.randomUUID(),
+    folders: [],
     notes: [note]
   }
   const objects = ["header", "manifest", "note", "image", "thumb", "old"]
@@ -144,7 +145,7 @@ it("orphans оставляет все живые объекты", () => {
 it("orphans не работает без манифеста", () => {
   expect(() => findOrphans(
     { manifestId: null, generation: 0, noteObjects: {}, attachments: {} },
-    { schemaVersion: 1, id: crypto.randomUUID(), notes: [] },
+    { schemaVersion: 1, id: crypto.randomUUID(), notes: [], folders: [] },
     []
   )).toThrow()
 })

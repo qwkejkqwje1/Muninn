@@ -64,9 +64,11 @@ export default function DevicesPanel({
     <>
       <h3>Устройства</h3>
       <p className="muted">
-        Имя устройства видно серверу. Удаление записи из списка
-        не отзывает общий серверный ключ: устройство с ключом
-        сможет зарегистрироваться снова.
+        Имя устройства видно серверу. «Отозвать» немедленно отключает
+        токен доверенного устройства или расширения: оно больше не
+        войдёт без пароля. Устройство, которое входило по общему
+        серверному ключу, этим не отключается — для него смените
+        серверный ключ.
       </p>
 
       <label className="setting">
@@ -99,7 +101,11 @@ export default function DevicesPanel({
               {device.name}
               {device.id === identity.id ? " · Это устройство" : ""}
             </span>
-            <small>В сети: {dateTime(device.lastSeen)}</small>
+            <small>
+              В сети: {dateTime(device.lastSeen)}
+              {device.access === "full" && " · доверенное, вход без пароля"}
+              {device.access === "inbox" && " · расширение браузера (только запись вырезок)"}
+            </small>
           </div>
           <div className="spacer" />
           <button
@@ -121,7 +127,7 @@ export default function DevicesPanel({
                 .finally(() => setBusy(false))
             }}
           >
-            Убрать из списка
+            {device.access ? "Отозвать" : "Убрать из списка"}
           </button>
         </div>
       ))}

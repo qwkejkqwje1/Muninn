@@ -11,6 +11,7 @@ import {
 } from "./cloud-client"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
+import type { FolderMeta } from "./organization/folder-ops"
 import {
   SETTLE_MS, nextHistory, sanitizeHistory, takeCheckpoint,
   type VersionEntry
@@ -32,7 +33,6 @@ interface Manifest {
     refs?: string[]
   }[]
   attachments: Record<string, string>
-  folders?: { path: string; color?: string }[]
   // 0.1.6: опционально, манифесты 0.1.5 без thumbs открываются как есть.
   thumbs?: Record<string, string>
   // 0.3.0: устройство последнего писателя, опционально; экран
@@ -42,6 +42,8 @@ interface Manifest {
   // поле игнорируют, но и не сохраняют: версии не теряются, пока
   // вторым устройством не пишет клиент без истории.
   history?: Record<string, VersionEntry[]>
+  // 0.6.0: реестр папок (пустые папки, цвет, порядок), опционально.
+  folders?: FolderMeta[]
 }
 
 export async function encryptObject(
@@ -287,6 +289,7 @@ export async function persistV2(
     folders: vault.folders ?? [],
     thumbs,
     ...(Object.keys(history).length ? { history } : {}),
+    ...(vault.folders.length ? { folders: vault.folders } : {}),
     ...(deviceId ? { deviceId } : {})
   }
   const manifestId = crypto.randomUUID()
@@ -405,9 +408,9 @@ export async function loadRemoteState(
     generation: manifest.generation,
     deviceId: manifest.deviceId,
     vault: vaultSchema.parse({
-      schemaVersion: 1, id: manifest.vaultId, notes
-    , folders: manifest.folders ?? []
-  }),
+      schemaVersion: 1, id: manifest.vaultId, notes,
+      folders: manifest.folders ?? []
+    }),
     state: {
       manifestId: head.manifestId,
       generation: manifest.generation,
@@ -443,6 +446,21 @@ export async function openV2(
       enc.encode(JSON.stringify(unlocked.envelope))).catch(() => {})
   }
   return session
+}
+
+// Открытие хранилища ключом доверенного устройства: без пароля.
+// Расшифровка манифеста тем же ключом и есть проверка, что ключ
+// от этого хранилища.
+export async function openV2WithKey(
+  header: Envelope, key: CryptoKey
+): Promise<Session> {
+  const remote = await loadRemoteState(key)
+  return {
+    key,
+    vault: remote.vault,
+    envelope: { ...header, revision: remote.generation },
+    v2: remote.state
+  }
 }
 
 export async function importV1ToV2(
