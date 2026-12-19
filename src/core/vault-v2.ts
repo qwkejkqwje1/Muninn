@@ -2,10 +2,15 @@ import {
   base64, bytes64, createVault, unlockVault,
   type Envelope, type Session, type V2State
 } from "./crypto"
-import type { Note, Vault } from "./models"
+import {
+  noteSchema, vaultSchema,
+  type ImageData, type Note, type Vault
+} from "./models"
 import {
   getHead2, getObject, putObject, publishHead
 } from "./cloud-client"
+import { createThumbnailSafe } from "./thumbnails"
+import { base64PayloadBytes } from "./storage-usage"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -17,6 +22,8 @@ interface Manifest {
   generation: number
   notes: { id: string; objectId: string; hash: string }[]
   attachments: Record<string, string>
+  // 0.1.6: опционально, манифесты 0.1.5 без thumbs открываются как есть.
+  thumbs?: Record<string, string>
 }
 
 export async function encryptObject(
@@ -47,12 +54,67 @@ async function hashText(text: string): Promise<string> {
   return base64(new Uint8Array(digest))
 }
 
-function notePayload(note: Note, attachments: Record<string, string>) {
+function refOf(
+  objectId: string | undefined,
+  hash: string | undefined
+): string | undefined {
+  return objectId && hash ? objectId + ":" + hash : undefined
+}
+
+// Загрузка одного зашифрованного объекта вложения/миниатюры.
+// Если данных в памяти нет (ленивая картинка), существующая ссылка
+// сохраняется как есть: объект уже в облаке, перекачивать нечего.
+async function uploadAttachment(
+  session: Session,
+  data: string | undefined,
+  existing: string | undefined,
+  refId: string | undefined
+): Promise<{ ref: string; objectId: string; hash: string }> {
+  if (!data) {
+    if (existing && (!refId || existing.split(":")[0] === refId)) {
+      return {
+        ref: existing,
+        objectId: existing.split(":")[0],
+        hash: existing.split(":").slice(1).join(":")
+      }
+    }
+    if (refId) {
+      // Ссылка есть, хэш неизвестен (старый манифест): сохраняем
+      // ссылку, а не теряем вложение.
+      return { ref: refId + ":unknown", objectId: refId, hash: "unknown" }
+    }
+    throw new Error("Потеряна ссылка на вложение.")
+  }
+
+  const hash = await hashText(data)
+  if (existing && existing.endsWith(":" + hash)) {
+    return {
+      ref: existing,
+      objectId: existing.split(":")[0],
+      hash
+    }
+  }
+
+  const objectId = crypto.randomUUID()
+  const cipher = await encryptObject(
+    session.key, objectId, "attachment", bytes64(data))
+  await putObject(objectId, "attachment", cipher)
+  return { ref: objectId + ":" + hash, objectId, hash }
+}
+
+function notePayload(note: Note) {
   return {
     ...note,
-    images: note.images.map(i => ({
-      id: i.id, name: i.name, type: i.type,
-      objectId: attachments[i.id]
+    images: note.images.map(image => ({
+      id: image.id,
+      name: image.name,
+      type: image.type,
+      objectId: image.objectId,
+      thumbObjectId: image.thumbObjectId,
+      thumbType: image.thumbType,
+      size: image.size,
+      hash: image.hash,
+      thumbHash: image.thumbHash
     }))
   }
 }
@@ -65,30 +127,92 @@ export async function loadHeader(): Promise<Envelope | null> {
 }
 
 export async function persistV2(
-  session: Session, vault: Vault
+  session: Session, input: Vault
 ): Promise<Session> {
+  // Копия через схему: входное хранилище вызывающего не мутируем,
+  // а возвращаем сессию с актуальными ссылками на объекты.
+  const vault = vaultSchema.parse(input)
   const state: V2State = session.v2 ?? {
     manifestId: null, generation: 0, noteObjects: {}, attachments: {}
   }
-  const attachments = { ...state.attachments }
-  // Вложения: загружаем только новые/изменённые, бинарно, без Base64.
-  for (const note of vault.notes) {
+
+  const previousImages = new Map<string, ImageData>()
+  for (const note of session.vault.notes) {
     for (const image of note.images) {
-      const hash = await hashText(image.data)
-      const current = attachments[image.id]
-      if (current && current.endsWith(":" + hash)) continue
-      const objectId = crypto.randomUUID()
-      const cipher = await encryptObject(
-        session.key, objectId, "attachment", bytes64(image.data))
-      await putObject(objectId, "attachment", cipher)
-      attachments[image.id] = objectId + ":" + hash
+      previousImages.set(image.id, image)
     }
   }
+
+  // Карты пересобираем только из текущих картинок: удалённые
+  // изображения не должны вечно удерживать объекты в манифесте.
+  const attachments: Record<string, string> = {}
+  const thumbs: Record<string, string> = {}
   const noteObjects: V2State["noteObjects"] = {}
+
   for (const note of vault.notes) {
-    const payload = JSON.stringify(notePayload(note,
-      Object.fromEntries(Object.entries(attachments)
-        .map(([k, v]) => [k, v.split(":")[0]]))))
+    for (const image of note.images) {
+      const previous = previousImages.get(image.id)
+
+      const attachment = await uploadAttachment(
+        session,
+        image.data,
+        state.attachments[image.id] ??
+          refOf(image.objectId, image.hash) ??
+          refOf(previous?.objectId, previous?.hash),
+        image.objectId ?? previous?.objectId
+      )
+      const previousObjectId = image.objectId ?? previous?.objectId
+      const attachmentChanged = Boolean(
+        previousObjectId && attachment.objectId !== previousObjectId
+      )
+
+      attachments[image.id] = attachment.ref
+      image.objectId = attachment.objectId
+      if (attachment.hash !== "unknown") image.hash = attachment.hash
+      if (image.data) {
+        image.size = base64PayloadBytes(image.data)
+      } else if (image.size === undefined) {
+        image.size = previous?.size
+      }
+
+      // Миниатюру переносим из предыдущей сессии, если редактор
+      // прислал картинку без неё, а оригинал не менялся.
+      if (!image.thumb && previous?.thumb && !attachmentChanged) {
+        image.thumb = previous.thumb
+        image.thumbObjectId ??= previous.thumbObjectId
+        image.thumbHash ??= previous.thumbHash
+      }
+
+      if (image.data && (!image.thumb || attachmentChanged)) {
+        const thumb = await createThumbnailSafe(image)
+        if (thumb) {
+          image.thumb = thumb
+          image.thumbType = "image/webp"
+        } else if (attachmentChanged) {
+          // Старая миниатюра больше не соответствует оригиналу.
+          image.thumb = undefined
+          image.thumbObjectId = undefined
+          image.thumbHash = undefined
+          image.thumbType = undefined
+        }
+      }
+
+      if (image.thumb || image.thumbObjectId) {
+        const thumb = await uploadAttachment(
+          session,
+          image.thumb,
+          refOf(image.thumbObjectId, image.thumbHash) ??
+            refOf(previous?.thumbObjectId, previous?.thumbHash),
+          image.thumbObjectId ?? previous?.thumbObjectId
+        )
+        thumbs[image.id] = thumb.ref
+        image.thumbObjectId = thumb.objectId
+        if (thumb.hash !== "unknown") image.thumbHash = thumb.hash
+        image.thumbType = "image/webp"
+      }
+    }
+
+    const payload = JSON.stringify(notePayload(note))
     const hash = await hashText(payload)
     const existing = state.noteObjects[note.id]
     if (existing && existing.hash === hash) {
@@ -101,6 +225,7 @@ export async function persistV2(
     await putObject(objectId, "note", cipher)
     noteObjects[note.id] = { objectId, hash }
   }
+
   const generation = state.generation + 1
   const manifest: Manifest = {
     schemaVersion: 2, vaultId: vault.id, generation,
@@ -108,7 +233,8 @@ export async function persistV2(
       id: n.id, objectId: noteObjects[n.id].objectId,
       hash: noteObjects[n.id].hash
     })),
-    attachments
+    attachments,
+    thumbs
   }
   const manifestId = crypto.randomUUID()
   await putObject(manifestId, "manifest", await encryptObject(
@@ -141,24 +267,68 @@ export async function openV2(
   const manifest = JSON.parse(dec.decode(await decryptObject(
     unlocked.key, head.manifestId, "manifest",
     await getObject(head.manifestId)))) as Manifest
-  const notes: Note[] = []
-  for (const entry of manifest.notes) {
-    const payload = JSON.parse(dec.decode(await decryptObject(
-      unlocked.key, entry.objectId, "note",
-      await getObject(entry.objectId))))
-    const images = []
-    for (const ref of payload.images) {
-      const data = await decryptObject(
-        unlocked.key, ref.objectId, "attachment",
-        await getObject(ref.objectId))
-      images.push({ id: ref.id, name: ref.name, type: ref.type,
-        data: base64(data) })
-    }
-    notes.push({ ...payload, images })
+  if (
+    manifest.schemaVersion !== 2 ||
+    !Array.isArray(manifest.notes) ||
+    typeof manifest.attachments !== "object" ||
+    manifest.attachments === null
+  ) {
+    throw new Error("Некорректный манифест облачного хранилища.")
   }
-  const vault: Vault = {
+
+  // Ленивая загрузка: манифест, заметки и миниатюры. Полные
+  // вложения скачает attachment-cache по требованию.
+  const notes: Note[] = await Promise.all(
+    manifest.notes.map(async entry => {
+      const payload = JSON.parse(dec.decode(await decryptObject(
+        unlocked.key, entry.objectId, "note",
+        await getObject(entry.objectId))))
+      const note = noteSchema.parse(payload)
+
+      await Promise.all(note.images.map(async image => {
+        const attachmentRef = manifest.attachments[image.id]
+        image.objectId ??= attachmentRef?.split(":")[0]
+        if (!image.hash && attachmentRef) {
+          const hash = attachmentRef.split(":").slice(1).join(":")
+          if (hash && hash !== "unknown") image.hash = hash
+        }
+        // Полный размер из payload не удерживаем, даже если
+        // старая версия зачем-то его туда положила.
+        image.data = undefined
+
+        const thumbRef = manifest.thumbs?.[image.id]
+        image.thumbObjectId ??= thumbRef?.split(":")[0]
+        if (!image.thumbHash && thumbRef) {
+          const hash = thumbRef.split(":").slice(1).join(":")
+          if (hash && hash !== "unknown") image.thumbHash = hash
+        }
+
+        if (image.thumbObjectId) {
+          try {
+            const bytes = await decryptObject(
+              unlocked.key, image.thumbObjectId, "attachment",
+              await getObject(image.thumbObjectId))
+            image.thumb = base64(bytes)
+            image.thumbType = "image/webp"
+          } catch {
+            // Битая/отсутствующая миниатюра не должна мешать
+            // открыть хранилище: покажем плейсхолдер, а ссылка
+            // сбросится, чтобы миниатюра пересоздалась позже.
+            image.thumb = undefined
+            image.thumbObjectId = undefined
+            image.thumbHash = undefined
+            image.thumbType = undefined
+          }
+        }
+      }))
+
+      return note
+    })
+  )
+
+  const vault: Vault = vaultSchema.parse({
     schemaVersion: 1, id: manifest.vaultId, notes
-  }
+  })
   const session: Session = {
     key: unlocked.key, vault,
     envelope: { ...unlocked.envelope, revision: manifest.generation },

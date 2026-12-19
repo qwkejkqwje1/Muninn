@@ -24,7 +24,9 @@ import {
   ShieldCheck,
   Download,
   Link2,
-  ImagePlus
+  ImagePlus,
+  Check,
+  CheckSquare
 } from "lucide-react"
 
 import Unlock from "./components/Unlock"
@@ -52,12 +54,24 @@ import {
 import { loadHeader, persistV2 } from "./core/vault-v2"
 import CloudIndicator from "./components/CloudIndicator"
 import { StorageMeter } from "./components/StorageMeter"
+import ImportPanel from "./components/ImportPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
-import { getStorageStats, type CloudStorageStats } from "./core/cloud-client"
+import {
+  getStorageStats,
+  getHead2,
+  listObjects,
+  cleanupObjects,
+  type CloudStorageStats
+} from "./core/cloud-client"
+import Gallery, { Thumb } from "./components/Gallery"
+import { hydrateVault } from "./core/attachment-cache"
+import { createThumbnailSafe } from "./core/thumbnails"
+import { findOrphans } from "./core/orphans"
 import { processImage } from "./core/image-processing"
 import { FolderTree } from "./components/organization/FolderTree"
 import { buildFolderTree, belongsToFolder } from "./core/organization/folders"
-import { collectTagStatistics } from "./core/organization/tags"
+import { collectTagStatistics, normalizeTag, isValidTag } from "./core/organization/tags"
+import { useNoteSelection, updateSelectedNotes } from "./core/organization/selection"
 
 import {
   backup,
@@ -187,6 +201,15 @@ function Workspace({
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const [cloudStats, setCloudStats] = useState<CloudStorageStats | null>(null)
+  const [gallery, setGallery] = useState<{
+    images: ImageData[]
+    index: number
+  } | null>(null)
+  const [cleanupMessage, setCleanupMessage] = useState("")
+  const [dataTask, setDataTask] = useState("")
+  const bulk = useNoteSelection()
+  const [selectMode, setSelectMode] = useState(false)
+  const [bulkTag, setBulkTag] = useState("")
 
   const searchRef = useRef<HTMLInputElement>(null)
   const shareHandled = useRef(false)
@@ -223,13 +246,27 @@ function Workspace({
 
   const openTasks = tasks.filter(t => !t.done)
 
-  const size = new TextEncoder().encode(
-    JSON.stringify(vault)
-  ).byteLength
-
   const imagesBytes = vault.notes.reduce(
     (sum, n) => sum + n.images.reduce(
-      (a, i) => a + base64PayloadBytes(i.data), 0), 0)
+      (a, i) => a + (i.size ??
+        (i.data ? base64PayloadBytes(i.data) : 0)), 0), 0)
+  const thumbsBytes = vault.notes.reduce(
+    (sum, n) => sum + n.images.reduce(
+      (a, i) => a + (i.thumb
+        ? base64PayloadBytes(i.thumb) : 0), 0), 0)
+  // Логический размер без base64 в памяти: текст заметок плюс
+  // реальные байты оригиналов и миниатюр.
+  const size = new TextEncoder().encode(
+    JSON.stringify({
+      ...vault,
+      notes: vault.notes.map(n => ({
+        ...n,
+        images: n.images.map(i => ({
+          ...i, data: undefined, thumb: undefined
+        }))
+      }))
+    })
+  ).byteLength + imagesBytes + thumbsBytes
   const imagesCount = vault.notes.reduce(
     (sum, n) => sum + n.images.length, 0)
   const trashBytes = vault.notes.filter(n => n.deleted).reduce(
@@ -333,6 +370,8 @@ function Workspace({
     setFolder("")
     setQuery("")
     setDrawer(false)
+    bulk.clear()
+    setSelectMode(false)
   }
 
   async function change(
@@ -387,6 +426,53 @@ function Workspace({
     }))
   }
 
+  // Массовые действия: одна операция сохранения на все выбранные
+  // заметки, а не отдельная загрузка на каждую (план 0.1.5, §15).
+  function bulkApply(update: (n: Note) => Partial<Note>) {
+    if (!bulk.count || busy) return
+    const ids = bulk.selected
+    run((async () => {
+      await change(v => ({
+        ...v,
+        notes: updateSelectedNotes(v.notes, ids, n => ({
+          ...n,
+          ...update(n),
+          updated: Date.now()
+        }))
+      }))
+      bulk.clear()
+      setSelectMode(false)
+      setBulkTag("")
+    })())
+  }
+
+  function bulkDeleteForever() {
+    if (!bulk.count || busy) return
+    if (!confirm(
+      `Удалить безвозвратно выбранные заметки (${bulk.count})?`
+    )) return
+    const ids = bulk.selected
+    run((async () => {
+      await change(v => ({
+        ...v,
+        notes: v.notes.filter(n => !ids.has(n.id))
+      }))
+      bulk.clear()
+      setSelectMode(false)
+    })())
+  }
+
+  function bulkAddTag() {
+    const tag = normalizeTag(bulkTag)
+    if (!isValidTag(tag)) {
+      setError("Недопустимый тег. Пример: работа/проекты")
+      return
+    }
+    bulkApply(n => ({
+      tags: [...new Set([...n.tags, tag])].slice(0, 100)
+    }))
+  }
+
   function toggleTask(noteId: string, line: number) {
     const n = vault.notes.find(x => x.id === noteId)
 
@@ -430,12 +516,19 @@ function Workspace({
           quality: "balanced",
           maxOutputBytes: 2 * 1024 * 1024
         })
-        images.push({
+        const image: ImageData = {
           id: crypto.randomUUID(),
           type: img.mime,
           name: file.name.slice(0, 255),
-          data: base64(new Uint8Array(await img.blob.arrayBuffer()))
-        })
+          data: base64(new Uint8Array(await img.blob.arrayBuffer())),
+          size: img.storedBytes
+        }
+        const thumb = await createThumbnailSafe(image)
+        if (thumb) {
+          image.thumb = thumb
+          image.thumbType = "image/webp"
+        }
+        images.push(image)
       } catch {
         setError("Не удалось обработать изображение. Допустимы JPG, PNG, WebP.")
       }
@@ -513,31 +606,178 @@ function Workspace({
   const currentTitle = folder ||
     navigation.find(n => n.id === page)?.name
 
+  async function collectGarbage() {
+    const current = sessionRef.current
+    if (!current.v2?.manifestId) {
+      setError("Нет активного облачного манифеста.")
+      return
+    }
+
+    setBusy(true)
+    setError("")
+    setCleanupMessage("")
+
+    try {
+      const { objects } = await listObjects()
+      const plan = findOrphans(current.v2, current.vault, objects)
+
+      if (!plan.deleteIds.length) {
+        setCleanupMessage("Мусора не найдено: все объекты живые.")
+        return
+      }
+
+      if (!confirm(
+        "Найдено осиротевших объектов: " + plan.deleteIds.length +
+        " (" + formatBytes(plan.bytes) + "). Удалить их из облака? " +
+        "Живые заметки, вложения и миниатюры не затрагиваются."
+      )) {
+        return
+      }
+
+      let deleted = 0
+      let skipped = 0
+      let freedBytes = 0
+
+      for (let i = 0; i < plan.deleteIds.length; i += 500) {
+        // Перед каждой пачкой сверяемся с облаком: если другое
+        // устройство опубликовало новый манифест, отменяем всё.
+        const head = await getHead2()
+        if (
+          head.manifestId !== current.v2.manifestId ||
+          head.generation !== current.v2.generation
+        ) {
+          throw new Error(
+            "Хранилище изменилось на другом устройстве. " +
+            "Сборка мусора отменена, откройте хранилище заново."
+          )
+        }
+
+        const result = await cleanupObjects(
+          plan.deleteIds.slice(i, i + 500),
+          current.v2.generation
+        )
+        deleted += result.deleted
+        skipped += result.skipped
+        freedBytes += result.freedBytes
+      }
+
+      setCleanupMessage(
+        "Удалено объектов: " + deleted +
+        ", освобождено " + formatBytes(freedBytes) +
+        (skipped ? ", пропущено: " + skipped : "") + "."
+      )
+      getStorageStats().then(setCloudStats).catch(() => {})
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Не удалось собрать мусор."
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function makeBackup() {
+    setBusy(true)
+    setError("")
+
+    try {
+      const hydrated = await hydrateVault(session, vault, {
+        includeDeleted: true,
+        onProgress: (done, total) => setDataTask(
+          total
+            ? "Загрузка вложений для копии: " + done + " / " + total
+            : ""
+        )
+      })
+      const fresh = await encryptVault(session, hydrated)
+      backup(fresh.envelope)
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Ошибка резервной копии."
+      )
+    } finally {
+      setDataTask("")
+      setBusy(false)
+    }
+  }
+
+  async function makeExport() {
+    if (!confirm(
+      "ZIP содержит незашифрованные " +
+      "заметки и изображения. Продолжить?"
+    )) {
+      return
+    }
+
+    setBusy(true)
+    setError("")
+
+    try {
+      const hydrated = await hydrateVault(session, vault, {
+        onProgress: (done, total) => setDataTask(
+          total
+            ? "Загрузка вложений для экспорта: " + done + " / " + total
+            : ""
+        )
+      })
+      exportObsidian(hydrated)
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Ошибка создания ZIP."
+      )
+    } finally {
+      setDataTask("")
+      setBusy(false)
+    }
+  }
+
   function renderCard(n: Note) {
     const date = new Date(n.updated).toLocaleDateString(
       "ru-RU",
       { day: "numeric", month: "short" }
     )
 
+    const isSelected = bulk.selected.has(n.id)
     return (
       <article
         key={n.id}
-        className={"card color-" + n.color}
+        className={"card color-" + n.color +
+          (selectMode && isSelected ? " card-selected" : "")}
       >
+        {n.images[0] && (
+          <button
+            type="button"
+            className="card-image-button"
+            title="Открыть изображение"
+            onClick={() => setGallery({
+              images: n.images,
+              index: 0
+            })}
+          >
+            <Thumb image={n.images[0]} className="card-image" />
+          </button>
+        )}
+
         <button
           className="card-main"
-          onClick={() => setEditor(n)}
+          aria-pressed={selectMode ? isSelected : undefined}
+          onClick={e => {
+            if (!selectMode) setEditor(n)
+            else if (e.shiftKey)
+              bulk.selectRange(selection.map(x => x.id), n.id)
+            else bulk.toggle(n.id)
+          }}
         >
-          {n.images[0] && (
-            <img
-              className="card-image"
-              alt={n.images[0].name}
-              loading="lazy"
-              src={
-                `data:${n.images[0].type};base64,` +
-                n.images[0].data
-              }
-            />
+          {selectMode && (
+            <span className={"select-check" + (isSelected ? " on" : "")}>
+              {isSelected && <Check size={15} />}
+            </span>
           )}
 
           <div className="row">
@@ -802,6 +1042,20 @@ function Workspace({
 
             <div className="spacer" />
 
+            {["home", "cards", "favorites", "archive", "trash", "feed"]
+              .includes(page) && (
+              <button
+                aria-pressed={selectMode}
+                onClick={() => {
+                  if (selectMode) bulk.clear()
+                  setSelectMode(!selectMode)
+                }}
+              >
+                <CheckSquare size={17} />
+                {selectMode ? "Готово" : "Выбрать"}
+              </button>
+            )}
+
             <button
               className="primary desktop"
               onClick={create}
@@ -810,6 +1064,178 @@ function Workspace({
               Заметка
             </button>
           </div>
+
+          {selectMode && (
+            <div className="bulk-bar" role="toolbar"
+              aria-label="Массовые действия">
+              <strong>Выбрано: {bulk.count}</strong>
+
+              <button
+                disabled={busy || !selection.length}
+                onClick={() =>
+                  bulk.selectAll(selection.map(n => n.id))}
+              >
+                Все видимые
+              </button>
+
+              <button
+                disabled={busy || !bulk.count}
+                onClick={bulk.clear}
+              >
+                Сброс
+              </button>
+
+              <span className="bulk-sep" />
+
+              {page === "trash" ? (
+                <>
+                  <button
+                    disabled={busy || !bulk.count}
+                    onClick={() =>
+                      bulkApply(() => ({ deleted: false }))}
+                  >
+                    <RotateCcw size={16} /> Вернуть
+                  </button>
+
+                  <button
+                    className="danger"
+                    disabled={busy || !bulk.count}
+                    onClick={bulkDeleteForever}
+                  >
+                    <Trash2 size={16} /> Удалить навсегда
+                  </button>
+                </>
+              ) : page === "archive" ? (
+                <>
+                  <button
+                    disabled={busy || !bulk.count}
+                    onClick={() =>
+                      bulkApply(() => ({ archived: false }))}
+                  >
+                    <RotateCcw size={16} /> Из архива
+                  </button>
+
+                  <button
+                    disabled={busy || !bulk.count}
+                    onClick={() =>
+                      bulkApply(() => ({ deleted: true }))}
+                  >
+                    <Trash2 size={16} /> В корзину
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    disabled={busy || !bulk.count}
+                    onClick={() =>
+                      bulkApply(() => ({ pinned: true }))}
+                  >
+                    <Pin size={16} /> Закрепить
+                  </button>
+
+                  <button
+                    disabled={busy || !bulk.count}
+                    onClick={() =>
+                      bulkApply(() => ({ pinned: false }))}
+                  >
+                    Открепить
+                  </button>
+
+                  <button
+                    disabled={busy || !bulk.count}
+                    onClick={() =>
+                      bulkApply(() => ({ archived: true }))}
+                  >
+                    <Archive size={16} /> В архив
+                  </button>
+
+                  <button
+                    disabled={busy || !bulk.count}
+                    onClick={() =>
+                      bulkApply(() => ({ deleted: true }))}
+                  >
+                    <Trash2 size={16} /> В корзину
+                  </button>
+                </>
+              )}
+
+              {page !== "trash" && (
+                <>
+                  <span className="bulk-sep" />
+
+                  <label className="bulk-field">
+                    Цвет
+                    <select
+                      disabled={busy || !bulk.count}
+                      value=""
+                      onChange={e => {
+                        if (e.target.value) {
+                          bulkApply(() => ({
+                            color: e.target.value as Note["color"]
+                          }))
+                        }
+                      }}
+                    >
+                      <option value="">—</option>
+                      <option value="default">Обычный</option>
+                      <option value="violet">Фиолетовый</option>
+                      <option value="blue">Синий</option>
+                      <option value="green">Зелёный</option>
+                      <option value="amber">Янтарный</option>
+                      <option value="rose">Розовый</option>
+                    </select>
+                  </label>
+
+                  <label className="bulk-field">
+                    Папка
+                    <select
+                      disabled={busy || !bulk.count}
+                      value=""
+                      onChange={e => {
+                        if (e.target.value) {
+                          bulkApply(() => ({
+                            folder: e.target.value
+                          }))
+                        }
+                      }}
+                    >
+                      <option value="">—</option>
+                      {[...new Set(["Входящие", ...folders])]
+                        .map(f => (
+                          <option key={f} value={f}>{f}</option>
+                        ))}
+                    </select>
+                  </label>
+
+                  <span className="bulk-tag">
+                    <input
+                      disabled={busy || !bulk.count}
+                      value={bulkTag}
+                      placeholder="тег"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={e => setBulkTag(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === "Enter") bulkAddTag()
+                      }}
+                    />
+
+                    <button
+                      disabled={busy || !bulk.count || !bulkTag.trim()}
+                      onClick={bulkAddTag}
+                    >
+                      + Тег
+                    </button>
+                  </span>
+                </>
+              )}
+
+              <small className="muted">
+                Shift+клик — диапазон
+              </small>
+            </div>
+          )}
+
 
           {error && (
             <div className="error">
@@ -1102,17 +1528,12 @@ function Workspace({
                   </p>
                 )}
 
+                {dataTask && <p className="muted">{dataTask}</p>}
+
                 <button
                   className="primary full"
                   disabled={busy}
-                  onClick={async () => {
-                    try {
-                      const fresh = await encryptVault(session, vault)
-                      backup(fresh.envelope)
-                    } catch (e) {
-                      setError(e instanceof Error ? e.message : "Ошибка резервной копии.")
-                    }
-                  }}
+                  onClick={() => void makeBackup()}
                 >
                   <Download size={17} />
                   Зашифрованная резервная копия
@@ -1121,29 +1542,43 @@ function Workspace({
                 <button
                   className="outlined full"
                   disabled={busy}
-                  onClick={() => {
-                    if (confirm(
-                      "ZIP содержит незашифрованные " +
-                      "заметки и изображения. Продолжить?"
-                    )) {
-                      try {
-                        exportObsidian(vault)
-                      } catch {
-                        setError("Ошибка создания ZIP.")
-                      }
-                    }
-                  }}
+                  onClick={() => void makeExport()}
                 >
                   <Download size={17} />
                   Экспорт в Obsidian
                 </button>
+
+                <ImportPanel
+                  notes={vault.notes}
+                  disabled={busy}
+                  onImport={added => change(v => ({
+                    ...v,
+                    notes: [...v.notes, ...added]
+                  }))}
+                />
+
+                <h3>Обслуживание</h3>
+                <p className="muted">
+                  Старые версии заметок и удалённые вложения остаются
+                  в облаке осиротевшими объектами. Сборка мусора
+                  удаляет только их, после подтверждения.
+                </p>
+                <button
+                  className="outlined full"
+                  disabled={busy}
+                  onClick={() => void collectGarbage()}
+                >
+                  <Trash2 size={17} />
+                  Собрать мусор
+                </button>
+                {cleanupMessage && <p>{cleanupMessage}</p>}
 
               </section>
 
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.1.5-alpha · Organization & Ink</p>
+                <p>Версия 0.2.1-alpha · Import</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
@@ -1197,8 +1632,18 @@ function Workspace({
         </button>
       </nav>
 
+      {gallery && (
+        <Gallery
+          session={session}
+          images={gallery.images}
+          index={gallery.index}
+          close={() => setGallery(null)}
+        />
+      )}
+
       {editor && (
         <Editor
+        session={session}
         allTags={collectTagStatistics(active).map(t => t.name)}
           note={editor}
           exists={vault.notes.some(n => n.id === editor.id)}

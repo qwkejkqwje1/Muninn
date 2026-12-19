@@ -6,8 +6,8 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: "autoUpdate",
-      injectRegister: "script",
+      registerType: "prompt",
+      injectRegister: false,
       manifest: {
         name: "Muninn — личное хранилище",
         short_name: "Muninn",

@@ -2,7 +2,7 @@ import { zipSync, strToU8 } from "fflate"
 import { bytes64, type Envelope } from "./crypto"
 import { noteTitle, type Vault } from "./models"
 
-function download(
+export function downloadBlob(
   data: Blob,
   filename: string
 ) {
@@ -25,7 +25,7 @@ function dateName() {
 }
 
 export function backup(envelope: Envelope) {
-  download(
+  downloadBlob(
     new Blob(
       [JSON.stringify(envelope)],
       { type: "application/json" }
@@ -53,7 +53,9 @@ function safeName(s: string) {
   return value
 }
 
-export function exportObsidian(vault: Vault) {
+// ZIP экспорта отдельным результатом: импорт 0.2.0 проверяет
+// round-trip на тех же байтах, что скачивает владелец.
+export function buildObsidianZip(vault: Vault): Uint8Array {
   const files: Record<string, Uint8Array> = {}
   const names = new Set<string>()
 
@@ -85,6 +87,7 @@ export function exportObsidian(vault: Vault) {
       "muninn_id: " + n.id,
       "muninn_color: " + n.color,
       "muninn_pinned: " + n.pinned,
+      "muninn_archived: " + n.archived,
       "muninn_folder: " + JSON.stringify(n.folder),
       "---",
       ""
@@ -99,6 +102,13 @@ export function exportObsidian(vault: Vault) {
         : "png"
 
       const imageName = image.id + "." + ext
+
+      if (!image.data) {
+        throw new Error(
+          "Изображение «" + image.name + "» не загружено: " +
+          "экспорт остановлен, чтобы не потерять данные."
+        )
+      }
 
       files["Attachments/" + imageName] =
         bytes64(image.data)
@@ -118,10 +128,13 @@ export function exportObsidian(vault: Vault) {
     }, null, 2)
   )
 
-  const zip = zipSync(files, { level: 4 })
+  return zipSync(files, { level: 4 })
+}
 
-  download(
-    new Blob([zip], { type: "application/zip" }),
+export function exportObsidian(vault: Vault) {
+  downloadBlob(
+    new Blob([buildObsidianZip(vault) as BlobPart],
+      { type: "application/zip" }),
     "Muninn-Obsidian-" + dateName() + ".zip"
   )
 }

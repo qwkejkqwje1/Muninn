@@ -7,6 +7,13 @@ export const pageSchema = z.enum([
   "tasks"
 ])
 
+const base64Data = z.string().max(3000000)
+  .regex(/^[A-Za-z0-9+/]*={0,2}$/)
+
+// 0.1.6: полный размер может отсутствовать в памяти до ленивой
+// загрузки; тогда обязательна ссылка objectId на зашифрованный
+// объект. Все новые поля опциональны, хранилище 0.1.5 открывается
+// без миграции, а резервная копия с data читается старым клиентом.
 export const imageSchema = z.object({
   id: z.string().uuid(),
   name: z.string().max(255),
@@ -15,9 +22,18 @@ export const imageSchema = z.object({
     "image/jpeg",
     "image/webp"
   ]),
-  data: z.string().max(3000000)
-    .regex(/^[A-Za-z0-9+/]*={0,2}$/)
-})
+  data: base64Data.optional(),
+  objectId: z.string().uuid().optional(),
+  thumbObjectId: z.string().uuid().optional(),
+  thumbType: z.literal("image/webp").optional(),
+  thumb: base64Data.optional(),
+  size: z.number().int().nonnegative().optional(),
+  hash: z.string().max(100).optional(),
+  thumbHash: z.string().max(100).optional()
+}).refine(
+  image => Boolean(image.data || image.objectId),
+  { message: "У изображения нет данных и ссылки на объект." }
+)
 
 export const noteSchema = z.object({
   id: z.string().uuid(),

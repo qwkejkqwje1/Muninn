@@ -21,7 +21,7 @@ import {
   type ImageData
 } from "../core/models"
 
-import { base64 } from "../core/crypto"
+import { base64, type Session } from "../core/crypto"
 import { processImage, type ProcessedImage } from "../core/image-processing"
 import { formatBytes, base64PayloadBytes } from "../core/storage-usage"
 import { ImageUploader } from "./ImageUploader"
@@ -30,8 +30,16 @@ import { FormattingToolbar } from "./editor/FormattingToolbar"
 import { TagInput } from "./organization/TagInput"
 import { extractHashtags } from "../core/organization/tags"
 import { remarkHighlight } from "../core/editor/remark-highlight"
+import { createThumbnailSafe } from "../core/thumbnails"
+import { loadAttachment } from "../core/attachment-cache"
+import Gallery, {
+  Thumb,
+  LoadProgress,
+  useFullImage
+} from "./Gallery"
 
 interface Props {
+  session: Session
   note: Note
   exists: boolean
   close: () => void
@@ -71,6 +79,7 @@ function isEmpty(n: Note): boolean {
 }
 
 export default function Editor({
+  session,
   note,
   exists,
   close,
@@ -84,6 +93,7 @@ export default function Editor({
   const [uploader, setUploader] = useState(false)
   const [ink, setInk] = useState(false)
   const [inkBase, setInkBase] = useState<ImageBitmap | undefined>()
+  const [galleryIndex, setGalleryIndex] = useState<number | null>(null)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const [status, setStatus] = useState<Status>("saved")
   const [savedAt, setSavedAt] = useState<Date | null>(null)
@@ -243,12 +253,19 @@ export default function Editor({
   ) {
     const added: ImageData[] = []
     for (const [i, img] of images.entries()) {
-      added.push({
+      const image: ImageData = {
         id: crypto.randomUUID(),
         type: img.mime,
         name: (names[i] || "image.webp").slice(0, 255),
-        data: base64(new Uint8Array(await img.blob.arrayBuffer()))
-      })
+        data: base64(new Uint8Array(await img.blob.arrayBuffer())),
+        size: img.storedBytes
+      }
+      const thumb = await createThumbnailSafe(image)
+      if (thumb) {
+        image.thumb = thumb
+        image.thumbType = "image/webp"
+      }
+      added.push(image)
     }
     setDraft(old => ({
       ...old,
@@ -412,39 +429,42 @@ export default function Editor({
         )}
 
         <div className="images">
-          {draft.images.map(image => (
-            <div key={image.id} className="image-wrap">
-              <img
-                src={
-                  `data:${image.type};base64,${image.data}`
-                }
-                alt={image.name}
-              />
-
-              <button
-                className="image-draw"
-                title="Разметить"
-                onClick={async () => {
-                  const blob = await (await fetch(
-                    `data:${image.type};base64,${image.data}`)).blob()
+          {draft.images.map((image, index) => (
+            <EditorImage
+              key={image.id}
+              session={session}
+              image={image}
+              onOpen={() => setGalleryIndex(index)}
+              onDraw={async () => {
+                try {
+                  const full = await loadAttachment(session, image)
+                  if (!full.data) {
+                    throw new Error("Изображение не загружено.")
+                  }
+                  const blob = new Blob(
+                    [Uint8Array.from(
+                      atob(full.data),
+                      c => c.charCodeAt(0)
+                    ) as BlobPart],
+                    { type: image.type }
+                  )
                   setInkBase(await createImageBitmap(blob))
                   setInk(true)
-                }}
-              >✎</button>
-              <small className="image-size">
-                {formatBytes(base64PayloadBytes(image.data))}
-              </small>
-              <button
-                onClick={() => setDraft(old => ({
-                  ...old,
-                  images: old.images.filter(
-                    i => i.id !== image.id
+                } catch (e) {
+                  setError(
+                    e instanceof Error
+                      ? e.message
+                      : "Не удалось загрузить изображение для разметки."
                   )
-                }))}
-              >
-                <X size={15} />
-              </button>
-            </div>
+                }
+              }}
+              onDelete={() => setDraft(old => ({
+                ...old,
+                images: old.images.filter(
+                  i => i.id !== image.id
+                )
+              }))}
+            />
           ))}
         </div>
 
@@ -466,6 +486,15 @@ export default function Editor({
             вставить Ctrl+V или перетащить сюда
           </small>
         </div>
+
+        {galleryIndex !== null && (
+          <Gallery
+            session={session}
+            images={draft.images}
+            index={galleryIndex}
+            close={() => setGalleryIndex(null)}
+          />
+        )}
 
         {ink && (
           <InkEditor
@@ -497,6 +526,61 @@ export default function Editor({
           <small>{statusText} · Ctrl+S</small>
         </div>
       </section>
+    </div>
+  )
+}
+
+
+function EditorImage({
+  session,
+  image,
+  onOpen,
+  onDraw,
+  onDelete
+}: {
+  session: Session
+  image: ImageData
+  onOpen: () => void
+  onDraw: () => Promise<void>
+  onDelete: () => void
+}) {
+  // Полный размер догружается при открытии заметки; до этого
+  // видна миниатюра и индикатор загрузки.
+  const result = useFullImage(session, image)
+  const size = image.size
+    ?? result.full?.size
+    ?? (image.data ? base64PayloadBytes(image.data) : 0)
+
+  return (
+    <div className="image-wrap">
+      <button
+        type="button"
+        className="image-open"
+        title="Открыть изображение"
+        onClick={onOpen}
+      >
+        <Thumb image={image} />
+      </button>
+
+      <LoadProgress result={result} />
+
+      <button
+        type="button"
+        className="image-draw"
+        title="Разметить"
+        onClick={() => void onDraw()}
+      >✎</button>
+      <small className="image-size">
+        {formatBytes(size)}
+      </small>
+      <button
+        type="button"
+        className="image-delete"
+        title="Убрать изображение"
+        onClick={onDelete}
+      >
+        <X size={15} />
+      </button>
     </div>
   )
 }

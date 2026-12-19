@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client"
 
 import App from "./App"
 import CloudAccess from "./components/CloudAccess"
+import UpdateBanner from "./components/UpdateBanner"
 
 import "./style.css"
 
@@ -13,5 +14,6 @@ ReactDOM.createRoot(
     <CloudAccess>
       <App />
     </CloudAccess>
+    <UpdateBanner />
   </React.StrictMode>
 )

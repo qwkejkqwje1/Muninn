@@ -27,3 +27,43 @@ describe("organization", () => {
     expect(edit.value).toContain("**мир**")
   })
 })
+
+import { updateSelectedNotes } from "../core/organization/selection"
+
+describe("bulk selection", () => {
+  const notes = [
+    { id: "a", color: "default", tags: ["дом"] },
+    { id: "b", color: "default", tags: [] as string[] },
+    { id: "c", color: "rose", tags: ["важное"] }
+  ]
+
+  it("updates only selected notes, once", () => {
+    const next = updateSelectedNotes(
+      notes,
+      new Set(["a", "c"]),
+      n => ({ ...n, color: "blue" })
+    )
+    expect(next.map(n => n.color)).toEqual(["blue", "default", "blue"])
+    expect(notes[0].color).toBe("default")
+  })
+
+  it("adds a tag without duplicates", () => {
+    const next = updateSelectedNotes(
+      notes,
+      new Set(["a", "b", "c"]),
+      n => ({ ...n, tags: [...new Set([...n.tags, "важное"])] })
+    )
+    expect(next[0].tags).toEqual(["дом", "важное"])
+    expect(next[1].tags).toEqual(["важное"])
+    expect(next[2].tags).toEqual(["важное"])
+  })
+
+  it("empty selection changes nothing", () => {
+    const next = updateSelectedNotes(
+      notes,
+      new Set<string>(),
+      n => ({ ...n, color: "blue" })
+    )
+    expect(next).toEqual(notes)
+  })
+})

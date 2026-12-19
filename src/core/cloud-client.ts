@@ -371,3 +371,51 @@ export async function getObject(id: string): Promise<Uint8Array> {
     "/api/v1/objects/" + encodeURIComponent(id), { method: "GET" })
   return new Uint8Array(await response.arrayBuffer())
 }
+
+export interface ObjectMeta {
+  id: string
+  kind: string
+  size: number
+  created: number
+}
+
+export async function listObjects(): Promise<{
+  objects: ObjectMeta[]
+  totalBytes: number
+}> {
+  const data = await request<{
+    ok: boolean
+    objects: ObjectMeta[]
+    totalBytes: number
+  }>("/api/v1/objects")
+
+  if (!Array.isArray(data.objects)) {
+    throw new CloudError(
+      "Сервер вернул некорректный список объектов.",
+      "INVALID_RESPONSE",
+      500
+    )
+  }
+
+  return {
+    objects: data.objects,
+    totalBytes: data.totalBytes
+  }
+}
+
+export interface CleanupResult {
+  deleted: number
+  skipped: number
+  freedBytes: number
+}
+
+export async function cleanupObjects(
+  deleteIds: string[],
+  generation: number
+): Promise<CleanupResult> {
+  return request<CleanupResult>("/api/v1/cleanup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deleteIds, generation })
+  })
+}

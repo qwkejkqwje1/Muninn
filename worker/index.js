@@ -680,6 +680,106 @@ async function publishHead(request, env) {
   return json({ ok: true, manifestId, generation, savedAt: now })
 }
 
+async function listObjects(env) {
+  const { results } = await env.DB.prepare(`
+    SELECT object_id, kind, encrypted_size, created_at
+    FROM cloud_objects
+    ORDER BY created_at, object_id`).all()
+  const objects = (results ?? []).map(row => ({
+    id: row.object_id,
+    kind: row.kind,
+    size: Number(row.encrypted_size),
+    created: Number(row.created_at)
+  }))
+  return json({
+    ok: true,
+    objects,
+    totalBytes: objects.reduce((sum, object) => sum + object.size, 0)
+  })
+}
+
+// Ручная сборка мусора: клиент присылает id осиротевших объектов и
+// generation манифеста, от которого считал. Header и текущий
+// манифест не удаляются никогда, отсутствующие id пропускаются,
+// повторный запрос идемпотентен.
+async function cleanupObjects(request, env) {
+  let body
+  try { body = await request.json() } catch {
+    return failure(400, "INVALID_JSON", "Некорректные данные.")
+  }
+
+  const { deleteIds, generation } = body ?? {}
+  if (
+    !Array.isArray(deleteIds) ||
+    deleteIds.length > 500 ||
+    !deleteIds.every(id => id === "header" || UUID_PATTERN.test(id)) ||
+    (generation !== undefined &&
+      (!Number.isSafeInteger(generation) || generation < 1))
+  ) {
+    return failure(400, "INVALID_CLEANUP", "Некорректный список объектов.")
+  }
+
+  const head = await env.DB.prepare(
+    "SELECT manifest_id, generation FROM cloud_head WHERE id = 1"
+  ).first()
+
+  if (generation !== undefined && generation !== head?.generation) {
+    return failure(
+      409,
+      "REVISION_CONFLICT",
+      "Хранилище изменено на другом устройстве. Сборка мусора отменена."
+    )
+  }
+
+  let deleted = 0
+  let freedBytes = 0
+
+  for (const id of new Set(deleteIds)) {
+    if (id === "header" || id === head?.manifest_id) continue
+
+    // Удаление строки условно по generation: если другое устройство
+    // успело опубликовать новый манифест, объект не трогаем.
+    const removed = generation === undefined
+      ? await env.DB.prepare(
+          "DELETE FROM cloud_objects WHERE object_id = ? " +
+          "RETURNING encrypted_size"
+        ).bind(id).first()
+      : await env.DB.prepare(
+          "DELETE FROM cloud_objects WHERE object_id = ? AND EXISTS (" +
+          "SELECT 1 FROM cloud_head WHERE id = 1 AND generation = ?) " +
+          "RETURNING encrypted_size"
+        ).bind(id, generation).first()
+
+    if (!removed) {
+      if (generation !== undefined) {
+        const current = await env.DB.prepare(
+          "SELECT generation FROM cloud_head WHERE id = 1"
+        ).first()
+        if (current?.generation !== generation) {
+          return failure(
+            409,
+            "REVISION_CONFLICT",
+            "Хранилище изменено на другом устройстве. " +
+            "Сборка мусора остановлена."
+          )
+        }
+      }
+      continue
+    }
+
+    await vaultDelete(env, "objects/" + id).catch(() => {})
+    deleted++
+    freedBytes += Number(removed.encrypted_size)
+  }
+
+  return json({
+    ok: true,
+    deleted,
+    skipped: deleteIds.length - deleted,
+    freedBytes
+  })
+}
+
 async function api(request, env) {
   const url = new URL(request.url)
 
@@ -729,6 +829,10 @@ async function api(request, env) {
     return getHead2(env)
   if (url.pathname === "/api/v1/publish" && request.method === "POST")
     return publishHead(request, env)
+  if (url.pathname === "/api/v1/objects" && request.method === "GET")
+    return listObjects(env)
+  if (url.pathname === "/api/v1/cleanup" && request.method === "POST")
+    return cleanupObjects(request, env)
   if (url.pathname.startsWith("/api/v1/objects/")) {
     const id = decodeURIComponent(url.pathname.slice(16))
     if (request.method === "PUT") return putObject(request, env, id)
