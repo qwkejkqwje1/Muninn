@@ -93,6 +93,50 @@ describe("WebDAV", () => {
     expect(await dav.has("objects/abc")).toBe(false)
   })
 
+  it("Koofr: путь /dav/Koofr/muninn/, Basic auth email:пароль приложения", async () => {
+    const remote = fakeRemote({ requireDirs: true })
+    const auths = []
+    const fetcher = (url, init) => {
+      auths.push(init.headers.Authorization)
+      return remote.fetcher(url, init)
+    }
+    const koofrEnv = {
+      WEBDAV_URL: "https://app.koofr.net/dav/Koofr",
+      WEBDAV_USER: "me@example.com",
+      WEBDAV_PASSWORD: "app-password",
+      WEBDAV_PREFIX: "muninn/"
+    }
+    const dav = webdavStore(koofrEnv, fetcher)
+    await dav.put("objects/abc", new Uint8Array([4, 5, 6]))
+    // Папки muninn/ и muninn/objects/ созданы MKCOL под /dav/Koofr,
+    // регистр «Koofr» в пути сохранён.
+    expect(remote.log).toContain("MKCOL /dav/Koofr/muninn/")
+    expect(remote.log).toContain("MKCOL /dav/Koofr/muninn/objects/")
+    expect(remote.files.has("/dav/Koofr/muninn/objects/abc")).toBe(true)
+    expect(auths.every(a =>
+      a === "Basic " + btoa("me@example.com:app-password"))).toBe(true)
+    expect([...new Uint8Array(await dav.get("objects/abc"))])
+      .toEqual([4, 5, 6])
+    expect(await dav.has("objects/abc")).toBe(true)
+
+    // Новый экземпляр (холодный воркер): первый PUT получает 409,
+    // MKCOL по существующим папкам отдаёт 405 — это не ошибка,
+    // повторная запись проходит.
+    let failPut = true
+    const coldFetcher = (url, init) => {
+      if (failPut && init.method === "PUT") {
+        failPut = false
+        return Promise.resolve(new Response(null, { status: 409 }))
+      }
+      return fetcher(url, init)
+    }
+    const cold = webdavStore(koofrEnv, coldFetcher)
+    await cold.put("objects/def", new Uint8Array([7]))
+    expect(remote.files.has("/dav/Koofr/muninn/objects/def")).toBe(true)
+    await cold.delete("objects/abc")
+    expect(await cold.has("objects/abc")).toBe(false)
+  })
+
   it("отказывается работать по http", () => {
     expect(() => webdavStore({ ...env, WEBDAV_URL: "http://dav.example.com" }))
       .toThrow(/https/)

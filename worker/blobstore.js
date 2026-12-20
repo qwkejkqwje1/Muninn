@@ -184,7 +184,12 @@ export function s3Store(env, fetcher = fetch) {
 }
 
 // ───────────────────────── WebDAV ─────────────────────────
-// Nextcloud, ownCloud, Koofr, Яндекс.Диск, pCloud, Box, NAS.
+// Koofr, Nextcloud, ownCloud, Яндекс.Диск, pCloud, Box, NAS.
+// Koofr: WEBDAV_URL=https://app.koofr.net/dav/Koofr (регистр пути
+// важен), USER — email аккаунта, PASSWORD — пароль приложения из
+// Preferences → Password; папка muninn/ создаётся MKCOL при первой
+// записи. Используются только PUT/GET/HEAD/DELETE/MKCOL + Basic
+// auth, PROPFIND не нужен.
 
 export function webdavStore(env, fetcher = fetch) {
   const missing = ["WEBDAV_URL", "WEBDAV_USER", "WEBDAV_PASSWORD"]

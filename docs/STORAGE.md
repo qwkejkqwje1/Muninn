@@ -39,14 +39,25 @@ S3_PREFIX             muninn/        (необязательно)
 Бакет должен быть **приватным**. Публичный доступ не включать.
 Адресация path-style: `<endpoint>/<bucket>/<prefix>objects/<id>`.
 
-### WebDAV (Nextcloud, ownCloud, Koofr, Яндекс.Диск, NAS…)
+### WebDAV (Koofr, Nextcloud, ownCloud, Яндекс.Диск, NAS…)
+
+Рекомендуемый вариант — Koofr (10 ГБ бесплатно). Пароль приложения
+генерируется в Koofr WebApp: Preferences → Password → Generate new
+password; без него WebDAV не работает, основной пароль не подойдёт.
 
 ```
-WEBDAV_URL        https://dav.example.com/remote.php/dav/files/me
-WEBDAV_USER       …
-WEBDAV_PASSWORD   …        (лучше пароль приложения, не основной)
-WEBDAV_PREFIX     muninn/  (необязательно)
+WEBDAV_URL        https://app.koofr.net/dav/Koofr
+WEBDAV_USER       email аккаунта Koofr
+WEBDAV_PASSWORD   пароль приложения (только в секреты Pages)
+WEBDAV_PREFIX     muninn/
 ```
+
+Регистр в адресе важен («Koofr» с большой буквы). Папка `muninn/`
+создаётся автоматически при первой записи.
+
+Другой WebDAV — тот же набор секретов со своим адресом, например
+`https://dav.example.com/remote.php/dav/files/me`. Яндекс.Диск
+(`https://webdav.yandex.ru`) теперь требует подписку Яндекс 360.
 
 Нужен только `https`. Каталоги создаются автоматически.
 

@@ -7,8 +7,14 @@ import {
 
 const NAMES: Record<string, string> = {
   s3: "S3-совместимое (R2, Backblaze B2, Wasabi, MinIO…)",
-  webdav: "WebDAV (Nextcloud, Koofr, Яндекс.Диск, NAS…)"
+  webdav: "WebDAV (Koofr, Nextcloud, Яндекс.Диск, NAS…)"
 }
+
+// Koofr WebDAV (официальная справка koofr.eu): хост именно такой,
+// регистр в пути важен — «Koofr» с большой буквы. Папка muninn/
+// внутри создаётся воркером сама при первой записи.
+export const KOOFR_WEBDAV_URL = "https://app.koofr.net/dav/Koofr"
+export const KOOFR_PREFIX = "muninn/"
 
 
 function SecretRow({ name, value }: { name: string; value: string }) {
@@ -29,7 +35,8 @@ function SecretRow({ name, value }: { name: string; value: string }) {
 // Сами секреты в приложение не вводятся и в браузер не попадают.
 function ConnectWizard() {
   const [open, setOpen] = useState(false)
-  const [kind, setKind] = useState<"yandex" | "webdav" | "s3">("yandex")
+  const [kind, setKind] =
+    useState<"koofr" | "yandex" | "webdav" | "s3">("koofr")
   const [login, setLogin] = useState("")
   const [url, setUrl] = useState("")
   const [bucket, setBucket] = useState("muninn-vault")
@@ -55,16 +62,39 @@ function ConnectWizard() {
       </p>
 
       <div className="row wrap">
+        <button className={kind === "koofr" ? "primary" : ""}
+          onClick={() => setKind("koofr")}>
+          Koofr (10 ГБ бесплатно) — рекомендуется</button>
         <button className={kind === "yandex" ? "primary" : ""}
-          onClick={() => setKind("yandex")}>Яндекс Диск</button>
+          onClick={() => setKind("yandex")}>
+          Яндекс Диск (нужна Яндекс 360)</button>
         <button className={kind === "webdav" ? "primary" : ""}
           onClick={() => setKind("webdav")}>Другой WebDAV</button>
         <button className={kind === "s3" ? "primary" : ""}
           onClick={() => setKind("s3")}>S3 / R2 / B2</button>
       </div>
 
+      {kind === "koofr" && (
+        <ol>
+          <li>Аккаунт на{" "}
+            <a href="https://koofr.eu" target="_blank"
+              rel="noreferrer">koofr.eu</a>{" "}
+            (10 ГБ бесплатно).</li>
+          <li>В Koofr: Preferences → Password → Generate new
+            password — сгенерируйте пароль приложения для WebDAV.
+            Без него WebDAV не работает, основной пароль аккаунта
+            не подойдёт. Сюда пароль не вставляйте — он вводится
+            только в дашборд Cloudflare ниже.</li>
+          <li>Введите email аккаунта Koofr ниже — помощник соберёт
+            готовые значения секретов. Адрес и папка muninn/
+            подставятся сами, папка в Koofr создастся при первой
+            записи.</li>
+        </ol>
+      )}
       {kind === "yandex" && (
         <ol>
+          <li>WebDAV у Яндекса теперь требует подписку Яндекс 360 —
+            без неё не подключится.</li>
           <li>В Яндекс ID создайте пароль приложения типа WebDAV
             (не основной пароль). Он даёт доступ ко всему Диску —
             спокойнее отдельный аккаунт.</li>
@@ -74,8 +104,10 @@ function ConnectWizard() {
       )}
       {kind !== "s3" && (
         <label>
-          Логин
+          {kind === "koofr" ? "Email аккаунта Koofr" : "Логин"}
           <input value={login} autoComplete="off" spellCheck={false}
+            type={kind === "koofr" ? "email" : "text"}
+            placeholder={kind === "koofr" ? "you@example.com" : undefined}
             onChange={e => setLogin(e.target.value)} />
         </label>
       )}
@@ -106,6 +138,14 @@ function ConnectWizard() {
       <p>В дашборде Cloudflare: Workers &amp; Pages → muninn →
         Settings → Variables and Secrets. Добавьте секреты:</p>
       <ul>
+        {kind === "koofr" && <>
+          <SecretRow name="WEBDAV_URL" value={KOOFR_WEBDAV_URL} />
+          <SecretRow name="WEBDAV_USER" value={login || "ваш-email"} />
+          <li><code>WEBDAV_PASSWORD</code> = пароль приложения из
+            Preferences → Password (введите прямо в дашборд, сюда
+            не вставляйте)</li>
+          <SecretRow name="WEBDAV_PREFIX" value={KOOFR_PREFIX} />
+        </>}
         {kind === "yandex" && <>
           <SecretRow name="WEBDAV_URL" value="https://webdav.yandex.ru" />
           <SecretRow name="WEBDAV_USER" value={login || "ваш-логин"} />
@@ -128,6 +168,12 @@ function ConnectWizard() {
         <SecretRow name="BLOB_BULK" value={provider} />
         <SecretRow name="BLOB_MIRROR" value={provider} />
       </ul>
+      {kind === "koofr" && (
+        <p className="muted">
+          Адрес копируйте как есть: регистр букв важен
+          («Koofr» с большой буквы).
+        </p>
+      )}
       <p className="muted">
         BLOB_BULK переносит тяжёлые вложения во внешнее облако —
         это расширение места. BLOB_MIRROR держит там полную вторую
