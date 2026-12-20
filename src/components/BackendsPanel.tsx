@@ -192,6 +192,13 @@ export default function BackendsPanel() {
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const [report, setReport] = useState("")
+  const [progress, setProgress] = useState<{
+    done: number
+    total: number
+    copied: number
+    present: number
+    failed: number
+  } | null>(null)
 
   useEffect(() => {
     getBackends().then(setInfo).catch(() =>
@@ -201,22 +208,34 @@ export default function BackendsPanel() {
   async function syncMirror() {
     setBusy(true)
     setReport("Проверяю подключение к зеркалу…")
+    setProgress({ done: 0, total: 0, copied: 0, present: 0, failed: 0 })
     setError("")
-    let offset = 0, copied = 0, present = 0, failed = 0
+    let offset = 0, copied = 0, present = 0, failed = 0, total = 0
     let firstError = ""
     try {
       for (;;) {
         const part = await syncMirrorBatch(offset)
         if (!part.enabled) {
           setReport("Зеркало не подключено.")
+          setProgress(null)
           return
         }
         copied += part.copied
         present += part.present
         failed += part.failed
+        if (part.total && part.total > 0) total = part.total
         if (!firstError && part.firstError) firstError = part.firstError
         offset = part.nextOffset
-        setReport(`Проверено ${offset} объектов…`)
+        const effectiveTotal = Math.max(total, offset)
+        setProgress({ done: offset, total: effectiveTotal, copied, present, failed })
+        const pct = effectiveTotal
+          ? Math.min(100, Math.round((offset / effectiveTotal) * 100))
+          : 0
+        setReport(
+          effectiveTotal
+            ? `Синхронизация: ${offset} / ${effectiveTotal} (${pct}%) · скопировано ${copied}, уже было ${present}`
+            : `Проверено ${offset} объектов…`
+        )
         if (part.done) break
       }
       setReport(
@@ -265,6 +284,13 @@ export default function BackendsPanel() {
               : <Copy size={16} />}
             {busy ? "Синхронизирую…" : "Догнать зеркало"}
           </button>
+          {progress && progress.total > 0 && (
+            <progress
+              className="mirror-progress"
+              value={progress.done}
+              max={progress.total}
+            />
+          )}
           {report && <p className="muted">{report}</p>}
         </>
       )}

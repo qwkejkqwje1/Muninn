@@ -821,19 +821,42 @@ async function getStorageStats(env) {
       COALESCE((SELECT encrypted_size FROM cloud_snapshots
         ORDER BY sequence DESC LIMIT 1),0) AS active_bytes
     FROM cloud_snapshots`).first();
-  const accountedBytes = Number(row?.accounted_bytes ?? 0);
-  const activeBytes = Number(row?.active_bytes ?? 0);
-  const objectCount = Number(row?.object_count ?? 0);
-  const obj = await env.DB.prepare(
-    "SELECT COUNT(*) AS c, COALESCE(SUM(encrypted_size),0) AS b FROM cloud_objects"
-  ).first().catch(() => null);
+  const v1Accounted = Number(row?.accounted_bytes ?? 0);
+  const v1Active = Number(row?.active_bytes ?? 0);
+  const v1Count = Number(row?.object_count ?? 0);
+  const byKind = await env.DB.prepare(
+    "SELECT kind, COUNT(*) AS c, COALESCE(SUM(encrypted_size),0) AS b FROM cloud_objects GROUP BY kind"
+  ).all().catch(() => ({ results: [] }));
+  let v2Bytes = 0;
+  let v2Count = 0;
+  let notesBytes = 0;
+  let notesCount = 0;
+  let attachmentsBytes = 0;
+  let attachmentsCount = 0;
+  for (const r of byKind?.results ?? []) {
+    const c = Number(r.c ?? 0);
+    const b = Number(r.b ?? 0);
+    v2Count += c;
+    v2Bytes += b;
+    if (r.kind === "note") {
+      notesCount += c;
+      notesBytes += b;
+    } else if (r.kind === "attachment") {
+      attachmentsCount += c;
+      attachmentsBytes += b;
+    }
+  }
   const budget = Number(env.MUNINN_STORAGE_BUDGET_BYTES);
   return json({ ok: true, stats: {
     provider: env.MUNINN_STORAGE_PROVIDER === "r2" ? "r2" : "kv",
-    activeBytes,
-    historyBytes: Math.max(0, accountedBytes - activeBytes),
-    accountedBytes: accountedBytes + Number(obj?.b ?? 0),
-    objectCount: objectCount + Number(obj?.c ?? 0),
+    activeBytes: v1Active > 0 ? v1Active : notesBytes + attachmentsBytes,
+    historyBytes: Math.max(0, v1Accounted - v1Active),
+    accountedBytes: v1Accounted + v2Bytes,
+    objectCount: v1Count + v2Count,
+    notesBytes,
+    notesCount,
+    attachmentsBytes,
+    attachmentsCount,
     appBudgetBytes: Number.isSafeInteger(budget) && budget > 0 ? budget : null,
     measuredAt: Date.now()
   } });
@@ -1094,6 +1117,10 @@ async function syncMirror(request, env) {
     body = {};
   }
   const offset = Number.isSafeInteger(body?.offset) && body.offset >= 0 ? body.offset : 0;
+  const totalRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM cloud_objects"
+  ).first().catch(() => null);
+  const total = Number(totalRow?.total ?? 0);
   const { results } = await env.DB.prepare(`
     SELECT object_id, kind, content_sha256
     FROM cloud_objects ORDER BY object_id LIMIT ? OFFSET ?`).bind(MIRROR_BATCH, offset).all();
@@ -1111,6 +1138,7 @@ async function syncMirror(request, env) {
   return json({
     ok: true,
     ...result,
+    total,
     nextOffset: offset + rows.length,
     done: rows.length < MIRROR_BATCH
   });

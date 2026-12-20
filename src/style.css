@@ -3926,6 +3926,51 @@ aside nav button.nav-active svg {
   color: var(--text);
 }
 
+.sidebar-cloud-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.sidebar-cloud-bar:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.sidebar-cloud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-cloud-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  overflow: hidden;
+}
+
+.sidebar-cloud-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 220ms ease;
+}
+
+.mirror-progress {
+  margin: 10px 0 6px;
+  height: 6px;
+}
+
 /* ===== Верхняя шапка ===== */
 header {
   min-height: 62px;

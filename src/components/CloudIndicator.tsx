@@ -136,7 +136,10 @@ export default function CloudIndicator({
       role="status"
       aria-live="polite"
     >
-      <Icon size={16} />
+      <Icon
+        size={16}
+        className={current.className === "loading" ? "spin" : undefined}
+      />
 
       <span>
         {current.label}

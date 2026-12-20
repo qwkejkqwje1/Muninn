@@ -603,9 +603,8 @@ function Workspace({
   }, [vault.notes])
 
   useEffect(() => {
-    if (page !== "settings") return
     getStorageStats().then(setCloudStats).catch(() => {})
-  }, [page, session.envelope.revision])
+  }, [session.envelope.revision])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -2163,6 +2162,37 @@ function Workspace({
         </nav>
 
         <div className="sidebar-footer">
+          <button
+            type="button"
+            className="sidebar-cloud-bar"
+            title="Управление облачным хранилищем"
+            onClick={() => { setPage("settings"); setDrawer(false) }}
+          >
+            <div className="sidebar-cloud-row">
+              <span>Облако ({(cloudStats?.provider ?? "kv").toUpperCase()})</span>
+              <span>
+                {formatBytes(cloudStats?.accountedBytes ?? size)} /{" "}
+                {formatBytes(cloudStats?.appBudgetBytes ?? 800_000_000)}
+              </span>
+            </div>
+            <div className="sidebar-cloud-track">
+              <div
+                className="sidebar-cloud-fill"
+                style={{
+                  width:
+                    Math.min(
+                      100,
+                      Math.max(
+                        2,
+                        ((cloudStats?.accountedBytes ?? size) /
+                          (cloudStats?.appBudgetBytes ?? 800_000_000)) * 100
+                      )
+                    ) + "%"
+                }}
+              />
+            </div>
+          </button>
+
           <CloudIndicator sync={syncInfo} />
 
           <button
@@ -3398,11 +3428,17 @@ function Workspace({
                   <p className="muted">
                     Учтено в облаке ({cloudStats.provider.toUpperCase()}):
                     {" "}{formatBytes(cloudStats.accountedBytes)}
-                    {" "}(текущий снимок {formatBytes(cloudStats.activeBytes)},
-                    {" "}история {formatBytes(cloudStats.historyBytes)},
-                    {" "}снимков: {cloudStats.objectCount})
+                    {" "}· объектов: {cloudStats.objectCount}
+                    {(cloudStats.notesCount || cloudStats.attachmentsCount) ? (
+                      <>
+                        {" "}(заметки: {cloudStats.notesCount ?? 0} /{" "}
+                        {formatBytes(cloudStats.notesBytes ?? 0)},
+                        {" "}вложения: {cloudStats.attachmentsCount ?? 0} /{" "}
+                        {formatBytes(cloudStats.attachmentsBytes ?? 0)})
+                      </>
+                    ) : null}
                     {cloudStats.appBudgetBytes
-                      ? ` · бюджет приложения ${formatBytes(cloudStats.appBudgetBytes)}`
+                      ? ` · бюджет ${formatBytes(cloudStats.appBudgetBytes)}`
                       : ""}
                   </p>
                 )}

@@ -304,6 +304,10 @@ export interface CloudStorageStats {
   historyBytes: number
   accountedBytes: number
   objectCount: number
+  notesBytes?: number
+  notesCount?: number
+  attachmentsBytes?: number
+  attachmentsCount?: number
   appBudgetBytes: number | null
   measuredAt: number
 }
@@ -531,6 +535,7 @@ export interface MirrorSyncResult {
   present: number
   failed: number
   firstError?: string | null
+  total?: number
   nextOffset: number
   done: boolean
 }
