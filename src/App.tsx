@@ -45,7 +45,8 @@ import {
   Calendar,
   Palette,
   Command,
-  KeyRound
+  KeyRound,
+  SlidersHorizontal
 } from "lucide-react"
 
 import CommandPalette, { type PaletteCommand } from "./components/CommandPalette"
@@ -418,7 +419,13 @@ function Workspace({
   const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")
   const [onlyWithImages, setOnlyWithImages] = useState(false)
   const [onlyWithTasks, setOnlyWithTasks] = useState(false)
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [quickExpanded, setQuickExpanded] = useState(false)
   const [colorMenuId, setColorMenuId] = useState<string | null>(null)
+  const activeFilterCount =
+    (colorFilter ? 1 : 0) +
+    (onlyWithImages ? 1 : 0) +
+    (onlyWithTasks ? 1 : 0)
 
   // Смена мастер-пароля и перевыпуск recovery-ключа в настройках
   const [showRekey, setShowRekey] = useState(false)
@@ -2093,18 +2100,15 @@ function Workspace({
         </nav>
 
         <div className="sidebar-footer">
-          <StorageMeter
-            compact
-            usedBytes={size}
-            limitBytes={800_000_000}
-            title="Облако (KV)"
-            onManage={() => { setPage("settings"); setDrawer(false) }}
-          />
           <CloudIndicator sync={syncInfo} />
 
-          <button disabled={busy} onClick={() => void lock()}>
-            <LockKeyhole size={17} />
-            {trusted ? "Выйти с этого устройства" : "Заблокировать"}
+          <button
+            className="sidebar-lock-btn"
+            disabled={busy}
+            onClick={() => void lock()}
+          >
+            <LockKeyhole size={16} />
+            {trusted ? "Выйти" : "Заблокировать"}
           </button>
         </div>
       </aside>
@@ -2264,6 +2268,24 @@ function Workspace({
                     </div>
                   )}
 
+                  {["cards", "favorites", "archive", "feed"].includes(page) && (
+                    <button
+                      type="button"
+                      className={
+                        "select-toggle" +
+                        (filtersOpen || activeFilterCount > 0 ? " nav-active" : "")
+                      }
+                      aria-expanded={filtersOpen}
+                      onClick={() => setFiltersOpen(v => !v)}
+                    >
+                      <SlidersHorizontal size={15} />
+                      Фильтры
+                      {activeFilterCount > 0 && (
+                        <span className="filter-count-dot">{activeFilterCount}</span>
+                      )}
+                    </button>
+                  )}
+
                   <button
                     className={"select-toggle" + (selectMode ? " nav-active" : "")}
                     aria-pressed={selectMode}
@@ -2272,7 +2294,7 @@ function Workspace({
                       setSelectMode(!selectMode)
                     }}
                   >
-                    <CheckSquare size={16} />
+                    <CheckSquare size={15} />
                     {selectMode ? "Готово" : "Выбрать"}
                   </button>
                 </>
@@ -2280,7 +2302,8 @@ function Workspace({
             </div>
           </div>
 
-          {["cards", "favorites", "archive", "feed"].includes(page) && (
+          {["cards", "favorites", "archive", "feed"].includes(page) &&
+            (filtersOpen || activeFilterCount > 0) && (
             <div className="quick-filters-bar">
               <div className="color-filter-dots" role="group" aria-label="Фильтр по цвету">
                 <button
@@ -2327,6 +2350,19 @@ function Workspace({
                 <ListChecks size={13} />
                 С задачами
               </button>
+              {activeFilterCount > 0 && (
+                <button
+                  type="button"
+                  className="filter-reset-btn"
+                  onClick={() => {
+                    setColorFilter("")
+                    setOnlyWithImages(false)
+                    setOnlyWithTasks(false)
+                  }}
+                >
+                  Сбросить
+                </button>
+              )}
             </div>
           )}
 
@@ -2577,120 +2613,169 @@ function Workspace({
           )}
 
           {["home", "feed", "tasks"].includes(page) && (
-            <div className="quick">
-              <textarea
-                disabled={busy}
-                rows={2}
-                value={quick}
-                spellCheck={false}
-                maxLength={100000}
-                placeholder="Мысль или задача… #тег @Папка завтра !!"
-                onChange={e => setQuick(e.target.value)}
-                onKeyDown={e => {
-                  if (e.ctrlKey && e.key === "Enter") {
-                    e.preventDefault()
-                    run(addQuick(page === "tasks" ? "task" : "note"))
+            <div
+              className={
+                "quick" +
+                (quickExpanded || quick.trim() ? " is-expanded" : " is-compact")
+              }
+            >
+              <div className="quick-input-row">
+                <textarea
+                  disabled={busy}
+                  rows={quickExpanded || quick.trim() ? 3 : 1}
+                  value={quick}
+                  spellCheck={false}
+                  maxLength={100000}
+                  placeholder={
+                    page === "tasks"
+                      ? "Новая задача… например: Позвонить врачу завтра !!"
+                      : "Записать мысль, ссылку или задачу… (#тег @Папка)"
                   }
-                }}
-              />
-
-              {page === "tasks" && (
-                <div className="quick-chips">
-                  {[
-                    ["Сегодня", "сегодня"],
-                    ["Завтра", "завтра"],
-                    ["+7 дн.", "через 7 дней"],
-                    ["!", "!"],
-                    ["!!", "!!"],
-                    ["!!!", "!!!"],
-                    ["🔁 день", "🔁 daily"],
-                    ["🔁 нед.", "🔁 weekly"]
-                  ].map(([label, token]) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className="quick-chip"
-                      disabled={busy}
-                      onClick={() =>
-                        setQuick(q => (q.trim() ? q.trimEnd() + " " + token : token + " "))
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="row wrap">
-                <small>Ctrl + Enter</small>
-
-                <div className="spacer" />
-
-                {page === "home" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={openDaily}
-                    title="Открыть заметку дня"
-                  >
-                    <CalendarDays size={17} />
-                    Заметка дня
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => run(pasteFromClipboard())}
-                  title="Вставить картинку из буфера обмена (Ctrl+V)"
-                >
-                  <ClipboardPaste size={17} />
-                  Из буфера
-                </button>
-
-                <label className="file-button">
-                  <ImagePlus size={17} />
-                  Картинка
-
-                  <input
-                    type="file"
-                    hidden
-                    multiple
-                    disabled={busy}
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={e => {
-                      if (e.target.files?.length) {
-                        run(addQuickImages(e.target.files))
-                      }
-                      e.target.value = ""
-                    }}
-                  />
-                </label>
-
-                <button
-                  disabled={busy}
-                  onClick={() => run(addQuick("task"))}
-                >
-                  <ListChecks size={17} />
-                  Задача
-                </button>
-
-                <button
-                  disabled={busy}
-                  onClick={() => run(addQuick("checklist"))}
-                >
-                  Чеклист
-                </button>
-                {page !== "tasks" && (
-                  <button
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => run(addQuick())}
-                  >
-                    Добавить
-                  </button>
+                  onFocus={() => setQuickExpanded(true)}
+                  onChange={e => setQuick(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.ctrlKey && e.key === "Enter") {
+                      e.preventDefault()
+                      run(addQuick(page === "tasks" ? "task" : "note"))
+                    }
+                    if (e.key === "Escape" && !quick.trim()) {
+                      setQuickExpanded(false)
+                      ;(e.target as HTMLTextAreaElement).blur()
+                    }
+                  }}
+                />
+                {!(quickExpanded || quick.trim()) && (
+                  <div className="quick-inline-icons">
+                    <label className="file-button" title="Добавить фото">
+                      <ImagePlus size={17} />
+                      <input
+                        type="file"
+                        hidden
+                        multiple
+                        disabled={busy}
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={e => {
+                          if (e.target.files?.length) {
+                            run(addQuickImages(e.target.files))
+                          }
+                          e.target.value = ""
+                        }}
+                      />
+                    </label>
+                    {page === "home" && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={openDaily}
+                        title="Заметка дня"
+                      >
+                        <CalendarDays size={17} />
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
+
+              {(quickExpanded || quick.trim()) && (
+                <>
+                  {page === "tasks" && (
+                    <div className="quick-chips">
+                      {[
+                        ["Сегодня", "сегодня"],
+                        ["Завтра", "завтра"],
+                        ["+7 дн.", "через 7 дней"],
+                        ["!", "!"],
+                        ["!!", "!!"],
+                        ["!!!", "!!!"],
+                        ["🔁 день", "🔁 daily"],
+                        ["🔁 нед.", "🔁 weekly"]
+                      ].map(([label, token]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          className="quick-chip"
+                          disabled={busy}
+                          onClick={() =>
+                            setQuick(q => (q.trim() ? q.trimEnd() + " " + token : token + " "))
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="row wrap quick-actions-row">
+                    <small className="muted">Ctrl + Enter</small>
+
+                    <div className="spacer" />
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => run(pasteFromClipboard())}
+                      title="Вставить картинку из буфера обмена (Ctrl+V)"
+                    >
+                      <ClipboardPaste size={16} />
+                      Буфер
+                    </button>
+
+                    <label className="file-button">
+                      <ImagePlus size={16} />
+                      Фото
+
+                      <input
+                        type="file"
+                        hidden
+                        multiple
+                        disabled={busy}
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={e => {
+                          if (e.target.files?.length) {
+                            run(addQuickImages(e.target.files))
+                          }
+                          e.target.value = ""
+                        }}
+                      />
+                    </label>
+
+                    <button
+                      disabled={busy}
+                      onClick={() => run(addQuick("task"))}
+                    >
+                      <ListChecks size={16} />
+                      Задача
+                    </button>
+
+                    <button
+                      disabled={busy}
+                      onClick={() => run(addQuick("checklist"))}
+                    >
+                      Чеклист
+                    </button>
+
+                    {page !== "tasks" && (
+                      <button
+                        className="primary"
+                        disabled={busy || !quick.trim()}
+                        onClick={() => run(addQuick())}
+                      >
+                        Сохранить
+                      </button>
+                    )}
+
+                    {!quick.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickExpanded(false)}
+                        title="Свернуть"
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -3365,15 +3450,24 @@ function Workspace({
       </button>
 
       <nav className="bottom">
-        <button onClick={() => go("home")}>
+        <button
+          className={page === "home" ? "active" : ""}
+          onClick={() => go("home")}
+        >
           <Home size={20} />Главная
         </button>
 
-        <button onClick={() => go("feed")}>
-          <MessageSquare size={20} />Лента
+        <button
+          className={page === "cards" ? "active" : ""}
+          onClick={() => go("cards")}
+        >
+          <LayoutGrid size={20} />Заметки
         </button>
 
-        <button onClick={() => go("tasks")}>
+        <button
+          className={page === "tasks" ? "active" : ""}
+          onClick={() => go("tasks")}
+        >
           <ListChecks size={20} />Задачи
         </button>
 
