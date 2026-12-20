@@ -17,7 +17,9 @@ import {
   Pencil,
   ListTree,
   Waypoints,
-  History
+  History,
+  Pin,
+  Clock
 } from "lucide-react"
 
 import {
@@ -25,6 +27,7 @@ import {
   type ImageData,
   noteTitle
 } from "../core/models"
+import { formatNoteDateTime } from "../core/note-display"
 import {
   buildLinkIndex,
   normalizeTitle,
@@ -75,6 +78,7 @@ interface Props {
   close: () => void
   save: (n: Note) => Promise<void>
   allTags?: string[]
+  allFolders?: string[]
   // Все заметки хранилища: индекс wiki-ссылок, backlinks,
   // локальный граф и план переименования строятся по ним.
   notes: Note[]
@@ -127,7 +131,19 @@ function normalized(draft: Note, tags: string): Note {
 }
 
 function snapshot(n: Note): string {
-  return JSON.stringify({ ...n, updated: 0 })
+  // Не сериализуем base64-данные картинок на каждое нажатие клавиши —
+  // достаточно их идентификаторов и имён.
+  return JSON.stringify({
+    title: n.title,
+    body: n.body,
+    folder: n.folder,
+    tags: n.tags,
+    color: n.color,
+    pinned: n.pinned,
+    archived: n.archived,
+    deleted: n.deleted,
+    images: n.images.map(i => i.id + ":" + i.name)
+  })
 }
 
 function isEmpty(n: Note): boolean {
@@ -143,6 +159,7 @@ export default function Editor({
   close,
   save,
   allTags = [],
+  allFolders = [],
   notes,
   onOpenNote,
   onCreateNote,
@@ -533,7 +550,7 @@ export default function Editor({
           if (files.length) void addImages(files)
         }}
       >
-        <div className="row">
+        <div className="row editor-topbar">
           <button
             onClick={() => void finish()}
             aria-label="Закрыть"
@@ -544,6 +561,15 @@ export default function Editor({
           <strong>Заметка</strong>
 
           <div className="spacer" />
+
+          <button
+            onClick={() => update({ pinned: !draft.pinned })}
+            title={draft.pinned ? "Открепить" : "Закрепить"}
+            aria-label={draft.pinned ? "Открепить" : "Закрепить"}
+            className={draft.pinned ? "nav-active" : ""}
+          >
+            <Pin size={18} />
+          </button>
 
           {!preview && (
             <button
@@ -575,7 +601,11 @@ export default function Editor({
             <Waypoints size={18} />
           </button>
 
-          <button onClick={() => setPreview(!preview)}>
+          <button
+            onClick={() => setPreview(!preview)}
+            title={preview ? "Редактировать" : "Предпросмотр"}
+            aria-label={preview ? "Редактировать" : "Предпросмотр"}
+          >
             {preview
               ? <Pencil size={18} />
               : <Eye size={18} />}
@@ -598,14 +628,32 @@ export default function Editor({
           onChange={e => update({ title: e.target.value })}
         />
 
-        <div className="row wrap">
+        <div className="editor-timestamps">
+          <span>
+            <Clock size={13} />
+            Создано: {formatNoteDateTime(draft.created, new Date(), false)}
+          </span>
+          {draft.updated > 0 && Math.abs(draft.updated - draft.created) >= 60_000 && (
+            <span>
+              · Изменено: {formatNoteDateTime(draft.updated, new Date(), false)}
+            </span>
+          )}
+        </div>
+
+        <div className="row wrap editor-meta-row">
           <input
             className="flex"
+            list="muninn-folders-list"
             placeholder="Папка"
             maxLength={100}
             value={draft.folder}
             onChange={e => update({ folder: e.target.value })}
           />
+          <datalist id="muninn-folders-list">
+            {[...new Set(["Входящие", ...allFolders])].map(f => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
 
           <TagInput
             value={parseTags(tags)}
@@ -614,6 +662,7 @@ export default function Editor({
           />
 
           <select
+            aria-label="Цвет карточки"
             value={draft.color}
             onChange={e => update({
               color: e.target.value as Note["color"]

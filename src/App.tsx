@@ -1,12 +1,15 @@
 import {
   useState,
   useEffect,
-  useRef
+  useRef,
+  useMemo,
+  useDeferredValue
 } from "react"
 
 import {
   Home,
   LayoutGrid,
+  LayoutList,
   MessageSquare,
   ListChecks,
   Star,
@@ -31,8 +34,22 @@ import {
   LayoutTemplate,
   Check,
   CheckSquare,
-  ChevronDown
+  ChevronDown,
+  Clock,
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  Image as ImageIcon
 } from "lucide-react"
+
+import {
+  sortNotes,
+  formatNoteDateTime,
+  noteExcerpt,
+  noteTaskProgress,
+  type SortField,
+  type SortDir,
+  type ViewMode
+} from "./core/note-display"
 
 import Unlock from "./components/Unlock"
 import Editor from "./components/Editor"
@@ -336,7 +353,9 @@ function Workspace({
 
   const [drawer, setDrawer] = useState(false)
   const [foldersOpen, setFoldersOpen] = useState(true)
+  const [tagsOpen, setTagsOpen] = useState(true)
   const [query, setQuery] = useState("")
+  const deferredQuery = useDeferredValue(query)
   const [folder, setFolder] = useState("")
   const [quick, setQuick] = useState("")
   const [editor, setEditor] = useState<Note | null>(null)
@@ -355,6 +374,40 @@ function Workspace({
     useState<FolderDialogState | null>(null)
   const [toast, setToast] =
     useState<{ text: string; note?: Note } | null>(null)
+
+  const [sortField, setSortField] = useState<SortField>(() => {
+    const v = localStorage.getItem("muninn.sortField")
+    return v === "created" || v === "updated" || v === "title"
+      ? v
+      : "created"
+  })
+  const [sortDir, setSortDir] = useState<SortDir>(() => {
+    const v = localStorage.getItem("muninn.sortDir")
+    return v === "asc" || v === "desc" ? v : "desc"
+  })
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    const v = localStorage.getItem("muninn.viewMode")
+    return v === "grid" || v === "list" ? v : "grid"
+  })
+  const [taskFilter, setTaskFilter] = useState<
+    "all" | "today" | "overdue" | "priority" | "done"
+  >("all")
+  const [showDoneTasks, setShowDoneTasks] = useState(false)
+  const [visibleCount, setVisibleCount] = useState(60)
+
+  useEffect(() => {
+    localStorage.setItem("muninn.sortField", sortField)
+  }, [sortField])
+  useEffect(() => {
+    localStorage.setItem("muninn.sortDir", sortDir)
+  }, [sortDir])
+  useEffect(() => {
+    localStorage.setItem("muninn.viewMode", viewMode)
+  }, [viewMode])
+
+  useEffect(() => {
+    setVisibleCount(60)
+  }, [page, folder, deferredQuery, sortField, sortDir])
 
   useEffect(() => {
     if (!toast) return
@@ -405,45 +458,100 @@ function Workspace({
 
   const vault = session.vault
 
-  const active = vault.notes.filter(
-    n => !n.archived && !n.deleted
+  const active = useMemo(
+    () => vault.notes.filter(n => !n.archived && !n.deleted),
+    [vault.notes]
   )
 
-  const folders = [...new Set(
-    active.map(n => n.folder || "Входящие")
-  )].sort()
+  const notesById = useMemo(
+    () => new Map(vault.notes.map(n => [n.id, n])),
+    [vault.notes]
+  )
 
-  const tasks = active.flatMap(tasksFromNote)
+  const folders = useMemo(
+    () => allFolderPaths({ notes: active, folders: vault.folders }),
+    [active, vault.folders]
+  )
 
-  const openTasks = tasks.filter(t => !t.done)
-  const taskGroups = groupTasks(tasks, formatDate(new Date()))
+  const folderTree = useMemo(
+    () => buildFullTree({ notes: active, folders: vault.folders }),
+    [active, vault.folders]
+  )
 
-  const imagesBytes = vault.notes.reduce(
-    (sum, n) => sum + n.images.reduce(
-      (a, i) => a + (i.size ??
-        (i.data ? base64PayloadBytes(i.data) : 0)), 0), 0)
-  const thumbsBytes = vault.notes.reduce(
-    (sum, n) => sum + n.images.reduce(
-      (a, i) => a + (i.thumb
-        ? base64PayloadBytes(i.thumb) : 0), 0), 0)
-  // Логический размер без base64 в памяти: текст заметок плюс
-  // реальные байты оригиналов и миниатюр.
-  const size = new TextEncoder().encode(
-    JSON.stringify({
-      ...vault,
-      notes: vault.notes.map(n => ({
-        ...n,
-        images: n.images.map(i => ({
-          ...i, data: undefined, thumb: undefined
-        }))
-      }))
-    })
-  ).byteLength + imagesBytes + thumbsBytes
-  const imagesCount = vault.notes.reduce(
-    (sum, n) => sum + n.images.length, 0)
-  const trashBytes = vault.notes.filter(n => n.deleted).reduce(
-    (sum, n) => sum + new TextEncoder().encode(
-      JSON.stringify(n)).byteLength, 0)
+  const tagStats = useMemo(
+    () => collectTagStatistics(active),
+    [active]
+  )
+
+  const allTagNames = useMemo(
+    () => tagStats.map(t => t.name),
+    [tagStats]
+  )
+
+  const pinnedCount = useMemo(
+    () => active.reduce((acc, n) => acc + (n.pinned ? 1 : 0), 0),
+    [active]
+  )
+
+  const tasks = useMemo(
+    () => active.flatMap(tasksFromNote),
+    [active]
+  )
+
+  const openTasks = useMemo(
+    () => tasks.filter(t => !t.done),
+    [tasks]
+  )
+
+  const doneTasks = useMemo(
+    () => tasks.filter(t => t.done),
+    [tasks]
+  )
+
+  const todayStr = formatDate(new Date())
+
+  const taskGroups = useMemo(
+    () => groupTasks(tasks, todayStr),
+    [tasks, todayStr]
+  )
+
+  const { imagesBytes, size, imagesCount, trashBytes } = useMemo(() => {
+    let imgB = 0
+    let thumbB = 0
+    let imgCount = 0
+    let textB = 0
+    let delB = 0
+
+    for (const n of vault.notes) {
+      // Быстрая оценка UTF-8 размера текста без JSON.stringify всего хранилища
+      const noteTextBytes =
+        (n.title.length + n.body.length + n.folder.length) * 2 +
+        n.tags.reduce((s, t) => s + t.length * 2 + 4, 0) +
+        180
+      textB += noteTextBytes
+
+      let noteImgBytes = 0
+      for (const i of n.images) {
+        imgCount++
+        const b = i.size ?? (i.data ? base64PayloadBytes(i.data) : 0)
+        const tb = i.thumb ? base64PayloadBytes(i.thumb) : 0
+        imgB += b
+        thumbB += tb
+        noteImgBytes += b + tb
+      }
+
+      if (n.deleted) {
+        delB += noteTextBytes + noteImgBytes
+      }
+    }
+
+    return {
+      imagesBytes: imgB,
+      size: textB + imgB + thumbB,
+      imagesCount: imgCount,
+      trashBytes: delB
+    }
+  }, [vault.notes])
 
   useEffect(() => {
     if (page !== "settings") return
@@ -957,10 +1065,14 @@ function Workspace({
   }
 
   function patch(n: Note, update: Partial<Note>) {
+    const contentChanged =
+      "title" in update ||
+      "body" in update ||
+      "images" in update
     run(put({
       ...n,
       ...update,
-      updated: Date.now()
+      updated: contentChanged ? Date.now() : n.updated
     }))
   }
 
@@ -1168,78 +1280,98 @@ function Workspace({
     setEditor(n)
   }
 
-  const lower = query.trim().toLowerCase()
+  const lower = deferredQuery.trim().toLowerCase()
 
-  const selection = vault.notes.filter(n => {
-    if (page === "trash") {
-      if (!n.deleted) return false
-    } else if (page === "archive") {
-      if (!n.archived || n.deleted) return false
-    } else if (n.deleted || n.archived) {
-      return false
-    }
+  const selection = useMemo(() => {
+    const filtered = vault.notes.filter(n => {
+      if (page === "trash") {
+        if (!n.deleted) return false
+      } else if (page === "archive") {
+        if (!n.archived || n.deleted) return false
+      } else if (n.deleted || n.archived) {
+        return false
+      }
 
-    if (page === "favorites" && !n.pinned) {
-      return false
-    }
+      if (page === "favorites" && !n.pinned) {
+        return false
+      }
 
-    if (
-      page === "links" &&
-      !/https?:\/\/\S+/i.test(n.body)
-    ) {
-      return false
-    }
+      if (
+        page === "links" &&
+        !/https?:\/\/\S+/i.test(n.body)
+      ) {
+        return false
+      }
 
-    // Шаблоны по умолчанию не шумят в списках и поиске, но в
-    // своей папке и в архиве/корзине видны всегда.
-    if (
-      !showTemplates &&
-      isTemplate(n) &&
-      folder !== TEMPLATES_FOLDER &&
-      page !== "archive" &&
-      page !== "trash"
-    ) {
-      return false
-    }
+      // Шаблоны по умолчанию не шумят в списках и поиске, но в
+      // своей папке и в архиве/корзине видны всегда.
+      if (
+        !showTemplates &&
+        isTemplate(n) &&
+        folder !== TEMPLATES_FOLDER &&
+        page !== "archive" &&
+        page !== "trash"
+      ) {
+        return false
+      }
 
-    if (folder && !belongsToFolder(n.folder || "Входящие", folder)) {
-      return false
-    }
+      if (folder && !belongsToFolder(n.folder || "Входящие", folder)) {
+        return false
+      }
 
-    return [
-      n.title,
-      n.body,
-      n.folder,
-      ...n.tags
-    ].join(" ").toLowerCase().includes(lower)
-  })
+      if (!lower) return true
 
-  selection.sort((a, b) =>
-    page === "feed"
-      ? b.created - a.created
-      : Number(b.pinned) - Number(a.pinned)
-        || b.updated - a.updated
+      return [
+        n.title,
+        n.body,
+        n.folder,
+        ...n.tags.map(t => "#" + t)
+      ].join(" ").toLowerCase().includes(lower)
+    })
+
+    return sortNotes(filtered, {
+      field: page === "feed" ? "created" : sortField,
+      dir: sortDir,
+      pinnedFirst: page !== "feed"
+    })
+  }, [vault.notes, page, showTemplates, folder, lower, sortField, sortDir])
+
+  const pinnedSelection = useMemo(
+    () =>
+      sortNotes(
+        active.filter(n => n.pinned && (showTemplates || !isTemplate(n))),
+        { field: sortField, dir: sortDir, pinnedFirst: false }
+      ),
+    [active, showTemplates, sortField, sortDir]
   )
 
-  const links = page === "links"
-    ? [...new Map(
-        selection.flatMap(n =>
-          [...n.body.matchAll(/https?:\/\/[^\s<>()\[\]]+/gi)]
-            .map(m => {
-              const url = m[0].replace(/[.,;:!?]+$/, "")
-              return [url, { url, note: n }] as const
-            })
-        )
-      ).values()]
-    : []
+  const links = useMemo(
+    () =>
+      page === "links"
+        ? [...new Map(
+            selection.flatMap(n =>
+              [...n.body.matchAll(/https?:\/\/[^\s<>()\[\]]+/gi)]
+                .map(m => {
+                  const url = m[0].replace(/[.,;:!?]+$/, "")
+                  return [url, { url, note: n }] as const
+                })
+            )
+          ).values()]
+        : [],
+    [page, selection]
+  )
 
-  const linkCount = new Set(
-    active.flatMap(n =>
-      [...n.body.matchAll(/https?:\/\/[^\s<>()\[\]]+/gi)].map(m =>
-        m[0].replace(/[.,;:!?]+$/, "")
-      )
-    )
-  ).size
+  const linkCount = useMemo(
+    () =>
+      new Set(
+        active.flatMap(n =>
+          [...n.body.matchAll(/https?:\/\/[^\s<>()\[\]]+/gi)].map(m =>
+            m[0].replace(/[.,;:!?]+$/, "")
+          )
+        )
+      ).size,
+    [active]
+  )
 
   const currentTitle = folder ||
     navigation.find(n => n.id === page)?.name
@@ -1376,17 +1508,30 @@ function Workspace({
   }
 
   function renderCard(n: Note) {
-    const date = new Date(n.updated).toLocaleDateString(
-      "ru-RU",
-      { day: "numeric", month: "short" }
-    )
+    const createdLabel = formatNoteDateTime(n.created)
+    const createdFull = formatNoteDateTime(n.created, new Date(), false)
+    const updatedFull = formatNoteDateTime(n.updated, new Date(), false)
+    const dateTooltip =
+      n.updated > 0 && Math.abs(n.updated - n.created) >= 60_000
+        ? `Создано: ${createdFull}\nИзменено: ${updatedFull}`
+        : `Создано: ${createdFull}`
 
+    const isList = viewMode === "list" && page !== "feed" && page !== "home"
+    const excerpt = noteExcerpt(
+      n.body,
+      page === "feed" ? 1200 : isList ? 140 : 240
+    )
+    const taskStats = noteTaskProgress(n)
     const isSelected = bulk.selected.has(n.id)
+
     return (
       <article
         key={n.id}
-        className={"card color-" + n.color +
-          (selectMode && isSelected ? " card-selected" : "")}
+        className={
+          "card color-" + n.color +
+          (isList ? " card-list" : "") +
+          (selectMode && isSelected ? " card-selected" : "")
+        }
       >
         {n.images[0] && (
           <button
@@ -1399,6 +1544,12 @@ function Workspace({
             })}
           >
             <Thumb image={n.images[0]} className="card-image" />
+            {n.images.length > 1 && (
+              <span className="card-image-count">
+                <ImageIcon size={12} />
+                {n.images.length}
+              </span>
+            )}
           </button>
         )}
 
@@ -1412,37 +1563,53 @@ function Workspace({
             else bulk.toggle(n.id)
           }}
         >
-          {selectMode && (
-            <span className={"select-check" + (isSelected ? " on" : "")}>
-              {isSelected && <Check size={15} />}
-            </span>
-          )}
-
-          <div className="row">
-            <strong>{noteTitle(n)}</strong>
-
+          <div className="card-head">
+            {selectMode && (
+              <span className={"select-check" + (isSelected ? " on" : "")}>
+                {isSelected && <Check size={14} />}
+              </span>
+            )}
+            <strong className="card-title">{noteTitle(n)}</strong>
             {n.pinned && (
-              <Pin className="accent" size={15} />
+              <Pin className="accent card-pin" size={14} />
             )}
           </div>
 
-          <div className="excerpt">
-            {page === "feed"
-              ? stripTaskMarkers(n.body)
-              : stripTaskMarkers(n.body).slice(0, 350)}
-          </div>
+          {excerpt && (
+            <div className="excerpt">{excerpt}</div>
+          )}
 
-          {n.tags.length > 0 && (
-            <div className="tags">
-              {n.tags.map(t => (
-                <span key={t}>#{t}</span>
+          {(n.tags.length > 0 || taskStats.total > 0) && (
+            <div className="card-pills">
+              {taskStats.total > 0 && (
+                <span
+                  className={
+                    "card-task-pill" +
+                    (taskStats.done === taskStats.total ? " done" : "")
+                  }
+                >
+                  <ListChecks size={12} />
+                  {taskStats.done}/{taskStats.total}
+                </span>
+              )}
+              {n.tags.slice(0, isList ? 4 : 6).map(t => (
+                <span key={t} className="tag-pill">#{t}</span>
               ))}
+              {n.tags.length > (isList ? 4 : 6) && (
+                <span className="tag-pill muted">
+                  +{n.tags.length - (isList ? 4 : 6)}
+                </span>
+              )}
             </div>
           )}
 
-          <small>
-            {n.folder || "Входящие"} · {date}
-          </small>
+          <div className="card-meta" title={dateTooltip}>
+            <span className="card-folder">{n.folder || "Входящие"}</span>
+            <span className="card-date">
+              <Clock size={12} />
+              {createdLabel}
+            </span>
+          </div>
         </button>
 
         <div className="actions">
@@ -1475,10 +1642,11 @@ function Workspace({
           ) : (
             <>
               <button
-                title="Закрепить"
+                title={n.pinned ? "Открепить" : "Закрепить"}
+                className={n.pinned ? "accent" : ""}
                 onClick={() => patch(n, { pinned: !n.pinned })}
               >
-                <Pin size={16} />
+                <Pin size={15} />
               </button>
 
               <button
@@ -1490,15 +1658,15 @@ function Workspace({
                 })}
               >
                 {n.archived
-                  ? <RotateCcw size={16} />
-                  : <Archive size={16} />}
+                  ? <RotateCcw size={15} />
+                  : <Archive size={15} />}
               </button>
 
               <button
                 title="В корзину"
                 onClick={() => patch(n, { deleted: true })}
               >
-                <Trash2 size={16} />
+                <Trash2 size={15} />
               </button>
             </>
           )}
@@ -1510,14 +1678,15 @@ function Workspace({
   function renderTask(
     task: ReturnType<typeof tasksFromNote>[number]
   ) {
-    const note = vault.notes.find(
-      n => n.id === task.noteId
-    )
+    const note = notesById.get(task.noteId)
 
     if (!note) return null
 
+    const isOverdue = !task.done && Boolean(task.due && task.due < todayStr)
+    const isToday = !task.done && task.due === todayStr
+
     return (
-      <div className="task" key={task.id}>
+      <div className={"task" + (task.done ? " is-done" : "")} key={task.id}>
         <input
           type="checkbox"
           disabled={busy}
@@ -1529,23 +1698,39 @@ function Workspace({
         />
 
         <button
-          className={task.done ? "task-done" : ""}
+          className={"task-title" + (task.done ? " task-done" : "")}
           onClick={() => setEditor(note)}
         >
-          {task.title}
+          {task.title || "Без текста"}
         </button>
 
-        {task.priority > 0 && (
-          <span title="Приоритет">{["", "🔼", "⏫", "🔺"][task.priority]}</span>
-        )}
-        {task.due && (
-          <small className="due" data-overdue={
-            !task.done && task.due < formatDate(new Date())}>
-            📅 {task.due.split("-").reverse().join(".")}
-          </small>
-        )}
-
-        <small>{noteTitle(note)}</small>
+        <div className="task-meta">
+          {task.priority > 0 && (
+            <span
+              className={"task-prio prio-" + task.priority}
+              title="Приоритет"
+            >
+              {["", "!", "!!", "!!!"][task.priority]}
+            </span>
+          )}
+          {task.due && (
+            <span
+              className="due-pill"
+              data-overdue={isOverdue}
+              data-today={isToday}
+            >
+              📅 {isToday ? "Сегодня" : task.due.split("-").reverse().join(".")}
+            </span>
+          )}
+          <button
+            type="button"
+            className="task-note-link"
+            title={"Открыть заметку: " + noteTitle(note)}
+            onClick={() => setEditor(note)}
+          >
+            {noteTitle(note)}
+          </button>
+        </div>
       </div>
     )
   }
@@ -1570,17 +1755,17 @@ function Workspace({
           Новая заметка
         </button>
 
-        <div className="row">
-          <button className="flex" onClick={openDaily}>
-            <CalendarDays size={17} />
-            Заметка дня
+        <div className="sidebar-quick-actions">
+          <button onClick={openDaily} title="Открыть заметку дня">
+            <CalendarDays size={15} />
+            Сегодня
           </button>
           <button
-            className="flex"
             onClick={() => setTemplateMenu(!templateMenu)}
+            title="Создать заметку из шаблона"
           >
-            <LayoutTemplate size={17} />
-            Из шаблона
+            <LayoutTemplate size={15} />
+            Шаблон
           </button>
         </div>
 
@@ -1631,7 +1816,7 @@ function Workspace({
                 )}
                 {item.id === "favorites" && (
                   <span className="badge">
-                    {active.filter(n => n.pinned).length}
+                    {pinnedCount}
                   </span>
                 )}
                 {item.id === "links" && (
@@ -1663,25 +1848,54 @@ function Workspace({
             <Plus size={18} />
           </button>
         </div>
-        {foldersOpen && (<>
-        <FolderTree
-          nodes={buildFullTree({ notes: active, folders: vault.folders })}
-          selected={folder || null}
-          onSelect={f => { go("cards"); setFolder(f) }}
-          onAction={(action, node) =>
-            setFolderDialog({ mode: action, node } as FolderDialogState)}
-        />
-        </>)}
-        <div className="section-label">Теги</div>
-        <nav>
-          {collectTagStatistics(active).slice(0, 20).map(t => (
-            <button key={t.name} onClick={() => {
-              go("cards"); setQuery("#" + t.name)
-            }}>
-              #{t.name} <span className="badge">{t.count}</span>
-            </button>
-          ))}
-        </nav>
+        {foldersOpen && (
+          <FolderTree
+            nodes={folderTree}
+            selected={folder || null}
+            onSelect={f => { go("cards"); setFolder(f) }}
+            onAction={(action, node) =>
+              setFolderDialog({ mode: action, node } as FolderDialogState)}
+          />
+        )}
+
+        {tagStats.length > 0 && (
+          <>
+            <div className="section-label">
+              <button
+                className="section-toggle"
+                aria-label={tagsOpen ? "Свернуть теги" : "Развернуть теги"}
+                onClick={() => setTagsOpen(!tagsOpen)}
+              >
+                <span>Теги ({tagStats.length})</span>
+                <ChevronDown
+                  size={14}
+                  style={{ transform: tagsOpen ? "" : "rotate(-90deg)" }}
+                />
+              </button>
+            </div>
+            {tagsOpen && (
+              <div className="sidebar-tags">
+                {tagStats.slice(0, 24).map(t => (
+                  <button
+                    key={t.name}
+                    className={
+                      "sidebar-tag-chip" +
+                      (query.trim().toLowerCase() === "#" + t.name.toLowerCase()
+                        ? " active"
+                        : "")
+                    }
+                    onClick={() => {
+                      go("cards")
+                      setQuery("#" + t.name)
+                    }}
+                  >
+                    #{t.name} <span>{t.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
 
         <nav className="sidebar-bottom-nav">
           {bottomNavigation.map(item => {
@@ -1760,44 +1974,123 @@ function Workspace({
           <div className="header-status">
             <CloudIndicator sync={syncInfo} />
             <button
-              disabled={busy}
-              onClick={() => void lock()}
-              title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
+              className="primary desktop header-new-btn"
+              onClick={create}
             >
-              <LockKeyhole size={18} />
+              <Plus size={17} />
+              Заметка
             </button>
-            <img className="avatar" src="/icon-192.png" alt="" />
           </div>
         </header>
 
         <div className="content">
-          <div className="row">
-            <h1>{currentTitle}</h1>
+          <div className="page-head">
+            <div className="page-head-title">
+              <h1>{currentTitle}</h1>
+              {["cards", "favorites", "archive", "trash", "feed"].includes(page) && (
+                <span className="page-count">{selection.length}</span>
+              )}
+              {page === "tasks" && (
+                <span className="page-count">{openTasks.length}</span>
+              )}
+            </div>
 
-            <div className="spacer" />
+            <div className="page-head-controls">
+              {["home", "cards", "favorites", "archive", "trash", "feed"]
+                .includes(page) && (
+                <>
+                  <div className="sort-control" role="group" aria-label="Сортировка">
+                    <select
+                      aria-label="Поле сортировки"
+                      value={page === "feed" ? "created" : sortField}
+                      disabled={page === "feed"}
+                      onChange={e => setSortField(e.target.value as SortField)}
+                    >
+                      <option value="created">По дате создания</option>
+                      <option value="updated">По дате изменения</option>
+                      <option value="title">По названию</option>
+                    </select>
+                    <button
+                      type="button"
+                      title={sortDir === "desc" ? "Сначала новые" : "Сначала старые"}
+                      aria-label={sortDir === "desc" ? "Сначала новые" : "Сначала старые"}
+                      onClick={() => setSortDir(d => d === "desc" ? "asc" : "desc")}
+                    >
+                      {sortDir === "desc"
+                        ? <ArrowDownWideNarrow size={17} />
+                        : <ArrowUpNarrowWide size={17} />}
+                    </button>
+                  </div>
 
-            {["home", "cards", "favorites", "archive", "trash", "feed"]
-              .includes(page) && (
-              <button
-                aria-pressed={selectMode}
-                onClick={() => {
-                  if (selectMode) bulk.clear()
-                  setSelectMode(!selectMode)
-                }}
-              >
-                <CheckSquare size={17} />
-                {selectMode ? "Готово" : "Выбрать"}
-              </button>
-            )}
+                  {["cards", "favorites", "archive", "trash"].includes(page) && (
+                    <div className="view-toggle" role="group" aria-label="Вид списка">
+                      <button
+                        type="button"
+                        className={viewMode === "grid" ? "active" : ""}
+                        title="Сетка карточек"
+                        aria-label="Сетка карточек"
+                        onClick={() => setViewMode("grid")}
+                      >
+                        <LayoutGrid size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className={viewMode === "list" ? "active" : ""}
+                        title="Компактный список"
+                        aria-label="Компактный список"
+                        onClick={() => setViewMode("list")}
+                      >
+                        <LayoutList size={16} />
+                      </button>
+                    </div>
+                  )}
 
-            <button
-              className="primary desktop"
-              onClick={create}
-            >
-              <Plus size={18} />
-              Заметка
-            </button>
+                  <button
+                    className={"select-toggle" + (selectMode ? " nav-active" : "")}
+                    aria-pressed={selectMode}
+                    onClick={() => {
+                      if (selectMode) bulk.clear()
+                      setSelectMode(!selectMode)
+                    }}
+                  >
+                    <CheckSquare size={16} />
+                    {selectMode ? "Готово" : "Выбрать"}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
+
+          {(folder || query.trim()) && page !== "settings" && (
+            <div className="active-filters">
+              {folder && (
+                <span className="filter-chip">
+                  <Folder size={13} />
+                  {folder}
+                  <button
+                    type="button"
+                    aria-label="Сбросить папку"
+                    onClick={() => setFolder("")}
+                  >
+                    <X size={13} />
+                  </button>
+                </span>
+              )}
+              {query.trim() && (
+                <span className="filter-chip">
+                  <Search size={13} />
+                  {query.trim()}
+                  <button
+                    type="button"
+                    aria-label="Сбросить поиск"
+                    onClick={() => setQuery("")}
+                  >
+                    <X size={13} />
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
 
           {selectMode && (
             <div className="bulk-bar" role="toolbar"
@@ -2032,6 +2325,31 @@ function Workspace({
                 }}
               />
 
+              {page === "tasks" && (
+                <div className="quick-chips">
+                  {[
+                    ["Сегодня", "сегодня"],
+                    ["Завтра", "завтра"],
+                    ["+7 дн.", "через 7 дней"],
+                    ["!", "!"],
+                    ["!!", "!!"],
+                    ["!!!", "!!!"]
+                  ].map(([label, token]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      className="quick-chip"
+                      disabled={busy}
+                      onClick={() =>
+                        setQuick(q => (q.trim() ? q.trimEnd() + " " + token : token + " "))
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="row wrap">
                 <small>Ctrl + Enter</small>
 
@@ -2109,7 +2427,7 @@ function Workspace({
             <>
               <section className="panel">
                 <div className="row">
-                  <h3>Задачи</h3>
+                  <h3>Задачи · {openTasks.length}</h3>
 
                   <div className="spacer" />
 
@@ -2127,13 +2445,25 @@ function Workspace({
                 )}
               </section>
 
-              <h3>Закреплённые</h3>
+              {pinnedSelection.length > 0 && (
+                <>
+                  <h3>Закреплённые · {pinnedSelection.length}</h3>
 
-              <div className="grid">
-                {active.filter(n => n.pinned).map(renderCard)}
+                  <div className="grid">
+                    {pinnedSelection.map(renderCard)}
+                  </div>
+                </>
+              )}
+
+              <div className="row section-heading">
+                <h3>Последние заметки</h3>
+                <div className="spacer" />
+                {selection.length > 9 && (
+                  <button onClick={() => go("cards")}>
+                    Все заметки ({selection.length}) →
+                  </button>
+                )}
               </div>
-
-              <h3>Последние заметки</h3>
 
               <div className="grid">
                 {selection
@@ -2210,43 +2540,154 @@ function Workspace({
             "trash",
             "feed"
           ].includes(page) && (
-            <div className={page === "feed" ? "feed" : "grid"}>
-              {selection.map(renderCard)}
+            <>
+              <div
+                className={
+                  page === "feed"
+                    ? "feed"
+                    : viewMode === "list"
+                      ? "notes-list"
+                      : "grid"
+                }
+              >
+                {selection.slice(0, visibleCount).map(renderCard)}
 
-              {!selection.length && (
-                <p className="muted">
-                  Здесь пока ничего нет
-                </p>
+                {!selection.length && (
+                  <p className="muted">
+                    Здесь пока ничего нет
+                  </p>
+                )}
+              </div>
+
+              {selection.length > visibleCount && (
+                <div className="load-more">
+                  <button
+                    className="outlined"
+                    onClick={() => setVisibleCount(c => c + 60)}
+                  >
+                    Показать ещё (осталось {selection.length - visibleCount})
+                  </button>
+                </div>
               )}
-            </div>
+            </>
           )}
 
           {page === "tasks" && (
-            <section className="panel">
-              <h3>Открытые · {openTasks.length}</h3>
+            <section className="panel tasks-panel">
+              <div className="task-stats">
+                <button
+                  type="button"
+                  className={"task-stat" + (taskFilter === "all" ? " active" : "")}
+                  onClick={() => setTaskFilter("all")}
+                >
+                  <strong>{openTasks.length}</strong>
+                  <span>Открытые</span>
+                </button>
+                <button
+                  type="button"
+                  className={
+                    "task-stat" +
+                    (taskFilter === "overdue" ? " active" : "") +
+                    (taskGroups.overdue.length ? " danger" : "")
+                  }
+                  onClick={() => setTaskFilter("overdue")}
+                >
+                  <strong>{taskGroups.overdue.length}</strong>
+                  <span>Просрочено</span>
+                </button>
+                <button
+                  type="button"
+                  className={"task-stat" + (taskFilter === "today" ? " active" : "")}
+                  onClick={() => setTaskFilter("today")}
+                >
+                  <strong>{taskGroups.today.length}</strong>
+                  <span>На сегодня</span>
+                </button>
+                <button
+                  type="button"
+                  className={"task-stat" + (taskFilter === "priority" ? " active" : "")}
+                  onClick={() => setTaskFilter("priority")}
+                >
+                  <strong>{openTasks.filter(t => t.priority > 0).length}</strong>
+                  <span>Важные</span>
+                </button>
+                <button
+                  type="button"
+                  className={"task-stat" + (taskFilter === "done" ? " active" : "")}
+                  onClick={() => setTaskFilter("done")}
+                >
+                  <strong>{doneTasks.length}</strong>
+                  <span>Выполнено</span>
+                </button>
+              </div>
 
-              {([
-                ["Просрочено", taskGroups.overdue],
-                ["Сегодня", taskGroups.today],
-                ["Ближайшие 7 дней", taskGroups.soon],
-                ["Позже", taskGroups.later],
-                ["Без срока", taskGroups.none]
-              ] as const).map(([label, list]) => list.length > 0 && (
-                <div key={label}>
-                  <h4>{label} · {list.length}</h4>
-                  {list.map(renderTask)}
-                </div>
-              ))}
+              {taskFilter === "all" && (
+                <>
+                  {([
+                    ["Просрочено", taskGroups.overdue],
+                    ["Сегодня", taskGroups.today],
+                    ["Ближайшие 7 дней", taskGroups.soon],
+                    ["Позже", taskGroups.later],
+                    ["Без срока", taskGroups.none]
+                  ] as const).map(([label, list]) => list.length > 0 && (
+                    <div key={label} className="task-group">
+                      <h4>{label} · {list.length}</h4>
+                      {list.map(renderTask)}
+                    </div>
+                  ))}
 
-              <h3>Выполненные</h3>
+                  {!openTasks.length && (
+                    <p className="muted">
+                      Все задачи выполнены. Добавьте новую выше или через - [ ] в заметке.
+                    </p>
+                  )}
 
-              {tasks.filter(t => t.done).map(renderTask)}
+                  {doneTasks.length > 0 && (
+                    <div className="task-done-section">
+                      <button
+                        type="button"
+                        className="task-done-toggle"
+                        onClick={() => setShowDoneTasks(!showDoneTasks)}
+                      >
+                        <ChevronDown
+                          size={15}
+                          style={{
+                            transform: showDoneTasks ? "" : "rotate(-90deg)"
+                          }}
+                        />
+                        Выполненные · {doneTasks.length}
+                      </button>
+                      {showDoneTasks && doneTasks.map(renderTask)}
+                    </div>
+                  )}
+                </>
+              )}
 
-              {!tasks.length && (
-                <p className="muted">
-                  Создайте задачу или добавьте
-                  - [ ] в Markdown-заметке.
-                </p>
+              {taskFilter === "overdue" && (
+                taskGroups.overdue.length
+                  ? taskGroups.overdue.map(renderTask)
+                  : <p className="muted">Просроченных задач нет</p>
+              )}
+
+              {taskFilter === "today" && (
+                taskGroups.today.length
+                  ? taskGroups.today.map(renderTask)
+                  : <p className="muted">На сегодня задач нет</p>
+              )}
+
+              {taskFilter === "priority" && (
+                openTasks.filter(t => t.priority > 0).length
+                  ? openTasks
+                      .filter(t => t.priority > 0)
+                      .sort((a, b) => b.priority - a.priority)
+                      .map(renderTask)
+                  : <p className="muted">Задач с приоритетом пока нет (!, !!, !!!)</p>
+              )}
+
+              {taskFilter === "done" && (
+                doneTasks.length
+                  ? doneTasks.map(renderTask)
+                  : <p className="muted">Выполненных задач пока нет</p>
               )}
             </section>
           )}
@@ -2659,9 +3100,10 @@ function Workspace({
           // редактор с черновиком новой заметки.
           key={editor.id}
           session={session}
-          allTags={collectTagStatistics(active).map(t => t.name)}
+          allTags={allTagNames}
+          allFolders={folders}
           note={editor}
-          exists={vault.notes.some(n => n.id === editor.id)}
+          exists={notesById.has(editor.id)}
           close={() => setEditor(null)}
           save={put}
           notes={vault.notes}
