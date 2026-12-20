@@ -214,7 +214,8 @@ export function webdavStore(env, fetcher = fetch) {
         Authorization: auth,
         ...(body ? { "Content-Type": "application/octet-stream" } : {})
       },
-      body
+      body,
+      signal: AbortSignal.timeout(20000)
     })
   }
 
@@ -389,19 +390,34 @@ export function createBlobStore(env, fetcher = fetch) {
     // Догнать зеркало: копирует только то, чего в нём нет.
     async syncMirror(entries, verifyFor) {
       if (!mirror) {
-        return { enabled: false, copied: 0, present: 0, failed: 0 }
+        return { enabled: false, copied: 0, present: 0, failed: 0, firstError: null }
       }
-      let copied = 0, present = 0, failed = 0
-      for (const { key, kind, sha } of entries) {
-        try {
-          if (await mirror.has(key)) { present++; continue }
-          const found = await this.get(key, kind, verifyFor(sha))
-          if (!found.bytes || found.from === mirror.name) { failed++; continue }
-          await mirror.put(key, found.bytes)
-          copied++
-        } catch { failed++ }
+      let copied = 0, present = 0, failed = 0, firstError = null
+      let next = 0
+      const worker = async () => {
+        while (next < entries.length) {
+          const { key, kind, sha } = entries[next++]
+          try {
+            if (await mirror.has(key)) { present++; continue }
+            const found = await this.get(key, kind, verifyFor(sha))
+            if (!found.bytes || found.from === mirror.name) {
+              failed++
+              if (!firstError) firstError = "объект не найден в основном хранилище"
+              continue
+            }
+            await mirror.put(key, found.bytes)
+            copied++
+          } catch (error) {
+            failed++
+            if (!firstError) {
+              firstError = String(error?.message || error).slice(0, 160)
+            }
+          }
+        }
       }
-      return { enabled: true, copied, present, failed }
+      await Promise.all(Array.from(
+        { length: Math.min(4, entries.length) }, worker))
+      return { enabled: true, copied, present, failed, firstError }
     }
   }
 }

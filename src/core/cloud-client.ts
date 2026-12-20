@@ -483,6 +483,7 @@ export interface MirrorSyncResult {
   copied: number
   present: number
   failed: number
+  firstError?: string | null
   nextOffset: number
   done: boolean
 }

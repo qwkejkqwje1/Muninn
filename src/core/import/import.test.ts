@@ -298,3 +298,19 @@ it("переполнение картинок уходит в продолжен
   expect(r.candidates.map(c => c.paths.length)).toEqual([10, 2])
   expect(r.candidates[1].note.title).toContain("продолжение")
 })
+
+import { MAX_IMPORT_BYTES, formatSize, isImportable } from "./limits"
+it("лимит импорта — 1 ГиБ, видео и служебное в него не входят", () => {
+  expect(MAX_IMPORT_BYTES).toBe(1024 ** 3)
+  expect(formatSize(300 * 1024 ** 2)).toBe("300 МиБ")
+  expect(isImportable("vault/note.md", "Obsidian")).toBe(true)
+  expect(isImportable("vault/photo.JPG", "Obsidian")).toBe(true)
+  expect(isImportable("vault/video.mp4", "Obsidian")).toBe(false)
+  expect(isImportable(".obsidian/workspace.json", "Obsidian")).toBe(false)
+  expect(isImportable("Takeout/Keep/note.json", "Keep")).toBe(true)
+  expect(isImportable("Takeout/Keep/clip.mov", "Keep")).toBe(false)
+  expect(isImportable("result.json", "Telegram")).toBe(true)
+  expect(isImportable("video_files/clip.mp4", "Telegram")).toBe(false)
+  expect(isImportable("Tasks.json", "Tasks")).toBe(true)
+  expect(isImportable("photo.png", "Tasks")).toBe(false)
+})

@@ -259,6 +259,18 @@ describe("раскладка и зеркало", () => {
     expect(remote.files.has("/root/muninn/objects/b")).toBe(true)
   })
 
+  it("syncMirror показывает первую ошибку WebDAV", async () => {
+    const VAULT = memoryBinding({ "objects/a": new Uint8Array([1]) })
+    const fetcher = async () => new Response("no", { status: 401 })
+    const blobs = createBlobStore(
+      { VAULT, BLOB_MIRROR: "webdav", ...dav }, fetcher)
+    const result = await blobs.syncMirror([
+      { key: "objects/a", kind: "note", sha: "x" }
+    ], () => async () => true)
+    expect(result).toMatchObject({ copied: 0, present: 0, failed: 1 })
+    expect(result.firstError).toMatch(/401/)
+  })
+
   it("неизвестный провайдер — понятная ошибка", () => {
     expect(() => createBlobStore({ VAULT: memoryBinding(), BLOB_MIRROR: "ftp" }))
       .toThrow(/ftp/)

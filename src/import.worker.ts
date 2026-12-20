@@ -5,8 +5,8 @@ import { telegram } from "./core/import/telegram"
 import { markdown } from "./core/import/markdown"
 import { dedupe } from "./core/import/dedupe"
 import { attempt, read, report, type Source, type Mode, type Files } from "./core/import/types"
+import { MAX_IMPORT_BYTES, MAX_IMPORT_FILES, formatSize, isImportable } from "./core/import/limits"
 import type { Note } from "./core/models"
-const max = 256 * 1024 ** 2
 self.onmessage = async ({
   data,
 }: {
@@ -17,16 +17,30 @@ self.onmessage = async ({
       files: Files = new Map(),
       seen = new Set<string>()
     let size = 0
-    if (input.reduce((a, f) => a + f.size, 0) > max)
-      throw Error("Размер выбранных файлов превышает 256 МиБ")
+    let skippedFiles = 0
+    const total = input.reduce((a, f) => a + f.size, 0)
+    if (total > MAX_IMPORT_BYTES)
+      throw Error(
+        `Размер выбранных файлов — ${formatSize(total)}, лимит импорта — ${formatSize(MAX_IMPORT_BYTES)}. ` +
+          "Разбей архив на части меньше 1 ГиБ и импортируй по очереди: уже импортированные заметки Muninn пропустит как дубликаты.",
+      )
     function accept(name: string, length: number) {
       if (name.endsWith("/")) return false
+      // Видео, аудио и служебные файлы внутри ZIP не импортируются:
+      // не распаковываем их и не считаем в лимит.
+      if (!isImportable(name, source)) {
+        skippedFiles++
+        return false
+      }
       if (seen.has(name) || ["__proto__", "constructor", "prototype"].includes(name))
         throw Error(`Повторяющийся или недопустимый путь: ${name}`)
       seen.add(name)
       size += length
-      if (size > max || seen.size > 50000)
-        throw Error("Архив превышает лимит: 256 МиБ или 50 000 файлов")
+      if (size > MAX_IMPORT_BYTES || seen.size > MAX_IMPORT_FILES)
+        throw Error(
+          `После распаковки заметки и картинки занимают ${formatSize(size)} — больше лимита ${formatSize(MAX_IMPORT_BYTES)} ` +
+            `или ${MAX_IMPORT_FILES} файлов. Разбей архив на части и импортируй по очереди, дубликаты пропустятся.`,
+        )
       return true
     }
     for (const file of input) {
@@ -56,6 +70,10 @@ self.onmessage = async ({
           for (const msg of part.skipped) r.skipped.push(`${name}: ${msg}`)
         })
       }
+    if (skippedFiles)
+      r.skipped.push(
+        `Пропущено неподдерживаемых файлов: ${skippedFiles} (видео, аудио и служебные файлы не импортируются)`,
+      )
     if (!r.candidates.length && !r.skipped.length) r.skipped.push("Не найдены файлы выбранного формата")
     self.postMessage({ progress: `Проверка дубликатов: ${r.candidates.length}` })
     await dedupe(notes, r.candidates)

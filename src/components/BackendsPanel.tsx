@@ -200,9 +200,10 @@ export default function BackendsPanel() {
 
   async function syncMirror() {
     setBusy(true)
-    setReport("")
+    setReport("Проверяю подключение к зеркалу…")
     setError("")
     let offset = 0, copied = 0, present = 0, failed = 0
+    let firstError = ""
     try {
       for (;;) {
         const part = await syncMirrorBatch(offset)
@@ -213,13 +214,15 @@ export default function BackendsPanel() {
         copied += part.copied
         present += part.present
         failed += part.failed
+        if (!firstError && part.firstError) firstError = part.firstError
         offset = part.nextOffset
         setReport(`Проверено ${offset} объектов…`)
         if (part.done) break
       }
       setReport(
         `Готово. Скопировано: ${copied}, уже было: ${present}` +
-        (failed ? `, не удалось: ${failed} (повторите позже)` : "") + ".")
+        (failed ? `, не удалось: ${failed}` +
+          (firstError ? ` (${firstError})` : "") : "") + ".")
     } catch {
       setError("Синхронизация прервана. Повторите: уже скопированное " +
         "заново не копируется.")
@@ -260,7 +263,7 @@ export default function BackendsPanel() {
             {busy
               ? <LoaderCircle size={16} className="spin" />
               : <Copy size={16} />}
-            Догнать зеркало
+            {busy ? "Синхронизирую…" : "Догнать зеркало"}
           </button>
           {report && <p className="muted">{report}</p>}
         </>
