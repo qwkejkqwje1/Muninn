@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   createVault,
   encryptVault,
+  rekeyEnvelope,
   unlockVault
 } from "./crypto"
 
@@ -120,6 +121,40 @@ describe("vault crypto", () => {
         "brand new password 42"
       )
     ).rejects.toThrow()
+  })
+
+  it("changes master password and rotates recovery key", async () => {
+    const { session, recovery: oldRecovery } = await createVault(
+      "initial strong password 1"
+    )
+    const { envelope: nextEnv, recovery: newRecovery } = await rekeyEnvelope(
+      session.envelope,
+      "initial strong password 1",
+      "rotated strong password 2",
+      true
+    )
+
+    expect(newRecovery).toBeTruthy()
+    expect(newRecovery).not.toBe(oldRecovery)
+
+    await expect(
+      unlockVault(nextEnv, "initial strong password 1")
+    ).rejects.toThrow()
+
+    const opened = await unlockVault(nextEnv, "rotated strong password 2")
+    expect(opened.vault.id).toBe(session.vault.id)
+
+    await expect(
+      unlockVault(nextEnv, oldRecovery, true, "another password 333")
+    ).rejects.toThrow()
+
+    const recovered = await unlockVault(
+      nextEnv,
+      newRecovery!,
+      true,
+      "recovered password 444"
+    )
+    expect(recovered.vault.id).toBe(session.vault.id)
   })
 })
 

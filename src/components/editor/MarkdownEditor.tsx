@@ -5,7 +5,7 @@ import {
   type MutableRefObject
 } from "react"
 
-import type { Note } from "../../core/models"
+import type { ImageData, Note } from "../../core/models"
 import {
   applyFormatting,
   type FormatAction
@@ -40,6 +40,9 @@ export interface MarkdownEditorProps {
   // Ctrl+V / перетаскивание картинок: Editor обрабатывает файлы и
   // возвращает Markdown-вставки, которые встают в позицию курсора.
   onImageFiles?: (files: File[]) => Promise<string[]>
+  // Вложения заметки для инлайн-превью ![...](muninn-img:<id>) прямо в редакторе.
+  images?: ImageData[]
+  onOpenImage?: (index: number) => void
 }
 
 export function MarkdownEditor(props: MarkdownEditorProps) {
@@ -141,13 +144,12 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     }
   }, [props.value, status])
 
-  // Заголовки изменились (переименование, новая заметка) —
-  // перекрасить wiki-ссылки.
+  // Заголовки или вложения изменились — перерисовать декорации.
   useEffect(() => {
     if (status === "ready") {
       mountedRef.current?.refresh()
     }
-  }, [props.titles, status])
+  }, [props.titles, props.images, status])
 
   return (
     <div className="markdown-editor">

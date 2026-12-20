@@ -337,6 +337,10 @@ export interface RemoteState {
 // Скачать и расшифровать текущее удалённое состояние: манифест,
 // заметки и миниатюры, без полных вложений. Используется и при
 // разблокировке, и при слиянии после конфликта 409.
+export async function updateHeaderV2(envelope: Envelope): Promise<void> {
+  await putObject(HEADER_ID, "header", enc.encode(JSON.stringify(envelope)))
+}
+
 export async function loadRemoteState(
   key: CryptoKey
 ): Promise<RemoteState> {

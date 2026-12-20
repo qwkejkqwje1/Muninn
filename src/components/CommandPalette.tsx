@@ -1,0 +1,180 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+import {
+  Search,
+  FileText,
+  Command,
+  Clock,
+  X
+} from "lucide-react"
+import { noteTitle, type Note } from "../core/models"
+import { formatNoteDateTime } from "../core/note-display"
+
+export interface PaletteCommand {
+  id: string
+  label: string
+  hint?: string
+  run: () => void
+}
+
+interface CommandPaletteProps {
+  notes: Note[]
+  commands: PaletteCommand[]
+  onOpenNote: (note: Note) => void
+  onClose: () => void
+}
+
+interface PaletteItem {
+  key: string
+  kind: "command" | "note"
+  title: string
+  sub?: string
+  run: () => void
+}
+
+export default function CommandPalette({
+  notes,
+  commands,
+  onOpenNote,
+  onClose
+}: CommandPaletteProps) {
+  const [text, setText] = useState("")
+  const [index, setIndex] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    inputRef.current?.focus()
+  }, [])
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const q = text.trim().toLowerCase()
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : []
+    const matches = (haystack: string) =>
+      tokens.every(t => haystack.includes(t))
+
+    const cmdItems: PaletteItem[] = commands
+      .filter(c => !tokens.length || matches((c.label + " " + (c.hint ?? "")).toLowerCase()))
+      .map(c => ({
+        key: "cmd:" + c.id,
+        kind: "command",
+        title: c.label,
+        sub: c.hint,
+        run: () => {
+          onClose()
+          c.run()
+        }
+      }))
+
+    const noteItems: PaletteItem[] = []
+    for (const n of notes) {
+      const title = noteTitle(n)
+      if (
+        tokens.length &&
+        !matches(
+          (title + " " + n.folder + " " + n.tags.join(" ") + " " + n.body.slice(0, 300)).toLowerCase()
+        )
+      ) {
+        continue
+      }
+      noteItems.push({
+        key: "note:" + n.id,
+        kind: "note",
+        title,
+        sub: `${n.folder || "Входящие"} · ${formatNoteDateTime(n.created)}`,
+        run: () => {
+          onClose()
+          onOpenNote(n)
+        }
+      })
+      if (noteItems.length >= 25) break
+    }
+
+    // Если запрос пустой: сначала топ-команды, затем недавние заметки.
+    // Если пользователь ищет: заметки наверх, затем подходящие команды.
+    return tokens.length
+      ? [...noteItems, ...cmdItems].slice(0, 30)
+      : [...cmdItems.slice(0, 6), ...noteItems.slice(0, 14)]
+  }, [text, commands, notes, onClose, onOpenNote])
+
+  useEffect(() => {
+    setIndex(0)
+  }, [text])
+
+  function onKeyDown(e: React.KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.preventDefault()
+      onClose()
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault()
+      setIndex(i => (items.length ? (i + 1) % items.length : 0))
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault()
+      setIndex(i => (items.length ? (i - 1 + items.length) % items.length : 0))
+    } else if (e.key === "Enter" && items[index]) {
+      e.preventDefault()
+      items[index].run()
+    }
+  }
+
+  return (
+    <div
+      className="overlay palette-overlay"
+      onClick={e => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <section
+        className="palette"
+        role="dialog"
+        aria-label="Командная палитра"
+        onKeyDown={onKeyDown}
+      >
+        <div className="palette-input-row">
+          <Search size={17} />
+          <input
+            ref={inputRef}
+            value={text}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Перейти к заметке или выполнить команду…"
+            onChange={e => setText(e.target.value)}
+          />
+          <button type="button" onClick={onClose} aria-label="Закрыть">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="palette-list" role="listbox">
+          {items.map((item, i) => (
+            <button
+              key={item.key}
+              type="button"
+              role="option"
+              aria-selected={i === index}
+              className={"palette-item" + (i === index ? " active" : "")}
+              onMouseEnter={() => setIndex(i)}
+              onClick={item.run}
+            >
+              {item.kind === "command"
+                ? <Command size={15} className="accent" />
+                : <FileText size={15} className="muted" />}
+              <span className="palette-item-title">{item.title}</span>
+              {item.sub && (
+                <small className="palette-item-sub">
+                  {item.kind === "note" && <Clock size={11} />}
+                  {item.sub}
+                </small>
+              )}
+            </button>
+          ))}
+          {!items.length && (
+            <p className="muted palette-empty">Ничего не найдено</p>
+          )}
+        </div>
+
+        <div className="palette-footer">
+          <small className="muted">↑↓ выбор · Enter открыть · Esc закрыть</small>
+        </div>
+      </section>
+    </div>
+  )
+}

@@ -806,6 +806,8 @@ export default function Editor({
             fontSize={editorSettings.fontSize}
             handleRef={editorHandleRef}
             onImageFiles={insertImageFiles}
+            images={draft.images}
+            onOpenImage={idx => setGalleryIndex(idx)}
           />
           </>
         )}

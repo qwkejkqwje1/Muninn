@@ -38,8 +38,18 @@ import {
   Clock,
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Pencil,
+  Repeat,
+  Kanban,
+  Calendar,
+  Palette,
+  Command,
+  KeyRound
 } from "lucide-react"
+
+import CommandPalette, { type PaletteCommand } from "./components/CommandPalette"
+import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
 
 import {
   sortNotes,
@@ -80,6 +90,7 @@ import {
   type Session,
   type Envelope,
   encryptVault,
+  rekeyEnvelope,
   base64,
   MAX_DATA_BYTES
 } from "./core/crypto"
@@ -90,6 +101,7 @@ import {
   notePayloadHash,
   openV2WithKey,
   persistV2,
+  updateHeaderV2,
   type RemoteState
 } from "./core/vault-v2"
 import CloudIndicator, {
@@ -114,10 +126,13 @@ import {
   shouldRegisterDevice
 } from "./core/devices"
 import {
+  formatRepeatLabel,
   groupTasks,
   markTasks,
   stripTaskMarkers,
-  toggleTask as toggleTaskBody
+  toggleTask as toggleTaskBody,
+  updateTask as updateTaskBody,
+  type TaskPatch
 } from "./core/tasks"
 import { StorageMeter } from "./components/StorageMeter"
 import BackendsPanel from "./components/BackendsPanel"
@@ -392,8 +407,32 @@ function Workspace({
   const [taskFilter, setTaskFilter] = useState<
     "all" | "today" | "overdue" | "priority" | "done"
   >("all")
+  const [tasksView, setTasksView] = useState<"list" | "kanban" | "calendar">(() => {
+    const v = localStorage.getItem("muninn.tasksView")
+    return v === "kanban" || v === "calendar" ? v : "list"
+  })
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [showDoneTasks, setShowDoneTasks] = useState(false)
   const [visibleCount, setVisibleCount] = useState(60)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")
+  const [onlyWithImages, setOnlyWithImages] = useState(false)
+  const [onlyWithTasks, setOnlyWithTasks] = useState(false)
+  const [colorMenuId, setColorMenuId] = useState<string | null>(null)
+
+  // Смена мастер-пароля и перевыпуск recovery-ключа в настройках
+  const [showRekey, setShowRekey] = useState(false)
+  const [oldPass, setOldPass] = useState("")
+  const [newPass, setNewPass] = useState("")
+  const [newPass2, setNewPass2] = useState("")
+  const [rotateRec, setRotateRec] = useState(false)
+  const [rekeyBusy, setRekeyBusy] = useState(false)
+  const [rekeyMsg, setRekeyMsg] = useState("")
+  const [freshRecovery, setFreshRecovery] = useState("")
+
+  useEffect(() => {
+    localStorage.setItem("muninn.tasksView", tasksView)
+  }, [tasksView])
 
   useEffect(() => {
     localStorage.setItem("muninn.sortField", sortField)
@@ -407,7 +446,7 @@ function Workspace({
 
   useEffect(() => {
     setVisibleCount(60)
-  }, [page, folder, deferredQuery, sortField, sortDir])
+  }, [page, folder, deferredQuery, sortField, sortDir, colorFilter, onlyWithImages, onlyWithTasks])
 
   useEffect(() => {
     if (!toast) return
@@ -571,7 +610,7 @@ function Workspace({
         !editor
       ) {
         e.preventDefault()
-        searchRef.current?.focus()
+        setPaletteOpen(open => !open)
       }
     }
 
@@ -1124,11 +1163,56 @@ function Workspace({
   }
 
   function toggleTask(noteId: string, taskId: string) {
-    const n = vault.notes.find(x => x.id === noteId)
+    const n = notesById.get(noteId)
 
     if (!n) return
 
-    patch(n, { body: toggleTaskBody(n, taskId) })
+    patch(n, { body: toggleTaskBody(n, taskId, todayStr) })
+  }
+
+  function editTask(noteId: string, taskId: string, update: TaskPatch) {
+    const n = notesById.get(noteId)
+    if (!n) return
+    patch(n, { body: updateTaskBody(n, taskId, update) })
+    setEditingTaskId(null)
+  }
+
+  async function handleRekey(e: React.FormEvent) {
+    e.preventDefault()
+    setRekeyMsg("")
+    setFreshRecovery("")
+    if (newPass.length < 12) {
+      setRekeyMsg("Новый пароль должен быть не короче 12 символов.")
+      return
+    }
+    if (newPass !== newPass2) {
+      setRekeyMsg("Новые пароли не совпадают.")
+      return
+    }
+    setRekeyBusy(true)
+    try {
+      const current = sessionRef.current
+      const { envelope: nextEnvelope, recovery } = await rekeyEnvelope(
+        current.envelope,
+        oldPass,
+        newPass,
+        rotateRec
+      )
+      await updateHeaderV2(nextEnvelope)
+      setLocalSession({ ...current, envelope: nextEnvelope })
+      setOldPass("")
+      setNewPass("")
+      setNewPass2("")
+      setRotateRec(false)
+      setRekeyMsg("Мастер-пароль обновлён в облаке.")
+      if (recovery) setFreshRecovery(recovery)
+    } catch (err) {
+      setRekeyMsg(
+        err instanceof Error ? err.message : "Не удалось сменить мастер-пароль."
+      )
+    } finally {
+      setRekeyBusy(false)
+    }
   }
 
   async function addQuick(mode: "note" | "task" | "checklist" = "note") {
@@ -1319,6 +1403,18 @@ function Workspace({
         return false
       }
 
+      if (colorFilter && n.color !== colorFilter) {
+        return false
+      }
+
+      if (onlyWithImages && !n.images.length) {
+        return false
+      }
+
+      if (onlyWithTasks && !noteTaskProgress(n).total) {
+        return false
+      }
+
       if (!lower) return true
 
       return [
@@ -1334,7 +1430,18 @@ function Workspace({
       dir: sortDir,
       pinnedFirst: page !== "feed"
     })
-  }, [vault.notes, page, showTemplates, folder, lower, sortField, sortDir])
+  }, [
+    vault.notes,
+    page,
+    showTemplates,
+    folder,
+    colorFilter,
+    onlyWithImages,
+    onlyWithTasks,
+    lower,
+    sortField,
+    sortDir
+  ])
 
   const pinnedSelection = useMemo(
     () =>
@@ -1641,6 +1748,47 @@ function Workspace({
             </>
           ) : (
             <>
+              <div className="card-color-wrap">
+                <button
+                  title="Цвет карточки"
+                  aria-label="Цвет карточки"
+                  onClick={() =>
+                    setColorMenuId(id => (id === n.id ? null : n.id))
+                  }
+                >
+                  <Palette size={15} />
+                </button>
+                {colorMenuId === n.id && (
+                  <div className="color-picker-pop" role="menu">
+                    {(
+                      [
+                        ["default", "Обычный"],
+                        ["amber", "Янтарный"],
+                        ["green", "Зелёный"],
+                        ["blue", "Синий"],
+                        ["violet", "Фиолетовый"],
+                        ["rose", "Розовый"]
+                      ] as const
+                    ).map(([c, label]) => (
+                      <button
+                        key={c}
+                        type="button"
+                        role="menuitem"
+                        title={label}
+                        aria-label={label}
+                        className={
+                          "color-dot-btn dot-" + c + (n.color === c ? " active" : "")
+                        }
+                        onClick={() => {
+                          patch(n, { color: c })
+                          setColorMenuId(null)
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <button
                 title={n.pinned ? "Открепить" : "Закрепить"}
                 className={n.pinned ? "accent" : ""}
@@ -1682,6 +1830,18 @@ function Workspace({
 
     if (!note) return null
 
+    if (editingTaskId === task.id) {
+      return (
+        <TaskInlineEditor
+          key={task.id}
+          task={task}
+          busy={busy}
+          onSave={update => editTask(task.noteId, task.id, update)}
+          onCancel={() => setEditingTaskId(null)}
+        />
+      )
+    }
+
     const isOverdue = !task.done && Boolean(task.due && task.due < todayStr)
     const isToday = !task.done && task.due === todayStr
 
@@ -1713,6 +1873,15 @@ function Workspace({
               {["", "!", "!!", "!!!"][task.priority]}
             </span>
           )}
+          {task.repeat && (
+            <span
+              className="repeat-pill"
+              title={"Повтор: " + formatRepeatLabel(task.repeat)}
+            >
+              <Repeat size={11} />
+              {formatRepeatLabel(task.repeat)}
+            </span>
+          )}
           {task.due && (
             <span
               className="due-pill"
@@ -1722,6 +1891,16 @@ function Workspace({
               📅 {isToday ? "Сегодня" : task.due.split("-").reverse().join(".")}
             </span>
           )}
+          <button
+            type="button"
+            className="task-edit-btn"
+            title="Изменить задачу"
+            aria-label="Изменить задачу"
+            disabled={busy}
+            onClick={() => setEditingTaskId(task.id)}
+          >
+            <Pencil size={13} />
+          </button>
           <button
             type="button"
             className="task-note-link"
@@ -1963,11 +2142,19 @@ function Workspace({
             />
 
             {query ? (
-              <button onClick={() => setQuery("")}>
+              <button onClick={() => setQuery("")} aria-label="Очистить поиск">
                 <X size={15} />
               </button>
             ) : (
-              <kbd>Ctrl K</kbd>
+              <button
+                type="button"
+                className="palette-trigger"
+                title="Открыть командную палитру (Ctrl+K)"
+                onClick={() => setPaletteOpen(true)}
+              >
+                <Command size={13} />
+                <kbd>Ctrl K</kbd>
+              </button>
             )}
           </div>
 
@@ -1996,6 +2183,38 @@ function Workspace({
             </div>
 
             <div className="page-head-controls">
+              {page === "tasks" && (
+                <div className="view-toggle" role="group" aria-label="Вид задач">
+                  <button
+                    type="button"
+                    className={tasksView === "list" ? "active" : ""}
+                    title="Список"
+                    onClick={() => setTasksView("list")}
+                  >
+                    <LayoutList size={16} />
+                    <span>Список</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={tasksView === "kanban" ? "active" : ""}
+                    title="Kanban-доска"
+                    onClick={() => setTasksView("kanban")}
+                  >
+                    <Kanban size={16} />
+                    <span>Kanban</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={tasksView === "calendar" ? "active" : ""}
+                    title="Календарь"
+                    onClick={() => setTasksView("calendar")}
+                  >
+                    <Calendar size={16} />
+                    <span>Календарь</span>
+                  </button>
+                </div>
+              )}
+
               {["home", "cards", "favorites", "archive", "trash", "feed"]
                 .includes(page) && (
                 <>
@@ -2060,6 +2279,56 @@ function Workspace({
               )}
             </div>
           </div>
+
+          {["cards", "favorites", "archive", "feed"].includes(page) && (
+            <div className="quick-filters-bar">
+              <div className="color-filter-dots" role="group" aria-label="Фильтр по цвету">
+                <button
+                  type="button"
+                  className={"filter-pill" + (!colorFilter ? " active" : "")}
+                  onClick={() => setColorFilter("")}
+                >
+                  Все цвета
+                </button>
+                {(
+                  [
+                    ["amber", "Янтарный"],
+                    ["green", "Зелёный"],
+                    ["blue", "Синий"],
+                    ["violet", "Фиолетовый"],
+                    ["rose", "Розовый"]
+                  ] as const
+                ).map(([c, label]) => (
+                  <button
+                    key={c}
+                    type="button"
+                    title={label}
+                    aria-label={label}
+                    className={
+                      "color-dot-btn dot-" + c + (colorFilter === c ? " active" : "")
+                    }
+                    onClick={() => setColorFilter(cur => (cur === c ? "" : c))}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                className={"filter-pill" + (onlyWithImages ? " active" : "")}
+                onClick={() => setOnlyWithImages(v => !v)}
+              >
+                <ImageIcon size={13} />
+                С фото
+              </button>
+              <button
+                type="button"
+                className={"filter-pill" + (onlyWithTasks ? " active" : "")}
+                onClick={() => setOnlyWithTasks(v => !v)}
+              >
+                <ListChecks size={13} />
+                С задачами
+              </button>
+            </div>
+          )}
 
           {(folder || query.trim()) && page !== "settings" && (
             <div className="active-filters">
@@ -2333,7 +2602,9 @@ function Workspace({
                     ["+7 дн.", "через 7 дней"],
                     ["!", "!"],
                     ["!!", "!!"],
-                    ["!!!", "!!!"]
+                    ["!!!", "!!!"],
+                    ["🔁 день", "🔁 daily"],
+                    ["🔁 нед.", "🔁 weekly"]
                   ].map(([label, token]) => (
                     <button
                       key={label}
@@ -2572,7 +2843,24 @@ function Workspace({
             </>
           )}
 
-          {page === "tasks" && (
+          {page === "tasks" && tasksView !== "list" && (
+            <section className="panel tasks-panel">
+              <TasksBoard
+                mode={tasksView}
+                tasks={tasks}
+                groups={taskGroups}
+                doneTasks={doneTasks}
+                notesById={notesById}
+                todayStr={todayStr}
+                busy={busy}
+                onToggle={toggleTask}
+                onUpdate={editTask}
+                onOpenNote={setEditor}
+              />
+            </section>
+          )}
+
+          {page === "tasks" && tasksView === "list" && (
             <section className="panel tasks-panel">
               <div className="task-stats">
                 <button
@@ -2879,6 +3167,72 @@ function Workspace({
                 }}>
                   Забыть это устройство
                 </button>
+
+                <div className="rekey-box">
+                  <button
+                    type="button"
+                    className="outlined"
+                    onClick={() => {
+                      setShowRekey(v => !v)
+                      setRekeyMsg("")
+                      setFreshRecovery("")
+                    }}
+                  >
+                    <KeyRound size={16} />
+                    Сменить мастер-пароль или recovery-ключ
+                  </button>
+
+                  {showRekey && (
+                    <form className="rekey-form" onSubmit={e => void handleRekey(e)}>
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        placeholder="Текущий мастер-пароль"
+                        value={oldPass}
+                        onChange={e => setOldPass(e.target.value)}
+                        required
+                      />
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder="Новый мастер-пароль (мин. 12 символов)"
+                        value={newPass}
+                        onChange={e => setNewPass(e.target.value)}
+                        required
+                      />
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder="Повторите новый пароль"
+                        value={newPass2}
+                        onChange={e => setNewPass2(e.target.value)}
+                        required
+                      />
+                      <label className="import-inline">
+                        <input
+                          type="checkbox"
+                          checked={rotateRec}
+                          onChange={e => setRotateRec(e.target.checked)}
+                        />
+                        Перевыпустить ключ восстановления (старый перестанет работать)
+                      </label>
+                      <button
+                        type="submit"
+                        className="primary"
+                        disabled={rekeyBusy}
+                      >
+                        {rekeyBusy ? "Обновление…" : "Сохранить новый пароль"}
+                      </button>
+                      {rekeyMsg && <p className="muted">{rekeyMsg}</p>}
+                      {freshRecovery && (
+                        <div>
+                          <p><strong>Новый ключ восстановления (сохраните сейчас):</strong></p>
+                          <code className="recovery">{freshRecovery}</code>
+                        </div>
+                      )}
+                    </form>
+                  )}
+                </div>
               </section>
 
               <section className="panel">
@@ -3091,6 +3445,47 @@ function Workspace({
             folderOp(v => deleteFolder(v, path, mode))
             if (folder === path || folder.startsWith(path + "/")) setFolder("")
           }}
+        />
+      )}
+
+      {paletteOpen && (
+        <CommandPalette
+          notes={sortNotes(active, { field: "updated", dir: "desc", pinnedFirst: true })}
+          commands={([
+            { id: "new", label: "Новая заметка", hint: "Создать", run: create },
+            { id: "daily", label: "Заметка дня (Сегодня)", hint: "Дневник", run: openDaily },
+            { id: "go-tasks", label: "Открыть Задачи", hint: "Раздел", run: () => go("tasks") },
+            { id: "go-cards", label: "Открыть Все заметки", hint: "Раздел", run: () => go("cards") },
+            { id: "go-graph", label: "Открыть Граф знаний", hint: "Раздел", run: () => go("graph") },
+            { id: "go-links", label: "Открыть Ссылки", hint: "Раздел", run: () => go("links") },
+            { id: "go-settings", label: "Открыть Настройки", hint: "Раздел", run: () => go("settings") },
+            {
+              id: "toggle-view",
+              label: viewMode === "grid" ? "Вид: Компактный список" : "Вид: Сетка карточек",
+              hint: "Оформление",
+              run: () => setViewMode(v => (v === "grid" ? "list" : "grid"))
+            },
+            {
+              id: "theme-ember",
+              label: "Тема: Тёплая тёмная",
+              hint: "Оформление",
+              run: () => setTheme("ember")
+            },
+            {
+              id: "theme-paper",
+              label: "Тема: Paper (светлая)",
+              hint: "Оформление",
+              run: () => setTheme("paper")
+            },
+            {
+              id: "theme-oled",
+              label: "Тема: OLED Black",
+              hint: "Оформление",
+              run: () => setTheme("oled")
+            }
+          ] satisfies PaletteCommand[])}
+          onOpenNote={setEditor}
+          onClose={() => setPaletteOpen(false)}
         />
       )}
 

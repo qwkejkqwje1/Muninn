@@ -358,3 +358,80 @@ export async function encryptVault(
     }
   }
 }
+
+/**
+ * Смена мастер-пароля и/или перевыпуск recovery-ключа.
+ * Расшифровывает сырой ключ хранилища текущим паролем и
+ * переупаковывает passwordBox (с новой солью) и опционально
+ * recoveryBox — сами заметки и вложения перешифровывать не нужно.
+ */
+export async function rekeyEnvelope(
+  envelope: Envelope,
+  currentPassword: string,
+  newPassword: string,
+  rotateRecovery = false
+): Promise<{ envelope: Envelope; recovery?: string }> {
+  const e = envelopeSchema.parse(envelope)
+
+  if (newPassword.length < 12) {
+    throw new Error("Новый пароль должен быть не короче 12 символов.")
+  }
+
+  const currentPassKey = await passwordKey(
+    currentPassword,
+    bytes64(e.salt)
+  )
+
+  let rawKey: Uint8Array
+  try {
+    rawKey = await unseal(
+      currentPassKey,
+      e.passwordBox,
+      context(e.vaultId, "password")
+    )
+  } catch {
+    throw new Error("Неверный текущий мастер-пароль.")
+  }
+
+  const rawRecovery = rotateRecovery ? random(32) : null
+
+  try {
+    const salt = random(16)
+    const nextPassKey = await passwordKey(newPassword, salt)
+    const passwordBox = await seal(
+      nextPassKey,
+      rawKey,
+      context(e.vaultId, "password")
+    )
+
+    let recoveryBox = e.recoveryBox
+    let recovery: string | undefined
+
+    if (rawRecovery) {
+      recovery = Array.from(rawRecovery)
+        .map(v => v.toString(16).padStart(2, "0"))
+        .join("")
+        .match(/.{1,8}/g)!
+        .join("-")
+      const recoverKey = await importKey(rawRecovery)
+      recoveryBox = await seal(
+        recoverKey,
+        rawKey,
+        context(e.vaultId, "recovery")
+      )
+    }
+
+    return {
+      envelope: {
+        ...e,
+        salt: base64(salt),
+        passwordBox,
+        recoveryBox
+      },
+      recovery
+    }
+  } finally {
+    rawKey.fill(0)
+    rawRecovery?.fill(0)
+  }
+}

@@ -6,31 +6,94 @@
 const marker =
   /[ \t]*<!--\s*muninn-task:([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\s*-->[ \t]*$/i
 
+export type RepeatRule = "daily" | "weekdays" | "weekly" | "monthly"
+
 export interface Task {
   id: string
   noteId: string
   line: number
   title: string
   done: boolean
-  // Срок и приоритет в формате плагина Obsidian Tasks:
-  // «- [ ] текст ⏫ 📅 2026-12-25». Необязательны.
+  // Срок, приоритет и повтор в формате плагина Obsidian Tasks:
+  // «- [ ] текст ⏫ 📅 2026-12-25 🔁 weekly». Необязательны.
   due?: string
   priority: 0 | 1 | 2 | 3
+  repeat?: RepeatRule
 }
 
 const DUE = /(?:📅|due::)\s*(\d{4}-\d{2}-\d{2})/u
 const PRIORITY: [string, 1 | 2 | 3][] = [["🔺", 3], ["⏫", 2], ["🔼", 1]]
+const REPEAT = /🔁\s*(every\s+weekday|weekdays|по\s+будням|every\s+day|daily|каждый\s+день|ежедневно|every\s+week|weekly|каждую\s+неделю|еженедельно|every\s+month|monthly|каждый\s+месяц|ежемесячно)/iu
 
-// Срок и приоритет вынимаются из заголовка, чтобы он читался чисто.
+function parseRepeatToken(raw: string): RepeatRule | undefined {
+  const s = raw.toLowerCase().replace(/\s+/g, " ").trim()
+  if (s === "daily" || s === "every day" || s === "каждый день" || s === "ежедневно") {
+    return "daily"
+  }
+  if (s === "weekdays" || s === "every weekday" || s === "по будням") {
+    return "weekdays"
+  }
+  if (s === "weekly" || s === "every week" || s === "каждую неделю" || s === "еженедельно") {
+    return "weekly"
+  }
+  if (s === "monthly" || s === "every month" || s === "каждый месяц" || s === "ежемесячно") {
+    return "monthly"
+  }
+  return undefined
+}
+
+export function formatRepeatLabel(rule: RepeatRule): string {
+  switch (rule) {
+    case "daily": return "Ежедневно"
+    case "weekdays": return "По будням"
+    case "weekly": return "Еженедельно"
+    case "monthly": return "Ежемесячно"
+  }
+}
+
+export function nextRepeatDate(baseDate: string, rule: RepeatRule): string {
+  const [y, m, d] = baseDate.split("-").map(Number)
+  const dt = new Date(y, (m || 1) - 1, d || 1)
+  if (rule === "daily") {
+    dt.setDate(dt.getDate() + 1)
+  } else if (rule === "weekdays") {
+    dt.setDate(dt.getDate() + 1)
+    while (dt.getDay() === 0 || dt.getDay() === 6) {
+      dt.setDate(dt.getDate() + 1)
+    }
+  } else if (rule === "weekly") {
+    dt.setDate(dt.getDate() + 7)
+  } else if (rule === "monthly") {
+    const targetMonth = dt.getMonth() + 1
+    dt.setMonth(targetMonth)
+    // Защита от перескока 31 янв -> 3 мар: прижимаем к последнему дню месяца
+    if (dt.getMonth() !== targetMonth % 12) {
+      dt.setDate(0)
+    }
+  }
+  return (
+    dt.getFullYear() + "-" +
+    String(dt.getMonth() + 1).padStart(2, "0") + "-" +
+    String(dt.getDate()).padStart(2, "0")
+  )
+}
+
+// Срок, приоритет и повтор вынимаются из заголовка, чтобы он читался чисто.
 function splitMeta(text: string) {
   let title = text
   let due: string | undefined
   let priority: 0 | 1 | 2 | 3 = 0
+  let repeat: RepeatRule | undefined
 
   const hit = DUE.exec(title)
   if (hit) {
     due = hit[1]
     title = title.replace(DUE, "")
+  }
+  const repHit = REPEAT.exec(title)
+  if (repHit) {
+    repeat = parseRepeatToken(repHit[1])
+    title = title.replace(REPEAT, "")
   }
   for (const [mark, level] of PRIORITY) {
     if (title.includes(mark)) {
@@ -38,7 +101,7 @@ function splitMeta(text: string) {
       title = title.split(mark).join("")
     }
   }
-  return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority }
+  return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority, repeat }
 }
 
 export function tasksFromNote(note: {
@@ -77,7 +140,8 @@ export function tasksFromNote(note: {
       title: meta.title,
       done: match[1] !== " ",
       due: meta.due,
-      priority: meta.priority
+      priority: meta.priority,
+      repeat: meta.repeat
     })
   })
 
@@ -114,19 +178,110 @@ export function markTasks(
   return lines.join("\n")
 }
 
+function buildTaskLine(
+  prefix: string,
+  checked: boolean,
+  title: string,
+  priority: 0 | 1 | 2 | 3,
+  due: string | undefined,
+  repeat: RepeatRule | undefined,
+  markerSuffix: string
+): string {
+  const parts = [title.trim()]
+  if (priority === 1) parts.push("🔼")
+  else if (priority === 2) parts.push("⏫")
+  else if (priority === 3) parts.push("🔺")
+  if (due) parts.push("📅 " + due)
+  if (repeat) parts.push("🔁 " + repeat)
+  return `${prefix}[${checked ? "x" : " "}] ${parts.filter(Boolean).join(" ")}${markerSuffix}`
+}
+
 export function toggleTask(
   note: { id: string; body: string },
-  taskId: string
+  taskId: string,
+  today?: string
 ): string {
   const task = tasksFromNote(note).find(t => t.id === taskId)
   if (!task) return note.body
 
   const lines = note.body.split("\n")
-  lines[task.line] = lines[task.line].replace(
+  const rawLine = lines[task.line]
+  const cr = rawLine.endsWith("\r") ? "\r" : ""
+  const cleanLine = rawLine.replace(/\r$/, "")
+
+  lines[task.line] = cleanLine.replace(
     /^(\s*[-*+] \[)([ xX])(\])/,
     (_, before, current, after) =>
       before + (current === " " ? "x" : " ") + after
-  )
+  ) + cr
+
+  // Если завершена повторяющаяся задача — создаём следующий экземпляр
+  if (!task.done && task.repeat) {
+    const now = new Date()
+    const fallbackToday =
+      today ??
+      now.getFullYear() + "-" +
+      String(now.getMonth() + 1).padStart(2, "0") + "-" +
+      String(now.getDate()).padStart(2, "0")
+    const baseDate = task.due && task.due >= fallbackToday
+      ? task.due
+      : fallbackToday
+    const nextDue = nextRepeatDate(baseDate, task.repeat)
+    const prefixMatch = /^(\s*[-*+]\s+)\[/.exec(cleanLine)
+    const prefix = prefixMatch ? prefixMatch[1] : "- "
+    const nextLine =
+      buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat, "") +
+      cr
+    lines.splice(task.line + 1, 0, nextLine)
+  }
+
+  return lines.join("\n")
+}
+
+export interface TaskPatch {
+  title?: string
+  due?: string | null
+  priority?: 0 | 1 | 2 | 3
+  repeat?: RepeatRule | null
+}
+
+// Редактирование текста, срока, приоритета и повтора задачи
+// прямо из экрана «Задачи» без потери её UUID-маркера.
+export function updateTask(
+  note: { id: string; body: string },
+  taskId: string,
+  patch: TaskPatch
+): string {
+  const task = tasksFromNote(note).find(t => t.id === taskId)
+  if (!task) return note.body
+
+  const lines = note.body.split("\n")
+  const rawLine = lines[task.line]
+  const cr = rawLine.endsWith("\r") ? "\r" : ""
+  const cleanLine = rawLine.replace(/\r$/, "")
+
+  const prefixMatch = /^(\s*[-*+]\s+)\[/.exec(cleanLine)
+  const prefix = prefixMatch ? prefixMatch[1] : "- "
+  const markerMatch = cleanLine.match(marker)
+  const markerSuffix = markerMatch ? " " + markerMatch[0].trim() : ""
+
+  const nextTitle = patch.title !== undefined ? patch.title : task.title
+  const nextDue = patch.due === undefined ? task.due : (patch.due || undefined)
+  const nextPriority = patch.priority !== undefined ? patch.priority : task.priority
+  const nextRepeat =
+    patch.repeat === undefined ? task.repeat : (patch.repeat || undefined)
+
+  lines[task.line] =
+    buildTaskLine(
+      prefix,
+      task.done,
+      nextTitle,
+      nextPriority,
+      nextDue,
+      nextRepeat,
+      markerSuffix
+    ) + cr
+
   return lines.join("\n")
 }
 

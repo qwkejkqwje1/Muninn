@@ -59,6 +59,42 @@ import type {
 const externalChange = Annotation.define<boolean>()
 const refreshDecorations = Annotation.define<boolean>()
 
+class InlineImageWidget extends WidgetType {
+  constructor(
+    readonly src: string,
+    readonly alt: string,
+    readonly index: number,
+    readonly onOpen?: (index: number) => void
+  ) {
+    super()
+  }
+
+  eq(other: InlineImageWidget) {
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.index === this.index
+    )
+  }
+
+  toDOM() {
+    const wrap = document.createElement("span")
+    wrap.className = "cm-inline-img-wrap"
+    const img = document.createElement("img")
+    img.src = this.src
+    img.alt = this.alt
+    img.className = "cm-inline-img"
+    img.loading = "lazy"
+    img.title = this.alt ? `${this.alt} — клик откроет галерею` : "Открыть в галерее"
+    img.addEventListener("mousedown", e => {
+      e.preventDefault()
+      this.onOpen?.(this.index)
+    })
+    wrap.appendChild(img)
+    return wrap
+  }
+}
+
 class CheckWidget extends WidgetType {
   constructor(readonly checked: boolean) {
     super()
@@ -229,6 +265,39 @@ export function mount(
         if (token.marker) {
           syntax(token.from, token.from + token.marker)
           syntax(token.to - token.marker, token.to)
+        }
+      }
+
+      // Инлайн-превью вложений ![alt](muninn-img:<id>) прямо в редакторе
+      const images = propsRef.current.images
+      if (images && images.length && text.includes("muninn-img:")) {
+        for (const match of text.matchAll(
+          /!\[([^\]]*)\]\(muninn-img:([a-f0-9-]+)\)/gi
+        )) {
+          const id = match[2].toLowerCase()
+          const idx = images.findIndex(img => img.id.toLowerCase() === id)
+          if (idx < 0) continue
+          const img = images[idx]
+          const src = img.thumb
+            ? `data:${img.thumbType ?? "image/webp"};base64,${img.thumb}`
+            : img.data
+              ? `data:${img.type};base64,${img.data}`
+              : ""
+          if (!src) continue
+          const start = match.index ?? 0
+          const end = start + match[0].length
+          syntax(start, end)
+          ranges.push(
+            Decoration.widget({
+              widget: new InlineImageWidget(
+                src,
+                match[1] || img.name,
+                idx,
+                propsRef.current.onOpenImage
+              ),
+              side: 1
+            }).range(from + end)
+          )
         }
       }
 
