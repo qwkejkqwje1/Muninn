@@ -478,6 +478,53 @@ export async function getBackends(): Promise<BackendsInfo> {
   return data.backends
 }
 
+export interface InboxItem {
+  id: string
+  deviceId: string | null
+  mode: "note" | "task" | "checklist"
+  title: string
+  body: string
+  folder: string
+  tags: string[]
+  createdAt: number
+}
+
+export async function fetchInbox(): Promise<InboxItem[]> {
+  const data = await request<{ ok: boolean; items: InboxItem[] }>(
+    "/api/v1/inbox"
+  )
+  return Array.isArray(data.items) ? data.items : []
+}
+
+export async function ackInbox(ids: string[]): Promise<number> {
+  if (!ids.length) return 0
+  const data = await request<{ ok: boolean; deleted: number }>(
+    "/api/v1/inbox/ack",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids })
+    }
+  )
+  return Number(data.deleted ?? 0)
+}
+
+export async function issueApiKey(
+  name: string
+): Promise<{ id: string; token: string; expiresAt: number }> {
+  const id = crypto.randomUUID()
+  const data = await request<{
+    ok: boolean
+    token: string
+    expiresAt: number
+  }>("/api/v1/devices/trust", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name: name.trim(), scope: "inbox" })
+  })
+  return { id, token: data.token, expiresAt: data.expiresAt }
+}
+
 export interface MirrorSyncResult {
   enabled: boolean
   copied: number

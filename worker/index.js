@@ -913,6 +913,147 @@ async function syncMirror(request, env) {
   })
 }
 
+// Внешний API быстрого добавления (scope "inbox" или "full").
+// Записи лежат в очереди D1 только до открытия Muninn: приложение
+// шифрует их локально (AES-256-GCM) в основное хранилище и удаляет
+// из очереди через POST /api/v1/inbox/ack.
+const INBOX_MAX_ITEMS = 200
+const INBOX_MAX_TEXT = 64_000
+
+async function ensureInboxTable(env) {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS inbox_items (" +
+    "id TEXT PRIMARY KEY, device_id TEXT, kind TEXT NOT NULL, " +
+    "title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, " +
+    "tags TEXT NOT NULL, created_at INTEGER NOT NULL)"
+  ).run()
+}
+
+async function addInboxItem(request, env, access) {
+  let payload
+  try {
+    payload = await request.json()
+  } catch {
+    return failure(400, "INVALID_JSON", "Ожидался JSON.")
+  }
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return failure(400, "INVALID_JSON", "Ожидался JSON-объект.")
+  }
+
+  const mode = ["note", "task", "checklist"].includes(payload.mode)
+    ? payload.mode
+    : "note"
+  const rawText = typeof payload.text === "string" ? payload.text : ""
+  const title = typeof payload.title === "string" ? payload.title.trim().slice(0, 300) : ""
+  const body = (typeof payload.body === "string" ? payload.body : rawText).trim()
+  const folder = typeof payload.folder === "string" ? payload.folder.trim().slice(0, 100) : ""
+  const tags = Array.isArray(payload.tags)
+    ? payload.tags
+        .filter(t => typeof t === "string" && t.trim())
+        .map(t => t.trim().replace(/^#/, "").slice(0, 60))
+        .slice(0, 30)
+    : []
+
+  if (!title && !body) {
+    return failure(400, "EMPTY_ITEM", "Укажите text, title или body.")
+  }
+  if (body.length > INBOX_MAX_TEXT) {
+    return failure(413, "TOO_LARGE", "Текст превышает лимит 64 КБ.")
+  }
+
+  await ensureInboxTable(env)
+
+  const countRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM inbox_items"
+  ).first()
+  if (Number(countRow?.cnt ?? 0) >= INBOX_MAX_ITEMS) {
+    return failure(
+      429,
+      "INBOX_FULL",
+      "Очередь входящих заполнена (200). Откройте Muninn для синхронизации."
+    )
+  }
+
+  const id = crypto.randomUUID()
+  const now = Date.now()
+
+  await env.DB.prepare(
+    "INSERT INTO inbox_items (id, device_id, kind, title, body, folder, tags, created_at) " +
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+  ).bind(
+    id,
+    access.deviceId ?? null,
+    mode,
+    title,
+    body,
+    folder,
+    JSON.stringify(tags),
+    now
+  ).run()
+
+  return json({ ok: true, id, mode, createdAt: now }, 201)
+}
+
+async function listInboxItems(env) {
+  await ensureInboxTable(env)
+  const { results } = await env.DB.prepare(
+    "SELECT id, device_id, kind, title, body, folder, tags, created_at " +
+    "FROM inbox_items ORDER BY created_at ASC LIMIT 200"
+  ).all()
+
+  return json({
+    ok: true,
+    items: (results ?? []).map(row => {
+      let parsedTags = []
+      try {
+        const raw = JSON.parse(row.tags || "[]")
+        if (Array.isArray(raw)) parsedTags = raw.filter(t => typeof t === "string")
+      } catch {
+        parsedTags = []
+      }
+      return {
+        id: row.id,
+        deviceId: row.device_id ?? null,
+        mode: ["note", "task", "checklist"].includes(row.kind) ? row.kind : "note",
+        title: String(row.title ?? ""),
+        body: String(row.body ?? ""),
+        folder: String(row.folder ?? ""),
+        tags: parsedTags,
+        createdAt: Number(row.created_at)
+      }
+    })
+  })
+}
+
+async function ackInboxItems(request, env) {
+  let payload
+  try {
+    payload = await request.json()
+  } catch {
+    return failure(400, "INVALID_JSON", "Ожидался JSON.")
+  }
+
+  const ids = Array.isArray(payload?.ids)
+    ? payload.ids.filter(id => typeof id === "string" && UUID_PATTERN.test(id))
+    : []
+
+  if (!ids.length) {
+    return json({ ok: true, deleted: 0 })
+  }
+
+  await ensureInboxTable(env)
+  let deleted = 0
+  for (const id of ids.slice(0, 200)) {
+    const res = await env.DB.prepare(
+      "DELETE FROM inbox_items WHERE id = ?"
+    ).bind(id).run()
+    deleted += Number(res?.meta?.changes ?? 0)
+  }
+
+  return json({ ok: true, deleted })
+}
+
 async function api(request, env) {
   const url = new URL(request.url)
 
@@ -956,6 +1097,13 @@ async function api(request, env) {
   ) {
     return failure(403, "SCOPE_DENIED", "Этому доступу действие запрещено.")
   }
+
+  if (url.pathname === "/api/v1/inbox" && request.method === "POST")
+    return addInboxItem(request, env, access)
+  if (url.pathname === "/api/v1/inbox" && request.method === "GET")
+    return listInboxItems(env)
+  if (url.pathname === "/api/v1/inbox/ack" && request.method === "POST")
+    return ackInboxItems(request, env)
 
   if (url.pathname === "/api/v1/devices/trust" && request.method === "POST")
     return trustDevice(request, env)

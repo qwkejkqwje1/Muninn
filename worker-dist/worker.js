@@ -1115,6 +1115,111 @@ async function syncMirror(request, env) {
     done: rows.length < MIRROR_BATCH
   });
 }
+var INBOX_MAX_ITEMS = 200;
+var INBOX_MAX_TEXT = 64e3;
+async function ensureInboxTable(env) {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS inbox_items (id TEXT PRIMARY KEY, device_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, tags TEXT NOT NULL, created_at INTEGER NOT NULL)"
+  ).run();
+}
+async function addInboxItem(request, env, access) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return failure(400, "INVALID_JSON", "\u041E\u0436\u0438\u0434\u0430\u043B\u0441\u044F JSON.");
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return failure(400, "INVALID_JSON", "\u041E\u0436\u0438\u0434\u0430\u043B\u0441\u044F JSON-\u043E\u0431\u044A\u0435\u043A\u0442.");
+  }
+  const mode = ["note", "task", "checklist"].includes(payload.mode) ? payload.mode : "note";
+  const rawText = typeof payload.text === "string" ? payload.text : "";
+  const title = typeof payload.title === "string" ? payload.title.trim().slice(0, 300) : "";
+  const body = (typeof payload.body === "string" ? payload.body : rawText).trim();
+  const folder = typeof payload.folder === "string" ? payload.folder.trim().slice(0, 100) : "";
+  const tags = Array.isArray(payload.tags) ? payload.tags.filter((t) => typeof t === "string" && t.trim()).map((t) => t.trim().replace(/^#/, "").slice(0, 60)).slice(0, 30) : [];
+  if (!title && !body) {
+    return failure(400, "EMPTY_ITEM", "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 text, title \u0438\u043B\u0438 body.");
+  }
+  if (body.length > INBOX_MAX_TEXT) {
+    return failure(413, "TOO_LARGE", "\u0422\u0435\u043A\u0441\u0442 \u043F\u0440\u0435\u0432\u044B\u0448\u0430\u0435\u0442 \u043B\u0438\u043C\u0438\u0442 64 \u041A\u0411.");
+  }
+  await ensureInboxTable(env);
+  const countRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM inbox_items"
+  ).first();
+  if (Number(countRow?.cnt ?? 0) >= INBOX_MAX_ITEMS) {
+    return failure(
+      429,
+      "INBOX_FULL",
+      "\u041E\u0447\u0435\u0440\u0435\u0434\u044C \u0432\u0445\u043E\u0434\u044F\u0449\u0438\u0445 \u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u0430 (200). \u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 Muninn \u0434\u043B\u044F \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0438\u0437\u0430\u0446\u0438\u0438."
+    );
+  }
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT INTO inbox_items (id, device_id, kind, title, body, folder, tags, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+  ).bind(
+    id,
+    access.deviceId ?? null,
+    mode,
+    title,
+    body,
+    folder,
+    JSON.stringify(tags),
+    now
+  ).run();
+  return json({ ok: true, id, mode, createdAt: now }, 201);
+}
+async function listInboxItems(env) {
+  await ensureInboxTable(env);
+  const { results } = await env.DB.prepare(
+    "SELECT id, device_id, kind, title, body, folder, tags, created_at FROM inbox_items ORDER BY created_at ASC LIMIT 200"
+  ).all();
+  return json({
+    ok: true,
+    items: (results ?? []).map((row) => {
+      let parsedTags = [];
+      try {
+        const raw = JSON.parse(row.tags || "[]");
+        if (Array.isArray(raw)) parsedTags = raw.filter((t) => typeof t === "string");
+      } catch {
+        parsedTags = [];
+      }
+      return {
+        id: row.id,
+        deviceId: row.device_id ?? null,
+        mode: ["note", "task", "checklist"].includes(row.kind) ? row.kind : "note",
+        title: String(row.title ?? ""),
+        body: String(row.body ?? ""),
+        folder: String(row.folder ?? ""),
+        tags: parsedTags,
+        createdAt: Number(row.created_at)
+      };
+    })
+  });
+}
+async function ackInboxItems(request, env) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return failure(400, "INVALID_JSON", "\u041E\u0436\u0438\u0434\u0430\u043B\u0441\u044F JSON.");
+  }
+  const ids = Array.isArray(payload?.ids) ? payload.ids.filter((id) => typeof id === "string" && UUID_PATTERN.test(id)) : [];
+  if (!ids.length) {
+    return json({ ok: true, deleted: 0 });
+  }
+  await ensureInboxTable(env);
+  let deleted = 0;
+  for (const id of ids.slice(0, 200)) {
+    const res = await env.DB.prepare(
+      "DELETE FROM inbox_items WHERE id = ?"
+    ).bind(id).run();
+    deleted += Number(res?.meta?.changes ?? 0);
+  }
+  return json({ ok: true, deleted });
+}
 async function api(request, env) {
   const url = new URL(request.url);
   const origin = request.headers.get("Origin");
@@ -1143,6 +1248,12 @@ async function api(request, env) {
   if (access.scope !== "full" && !(url.pathname === "/api/v1/inbox" && request.method === "POST")) {
     return failure(403, "SCOPE_DENIED", "\u042D\u0442\u043E\u043C\u0443 \u0434\u043E\u0441\u0442\u0443\u043F\u0443 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0437\u0430\u043F\u0440\u0435\u0449\u0435\u043D\u043E.");
   }
+  if (url.pathname === "/api/v1/inbox" && request.method === "POST")
+    return addInboxItem(request, env, access);
+  if (url.pathname === "/api/v1/inbox" && request.method === "GET")
+    return listInboxItems(env);
+  if (url.pathname === "/api/v1/inbox/ack" && request.method === "POST")
+    return ackInboxItems(request, env);
   if (url.pathname === "/api/v1/devices/trust" && request.method === "POST")
     return trustDevice(request, env);
   if (url.pathname === "/api/v1/head" && request.method === "GET") {

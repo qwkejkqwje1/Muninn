@@ -3684,6 +3684,26 @@ header {
   max-width: 420px;
 }
 
+.api-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.api-key-form .outlined {
+  margin-top: 0;
+}
+
+.api-token-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--accent);
+  background: var(--bg);
+}
+
 @media (max-width: 720px) {
   .calendar-cell {
     min-height: 68px;

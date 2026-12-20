@@ -51,6 +51,7 @@ import {
 
 import CommandPalette, { type PaletteCommand } from "./components/CommandPalette"
 import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
+import ApiAccessPanel from "./components/ApiAccessPanel"
 
 import {
   sortNotes,
@@ -141,7 +142,9 @@ import ImportPanel from "./components/ImportPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
 import {
   CloudError,
+  ackInbox,
   deleteDevice,
+  fetchInbox,
   getStorageStats,
   getHead2,
   listDevices,
@@ -1034,11 +1037,71 @@ function Workspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Автоповтор очереди: сеть вернулась, вкладка снова видна,
-  // либо раз в минуту. Незакрытый конфликт автоповтор не трогает.
+  const inboxPullingRef = useRef(false)
+
+  // Забор очереди внешнего API (/api/v1/inbox): записи расшифровывать
+  // не нужно — мы шифруем их локально в хранилище v2 и сразу удаляем
+  // из серверной очереди.
+  async function pullInbox(): Promise<number> {
+    if (inboxPullingRef.current || writing.current || conflictRef.current) {
+      return 0
+    }
+    inboxPullingRef.current = true
+    try {
+      const items = await fetchInbox()
+      if (!items.length) return 0
+
+      const addedNotes: Note[] = []
+      const folderPaths = allFolderPaths({
+        notes: sessionRef.current.vault.notes,
+        folders: sessionRef.current.vault.folders
+      })
+
+      for (const item of items) {
+        const raw = item.body || item.title
+        const capture = buildCapture(
+          item.mode,
+          raw,
+          new Date(item.createdAt || Date.now()),
+          folderPaths
+        )
+        const n = newNote(capture?.body ?? item.body)
+        n.title = item.title || capture?.title || ""
+        n.folder = item.folder || capture?.folder || "Входящие"
+        n.tags = [...new Set([...item.tags])]
+        if (item.createdAt > 0) {
+          n.created = item.createdAt
+          n.updated = item.createdAt
+        }
+        addedNotes.push(n)
+      }
+
+      await change(v => ({
+        ...v,
+        notes: [...addedNotes.reverse(), ...v.notes]
+      }))
+      await ackInbox(items.map(i => i.id)).catch(() => {})
+
+      setToast({
+        text:
+          addedNotes.length === 1
+            ? "Получена запись через API"
+            : `Получено записей через API: ${addedNotes.length}`,
+        note: addedNotes[0]
+      })
+      return addedNotes.length
+    } finally {
+      inboxPullingRef.current = false
+    }
+  }
+
+  // Автоповтор очереди и забор входящего API: при запуске, возврате сети и фокусе вкладки.
   useEffect(() => {
+    void pullInbox().catch(() => {})
+
     const retry = () => {
       if (!awaitingOfferRef.current) void retryPending()
+      void pullInbox().catch(() => {})
     }
     const visible = () => {
       if (document.visibilityState === "visible") retry()
@@ -3391,6 +3454,11 @@ function Workspace({
                 </button>
                 {cleanupMessage && <p>{cleanupMessage}</p>}
 
+              </section>
+
+              <section className="panel">
+                <h3>Внешний API (быстрое добавление)</h3>
+                <ApiAccessPanel disabled={busy} onPullNow={pullInbox} />
               </section>
 
               <section className="panel">
