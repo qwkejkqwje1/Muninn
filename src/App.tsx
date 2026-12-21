@@ -1987,7 +1987,7 @@ function Workspace({
 
     setBusy(true)
     setError("")
-    setCleanupMessage("")
+    setCleanupMessage("Считаю объекты в облаке…")
 
     try {
       const { objects } = await listObjects()
@@ -2027,6 +2027,10 @@ function Workspace({
         const result = await cleanupObjects(
           plan.deleteIds.slice(i, i + 500),
           current.v2.generation
+        )
+        setCleanupMessage(
+          "Удаляю мусор: " + Math.min(i + 500, plan.deleteIds.length) +
+          " / " + plan.deleteIds.length + "…"
         )
         deleted += result.deleted
         skipped += result.skipped
