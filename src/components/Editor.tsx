@@ -23,7 +23,9 @@ import {
   Archive,
   Trash2,
   RotateCcw,
-  Folder
+  Folder,
+  ArrowLeft,
+  ArrowRight
 } from "lucide-react"
 
 import {
@@ -101,6 +103,10 @@ interface Props {
   // Встроенный режим в двухпанельном интерфейсе (без модальной подложки).
   inline?: boolean
   onDeleteForever?: (id: string) => void
+  canBack?: boolean
+  canForward?: boolean
+  onBack?: () => void
+  onForward?: () => void
 }
 
 function readEditorSettings() {
@@ -172,7 +178,11 @@ export default function Editor({
   onCreateNote,
   saveWithRename,
   inline = false,
-  onDeleteForever
+  onDeleteForever,
+  canBack = false,
+  canForward = false,
+  onBack,
+  onForward
 }: Props) {
   const [draft, setDraft] = useState<Note>(note)
   const [tags, setTags] = useState(note.tags.join(", "))
@@ -568,6 +578,28 @@ export default function Editor({
             >
               <X size={18} />
             </button>
+          )}
+          {(onBack || onForward) && (
+            <div className="editor-nav-arrows">
+              <button
+                type="button"
+                disabled={!canBack}
+                title="Назад (Alt+←)"
+                aria-label="Назад"
+                onClick={() => onBack?.()}
+              >
+                <ArrowLeft size={15} />
+              </button>
+              <button
+                type="button"
+                disabled={!canForward}
+                title="Вперёд (Alt+→)"
+                aria-label="Вперёд"
+                onClick={() => onForward?.()}
+              >
+                <ArrowRight size={15} />
+              </button>
+            </div>
           )}
           <span className="editor-status-pill" data-status={status}>
             {statusText}

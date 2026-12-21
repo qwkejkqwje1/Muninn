@@ -48,7 +48,8 @@ import {
   KeyRound,
   SlidersHorizontal,
   Columns2,
-  FileText
+  FileText,
+  ChevronRight
 } from "lucide-react"
 
 import CommandPalette, { type PaletteCommand } from "./components/CommandPalette"
@@ -56,6 +57,14 @@ import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
 import SettingsView from "./components/SettingsView"
 import NoteRow from "./components/NoteRow"
 import MasonryGrid from "./components/MasonryGrid"
+import SectionList from "./components/SectionList"
+import {
+  buildSectionList,
+  isInboxNote,
+  noteMatchesQuery,
+  noteMatchesSection,
+  parseSearchQuery
+} from "./core/navigation"
 
 import {
   sortNotes,
@@ -449,13 +458,96 @@ function Workspace({
   const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")
   const [onlyWithImages, setOnlyWithImages] = useState(false)
   const [onlyWithTasks, setOnlyWithTasks] = useState(false)
+  const [onlyWithLinks, setOnlyWithLinks] = useState(false)
+  const [onlyRecent7d, setOnlyRecent7d] = useState(false)
+  const [onlyUntagged, setOnlyUntagged] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [quickExpanded, setQuickExpanded] = useState(false)
   const [colorMenuId, setColorMenuId] = useState<string | null>(null)
+  const [pinnedSections, setPinnedSections] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("muninn.pinnedSections") || "[]")
+      return Array.isArray(raw) ? raw.filter(x => typeof x === "string") : []
+    } catch {
+      return []
+    }
+  })
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("muninn.recentNotes") || "[]")
+      return Array.isArray(raw) ? raw.filter(x => typeof x === "string").slice(0, 12) : []
+    } catch {
+      return []
+    }
+  })
+  const [navHistory, setNavHistory] = useState<{ ids: string[]; index: number }>({
+    ids: [],
+    index: -1
+  })
   const activeFilterCount =
     (colorFilter ? 1 : 0) +
     (onlyWithImages ? 1 : 0) +
-    (onlyWithTasks ? 1 : 0)
+    (onlyWithTasks ? 1 : 0) +
+    (onlyWithLinks ? 1 : 0) +
+    (onlyRecent7d ? 1 : 0) +
+    (onlyUntagged ? 1 : 0)
+
+  useEffect(() => {
+    localStorage.setItem("muninn.pinnedSections", JSON.stringify(pinnedSections))
+  }, [pinnedSections])
+
+  useEffect(() => {
+    localStorage.setItem("muninn.recentNotes", JSON.stringify(recentIds))
+  }, [recentIds])
+
+  function openNote(note: Note, recordHistory = true) {
+    setEditor(note)
+    setRecentIds(prev => [note.id, ...prev.filter(id => id !== note.id)].slice(0, 12))
+    if (recordHistory) {
+      setNavHistory(prev => {
+        if (prev.ids[prev.index] === note.id) return prev
+        const nextIds = [...prev.ids.slice(0, prev.index + 1), note.id].slice(-40)
+        return { ids: nextIds, index: nextIds.length - 1 }
+      })
+    }
+  }
+
+  function goBack() {
+    if (navHistory.index <= 0) return
+    const nextIdx = navHistory.index - 1
+    const target = notesById.get(navHistory.ids[nextIdx])
+    if (!target) return
+    setNavHistory(prev => ({ ...prev, index: nextIdx }))
+    openNote(target, false)
+  }
+
+  function goForward() {
+    if (navHistory.index < 0 || navHistory.index >= navHistory.ids.length - 1) return
+    const nextIdx = navHistory.index + 1
+    const target = notesById.get(navHistory.ids[nextIdx])
+    if (!target) return
+    setNavHistory(prev => ({ ...prev, index: nextIdx }))
+    openNote(target, false)
+  }
+
+  function togglePinSection(path: string) {
+    const key = path.toLowerCase()
+    setPinnedSections(prev =>
+      prev.some(p => p.toLowerCase() === key)
+        ? prev.filter(p => p.toLowerCase() !== key)
+        : [path, ...prev]
+    )
+  }
+
+  function assignNoteToSection(noteId: string, sectionPath: string) {
+    const target = notesById.get(noteId)
+    if (!target) return
+    const clean = sectionPath.replace(/^#+/, "").trim()
+    if (!clean) return
+    const nextTags = [...new Set([...target.tags, clean])].slice(0, 100)
+    patch(target, { tags: nextTags })
+    setToast({ text: `Добавлено в раздел «${clean}»`, note: target })
+  }
 
   useEffect(() => {
     localStorage.setItem("muninn.tasksView", tasksView)
@@ -544,6 +636,11 @@ function Workspace({
     [active, vault.folders]
   )
 
+  const { sections: sectionList, inboxCount } = useMemo(
+    () => buildSectionList(active, vault.folders, pinnedSections),
+    [active, vault.folders, pinnedSections]
+  )
+
   const tagStats = useMemo(
     () => collectTagStatistics(active),
     [active]
@@ -630,20 +727,48 @@ function Workspace({
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        e.code === "KeyK" &&
-        !editor
-      ) {
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
         e.preventDefault()
         setPaletteOpen(open => !open)
+        return
+      }
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault()
+        goBack()
+        return
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault()
+        goForward()
+        return
+      }
+      const el = e.target as HTMLElement | null
+      const inField = Boolean(
+        el &&
+        (el.tagName === "INPUT" ||
+          el.tagName === "TEXTAREA" ||
+          el.tagName === "SELECT" ||
+          el.isContentEditable ||
+          el.closest?.(".cm-editor"))
+      )
+      if (inField || paletteOpen) return
+
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        searchRef.current?.focus()
+      } else if (
+        (e.key === "n" || e.key === "N" || e.key === "т" || e.key === "Т") &&
+        !e.ctrlKey && !e.metaKey && !e.altKey
+      ) {
+        e.preventDefault()
+        create()
       }
     }
 
     window.addEventListener("keydown", key)
-
     return () => window.removeEventListener("keydown", key)
-  }, [editor])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paletteOpen, navHistory, notesById])
 
   // Ctrl+V и перетаскивание картинок в любом месте страницы, пока не
   // открыта заметка (там их принимает редактор): создаётся новая
@@ -1437,9 +1562,13 @@ function Workspace({
     setEditor(n)
   }
 
-  const lower = deferredQuery.trim().toLowerCase()
+  const parsedQuery = useMemo(
+    () => parseSearchQuery(deferredQuery),
+    [deferredQuery]
+  )
 
   const selection = useMemo(() => {
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
     const filtered = vault.notes.filter(n => {
       if (page === "trash") {
         if (!n.deleted) return false
@@ -1454,7 +1583,7 @@ function Workspace({
       }
 
       if (
-        page === "links" &&
+        (page === "links" || onlyWithLinks) &&
         !/https?:\/\/\S+/i.test(n.body)
       ) {
         return false
@@ -1472,7 +1601,9 @@ function Workspace({
         return false
       }
 
-      if (folder && !belongsToFolder(n.folder || "Входящие", folder)) {
+      if (folder === "__inbox__") {
+        if (!isInboxNote(n)) return false
+      } else if (folder && !noteMatchesSection(n, folder)) {
         return false
       }
 
@@ -1488,14 +1619,15 @@ function Workspace({
         return false
       }
 
-      if (!lower) return true
+      if (onlyRecent7d && n.created < sevenDaysAgo) {
+        return false
+      }
 
-      return [
-        n.title,
-        n.body,
-        n.folder,
-        ...n.tags.map(t => "#" + t)
-      ].join(" ").toLowerCase().includes(lower)
+      if (onlyUntagged && !isInboxNote(n)) {
+        return false
+      }
+
+      return noteMatchesQuery(n, parsedQuery)
     })
 
     return sortNotes(filtered, {
@@ -1511,7 +1643,10 @@ function Workspace({
     colorFilter,
     onlyWithImages,
     onlyWithTasks,
-    lower,
+    onlyWithLinks,
+    onlyRecent7d,
+    onlyUntagged,
+    parsedQuery,
     sortField,
     sortDir
   ])
@@ -1708,6 +1843,11 @@ function Workspace({
     return (
       <article
         key={n.id}
+        draggable
+        onDragStart={e => {
+          e.dataTransfer.setData("application/x-muninn-note", n.id)
+          e.dataTransfer.effectAllowed = "move"
+        }}
         className={
           "card color-" + n.color +
           (isList ? " card-list" : "") +
@@ -1738,7 +1878,7 @@ function Workspace({
           className="card-main"
           aria-pressed={selectMode ? isSelected : undefined}
           onClick={e => {
-            if (!selectMode) setEditor(n)
+            if (!selectMode) openNote(n)
             else if (e.shiftKey)
               bulk.selectRange(selection.map(x => x.id), n.id)
             else bulk.toggle(n.id)
@@ -1774,7 +1914,18 @@ function Workspace({
                 </span>
               )}
               {n.tags.slice(0, isList ? 4 : 6).map(t => (
-                <span key={t} className="tag-pill">#{t}</span>
+                <span
+                  key={t}
+                  className="tag-pill is-clickable"
+                  title={"Открыть раздел #" + t}
+                  onClick={e => {
+                    e.stopPropagation()
+                    go("cards")
+                    setFolder(t)
+                  }}
+                >
+                  #{t}
+                </span>
               ))}
               {n.tags.length > (isList ? 4 : 6) && (
                 <span className="tag-pill muted">
@@ -2145,6 +2296,13 @@ function Workspace({
         </div>
         <button
           type="button"
+          className={"filter-pill" + (onlyWithLinks ? " active" : "")}
+          onClick={() => setOnlyWithLinks(v => !v)}
+        >
+          <Link2 size={12} /> Ссылки
+        </button>
+        <button
+          type="button"
           className={"filter-pill" + (onlyWithImages ? " active" : "")}
           onClick={() => setOnlyWithImages(v => !v)}
         >
@@ -2157,6 +2315,20 @@ function Workspace({
         >
           <ListChecks size={12} /> Задачи
         </button>
+        <button
+          type="button"
+          className={"filter-pill" + (onlyRecent7d ? " active" : "")}
+          onClick={() => setOnlyRecent7d(v => !v)}
+        >
+          <Clock size={12} /> 7 дней
+        </button>
+        <button
+          type="button"
+          className={"filter-pill" + (onlyUntagged ? " active" : "")}
+          onClick={() => setOnlyUntagged(v => !v)}
+        >
+          Без раздела
+        </button>
         {activeFilterCount > 0 && (
           <button
             type="button"
@@ -2165,6 +2337,9 @@ function Workspace({
               setColorFilter("")
               setOnlyWithImages(false)
               setOnlyWithTasks(false)
+              setOnlyWithLinks(false)
+              setOnlyRecent7d(false)
+              setOnlyUntagged(false)
             }}
           >
             Сбросить
@@ -2241,7 +2416,14 @@ function Workspace({
 
         <nav className="rail-nav" aria-label="Основная навигация">
           <button
-            className={isNotesSection && !folder ? "is-active" : ""}
+            className={
+              isNotesSection &&
+              !folder &&
+              page !== "archive" &&
+              page !== "trash"
+                ? "is-active"
+                : ""
+            }
             onClick={() => go("cards")}
           >
             <FileText size={16} />
@@ -2256,35 +2438,11 @@ function Workspace({
             Задачи
             <span className="rail-count">{openTasks.length}</span>
           </button>
-          <button
-            className={page === "graph" ? "is-active" : ""}
-            onClick={() => go("graph")}
-          >
-            <Waypoints size={16} />
-            Граф
-          </button>
-          <button
-            className={page === "settings" ? "is-active" : ""}
-            onClick={() => go("settings")}
-          >
-            <Settings size={16} />
-            Настройки
-          </button>
-        </nav>
-
-        <div className="rail-quick-row">
-          <button onClick={openDaily} title="Заметка дня">
-            <CalendarDays size={14} />
+          <button onClick={openDaily}>
+            <CalendarDays size={16} />
             Сегодня
           </button>
-          <button
-            onClick={() => setTemplateMenu(!templateMenu)}
-            title="Создать из шаблона"
-          >
-            <LayoutTemplate size={14} />
-            Шаблон
-          </button>
-        </div>
+        </nav>
 
         {templateMenu && (
           <nav className="template-menu">
@@ -2309,76 +2467,96 @@ function Workspace({
             className="rail-section-toggle"
             onClick={() => setFoldersOpen(!foldersOpen)}
           >
-            <span>Папки</span>
+            <span>Разделы</span>
             <ChevronDown
               size={13}
               style={{ transform: foldersOpen ? "" : "rotate(-90deg)" }}
             />
           </button>
-          <button
-            className="rail-add-btn"
-            title="Новая папка"
-            aria-label="Создать папку"
-            disabled={busy}
-            onClick={() => setFolderDialog({ mode: "create", node: null })}
-          >
-            <Plus size={15} />
-          </button>
+          <div className="row" style={{ gap: 2 }}>
+            <button
+              className="rail-add-btn"
+              title="Из шаблона"
+              aria-label="Создать из шаблона"
+              onClick={() => setTemplateMenu(!templateMenu)}
+            >
+              <LayoutTemplate size={14} />
+            </button>
+            <button
+              className="rail-add-btn"
+              title="Новый раздел"
+              aria-label="Создать раздел"
+              disabled={busy}
+              onClick={() => setFolderDialog({ mode: "create", node: null })}
+            >
+              <Plus size={15} />
+            </button>
+          </div>
         </div>
 
         {foldersOpen && (
-          <FolderTree
-            nodes={folderTree}
+          <SectionList
+            sections={sectionList}
+            inboxCount={inboxCount}
             selected={folder || null}
-            onSelect={f => {
+            onSelect={path => {
               go("cards")
-              setFolder(f)
+              setFolder(path)
             }}
-            onAction={(action, node) =>
-              setFolderDialog({ mode: action, node } as FolderDialogState)
-            }
+            onTogglePin={togglePinSection}
+            onDropNote={assignNoteToSection}
           />
         )}
 
-        {tagStats.length > 0 && (
-          <>
-            <div className="rail-section">
-              <button
-                className="rail-section-toggle"
-                onClick={() => setTagsOpen(!tagsOpen)}
-              >
-                <span>Теги ({tagStats.length})</span>
-                <ChevronDown
-                  size={13}
-                  style={{ transform: tagsOpen ? "" : "rotate(-90deg)" }}
-                />
-              </button>
-            </div>
-            {tagsOpen && (
-              <div className="rail-tags">
-                {tagStats.slice(0, 24).map(t => (
-                  <button
-                    key={t.name}
-                    className={
-                      "rail-tag-chip" +
-                      (query.trim().toLowerCase() === "#" + t.name.toLowerCase()
-                        ? " is-active"
-                        : "")
-                    }
-                    onClick={() => {
-                      go("cards")
-                      setQuery("#" + t.name)
-                    }}
-                  >
-                    #{t.name} <span>{t.count}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-
         <div className="rail-footer">
+          <div className="rail-icon-bar" role="navigation" aria-label="Служебные разделы">
+            <button
+              type="button"
+              className={page === "graph" ? "is-active" : ""}
+              title="Граф знаний"
+              aria-label="Граф знаний"
+              onClick={() => go("graph")}
+            >
+              <Waypoints size={15} />
+            </button>
+            <button
+              type="button"
+              className={page === "archive" ? "is-active" : ""}
+              title="Архив"
+              aria-label="Архив"
+              onClick={() => go("archive")}
+            >
+              <Archive size={15} />
+            </button>
+            <button
+              type="button"
+              className={page === "trash" ? "is-active" : ""}
+              title="Корзина"
+              aria-label="Корзина"
+              onClick={() => go("trash")}
+            >
+              <Trash2 size={15} />
+            </button>
+            <button
+              type="button"
+              className={page === "settings" ? "is-active" : ""}
+              title="Настройки"
+              aria-label="Настройки"
+              onClick={() => go("settings")}
+            >
+              <Settings size={15} />
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
+              aria-label={trusted ? "Выйти с этого устройства" : "Заблокировать"}
+              onClick={() => void lock()}
+            >
+              <LockKeyhole size={15} />
+            </button>
+          </div>
+
           <button
             type="button"
             className="rail-cloud-btn"
@@ -2415,15 +2593,6 @@ function Workspace({
 
           <div className="rail-footer-row">
             <CloudIndicator sync={syncInfo} />
-            <button
-              className="rail-lock-icon"
-              disabled={busy}
-              title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
-              aria-label={trusted ? "Выйти с этого устройства" : "Заблокировать"}
-              onClick={() => void lock()}
-            >
-              <LockKeyhole size={15} />
-            </button>
           </div>
         </div>
       </aside>
@@ -2638,10 +2807,14 @@ function Workspace({
                   close={() => setEditor(null)}
                   save={put}
                   notes={vault.notes}
-                  onOpenNote={setEditor}
+                  onOpenNote={openNote}
                   onCreateNote={createTitled}
                   saveWithRename={saveWithRename}
                   onDeleteForever={deleteForever}
+                  canBack={navHistory.index > 0}
+                  canForward={navHistory.index >= 0 && navHistory.index < navHistory.ids.length - 1}
+                  onBack={goBack}
+                  onForward={goForward}
                 />
               ) : (
                 <div className="overview-canvas">
@@ -2765,7 +2938,42 @@ function Workspace({
                 <>
                   <div className="page-head">
                     <div className="page-head-title">
-                      <h1>{folder || "Заметки"}</h1>
+                      {folder && folder !== "__inbox__" && folder.includes("/") ? (
+                        <nav className="breadcrumbs" aria-label="Путь раздела">
+                          <button type="button" onClick={() => setFolder("")}>
+                            Заметки
+                          </button>
+                          {folder.split("/").map((part, i, arr) => {
+                            const target = arr.slice(0, i + 1).join("/")
+                            const isLast = i === arr.length - 1
+                            return (
+                              <span key={target} className="breadcrumb-seg">
+                                <ChevronRight size={14} className="muted" />
+                                {isLast ? (
+                                  <strong>{part}</strong>
+                                ) : (
+                                  <button type="button" onClick={() => setFolder(target)}>
+                                    {part}
+                                  </button>
+                                )}
+                              </span>
+                            )
+                          })}
+                        </nav>
+                      ) : (
+                        <h1>
+                          {folder === "__inbox__"
+                            ? "Входящие"
+                            : folder ||
+                              (page === "archive"
+                                ? "Архив"
+                                : page === "trash"
+                                  ? "Корзина"
+                                  : page === "favorites"
+                                    ? "Избранное"
+                                    : "Заметки")}
+                        </h1>
+                      )}
                       <span className="page-count">
                         {page === "links" ? links.length : selection.length}
                       </span>
@@ -3519,10 +3727,12 @@ function Workspace({
       {paletteOpen && (
         <CommandPalette
           notes={sortNotes(active, { field: "updated", dir: "desc", pinnedFirst: true })}
+          recentIds={recentIds}
           commands={([
-            { id: "new", label: "Новая заметка", hint: "Создать", run: create },
+            { id: "new", label: "Новая заметка", hint: "N", run: create },
             { id: "daily", label: "Заметка дня (Сегодня)", hint: "Дневник", run: openDaily },
-            { id: "go-notes", label: "Заметки", hint: "Раздел", run: () => go("cards") },
+            { id: "go-inbox", label: "Входящие (без раздела)", hint: "Раздел", run: () => { go("cards"); setFolder("__inbox__") } },
+            { id: "go-notes", label: "Все заметки", hint: "Раздел", run: () => go("cards") },
             { id: "go-tasks", label: "Задачи", hint: "Раздел", run: () => go("tasks") },
             { id: "go-graph", label: "Граф знаний", hint: "Раздел", run: () => go("graph") },
             { id: "go-settings", label: "Настройки", hint: "Раздел", run: () => go("settings") },
@@ -3530,8 +3740,8 @@ function Workspace({
               id: "toggle-layout",
               label:
                 notesLayout === "split"
-                  ? "Режим: Сетка карточек"
-                  : "Режим: Две панели (список + редактор)",
+                  ? "Режим: Плотные карточки (Keep)"
+                  : "Режим: Две панели (Obsidian)",
               hint: "Вид",
               run: () => setNotesLayout(v => (v === "split" ? "grid" : "split"))
             },
@@ -3554,7 +3764,7 @@ function Workspace({
               run: () => setTheme("oled")
             }
           ] satisfies PaletteCommand[])}
-          onOpenNote={setEditor}
+          onOpenNote={openNote}
           onClose={() => setPaletteOpen(false)}
         />
       )}
@@ -3570,10 +3780,14 @@ function Workspace({
           close={() => setEditor(null)}
           save={put}
           notes={vault.notes}
-          onOpenNote={setEditor}
+          onOpenNote={openNote}
           onCreateNote={createTitled}
           saveWithRename={saveWithRename}
           onDeleteForever={deleteForever}
+          canBack={navHistory.index > 0}
+          canForward={navHistory.index >= 0 && navHistory.index < navHistory.ids.length - 1}
+          onBack={goBack}
+          onForward={goForward}
         />
       )}
     </div>

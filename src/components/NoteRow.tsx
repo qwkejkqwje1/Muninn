@@ -28,6 +28,11 @@ export default function NoteRow({
   return (
     <button
       type="button"
+      draggable
+      onDragStart={e => {
+        e.dataTransfer.setData("application/x-muninn-note", note.id)
+        e.dataTransfer.effectAllowed = "move"
+      }}
       className={
         "note-row" +
         (active ? " is-active" : "") +

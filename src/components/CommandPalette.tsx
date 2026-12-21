@@ -18,6 +18,7 @@ export interface PaletteCommand {
 
 interface CommandPaletteProps {
   notes: Note[]
+  recentIds?: string[]
   commands: PaletteCommand[]
   onOpenNote: (note: Note) => void
   onClose: () => void
@@ -33,6 +34,7 @@ interface PaletteItem {
 
 export default function CommandPalette({
   notes,
+  recentIds = [],
   commands,
   onOpenNote,
   onClose
@@ -88,12 +90,33 @@ export default function CommandPalette({
       if (noteItems.length >= 25) break
     }
 
-    // Если запрос пустой: сначала топ-команды, затем недавние заметки.
-    // Если пользователь ищет: заметки наверх, затем подходящие команды.
-    return tokens.length
-      ? [...noteItems, ...cmdItems].slice(0, 30)
-      : [...cmdItems.slice(0, 6), ...noteItems.slice(0, 14)]
-  }, [text, commands, notes, onClose, onOpenNote])
+    // Если запрос пустой: сначала недавние заметки, затем топ-команды и остальные заметки.
+    if (!tokens.length) {
+      const byId = new Map(notes.map(n => [n.id, n]))
+      const recentSet = new Set<string>()
+      const recentItems: PaletteItem[] = []
+      for (const id of recentIds) {
+        const n = byId.get(id)
+        if (!n || recentSet.has(id)) continue
+        recentSet.add(id)
+        recentItems.push({
+          key: "recent:" + n.id,
+          kind: "note",
+          title: noteTitle(n),
+          sub: `Недавняя · ${formatNoteDateTime(n.created)}`,
+          run: () => {
+            onClose()
+            onOpenNote(n)
+          }
+        })
+        if (recentItems.length >= 5) break
+      }
+      const restNotes = noteItems.filter(i => !recentSet.has(i.key.slice(5)))
+      return [...recentItems, ...cmdItems.slice(0, 6), ...restNotes.slice(0, 10)]
+    }
+
+    return [...noteItems, ...cmdItems].slice(0, 30)
+  }, [text, commands, notes, recentIds, onClose, onOpenNote])
 
   useEffect(() => {
     setIndex(0)
