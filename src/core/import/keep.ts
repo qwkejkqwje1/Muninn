@@ -39,9 +39,12 @@ export function keep(files: Files) {
         if (x[key] != null && !Array.isArray(x[key])) warnings.push(`${key}: ожидался массив`)
       if (Array.isArray(x.listContent))
         x.listContent.forEach((it, i) => {
-          if (obj(it) && typeof it.text === "string")
-            n.body += (n.body ? "\n" : "") + `- [${it.isChecked === true ? "x" : " "}] ${it.text}`
-          else warnings.push(`Пункт ${i + 1}: нет текста`)
+          if (obj(it) && typeof it.text === "string") {
+            const clean = it.text.replace(/\r?\n+/g, " ").trim()
+            if (clean) {
+              n.body += (n.body ? "\n" : "") + `- [${it.isChecked === true ? "x" : " "}] ${clean}`
+            }
+          } else warnings.push(`Пункт ${i + 1}: нет текста`)
         })
       if (Array.isArray(x.labels))
         x.labels.forEach((l, i) => {
@@ -52,9 +55,15 @@ export function keep(files: Files) {
       n.pinned = x.isPinned === true
       n.deleted = x.isTrashed === true
       n.archived = x.isArchived === true
-      const usec = (v: unknown) => (v == null ? undefined : time(Math.floor(Number(v) / 1000)))
-      n.created = usec(x.createdTimestampUsec)
-      n.updated = usec(x.editedTimestampUsec)
+      const usec = (v: unknown) => {
+        if (v == null) return undefined
+        const ms = time(Math.floor(Number(v) / 1000))
+        return ms && ms > 0 ? ms : undefined
+      }
+      const created = usec(x.createdTimestampUsec)
+      const updated = usec(x.editedTimestampUsec)
+      n.created = created ?? updated
+      n.updated = updated ?? created
       if (Array.isArray(x.attachments))
         x.attachments.forEach((a, i) => {
           if (

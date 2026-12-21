@@ -338,6 +338,8 @@ function Workspace({
   const sessionRef = useRef(initial)
 
   const writing = useRef(false)
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const pendingWritesRef = useRef(0)
 
   const [page, setPage] = useState<Page>(readStartPage)
   const [start, setStart] = useState<StartPage>(readStartPage)
@@ -1079,20 +1081,26 @@ function Workspace({
   }
 
   async function withWriting(action: () => Promise<void>) {
-    if (writing.current) {
-      throw new Error("Дождитесь окончания сохранения.")
-    }
-
+    pendingWritesRef.current++
     writing.current = true
     setBusy(true)
     setError("")
 
-    try {
-      await action()
-    } finally {
-      writing.current = false
-      setBusy(false)
+    const runAction = async () => {
+      try {
+        await action()
+      } finally {
+        pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1)
+        if (pendingWritesRef.current === 0) {
+          writing.current = false
+          setBusy(false)
+        }
+      }
     }
+
+    const next = writeQueueRef.current.then(runAction, runAction)
+    writeQueueRef.current = next.catch(() => {})
+    return next
   }
 
   async function change(
@@ -1410,17 +1418,37 @@ function Workspace({
   }
 
   function toggleTask(noteId: string, taskId: string) {
-    const n = notesById.get(noteId)
-
-    if (!n) return
-
-    patch(n, { body: toggleTaskBody(n, taskId, todayStr) })
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: toggleTaskBody(n, taskId, todayStr),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
   }
 
   function editTask(noteId: string, taskId: string, update: TaskPatch) {
-    const n = notesById.get(noteId)
-    if (!n) return
-    patch(n, { body: updateTaskBody(n, taskId, update) })
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: updateTaskBody(n, taskId, update),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
     setEditingTaskId(null)
   }
 
@@ -2123,7 +2151,6 @@ function Workspace({
       <div className={"task" + (task.done ? " is-done" : "")} key={task.id}>
         <input
           type="checkbox"
-          disabled={busy}
           checked={task.done}
           onChange={() => toggleTask(
             task.noteId,
