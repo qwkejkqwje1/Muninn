@@ -1,0 +1,92 @@
+import { openDB, type IDBPDatabase } from "idb"
+
+// Локальный кэш зашифрованных объектов v2 (только шифротекст Uint8Array).
+// Объекты note и attachment в Muninn v2 неизменяемы по objectId, поэтому
+// повторное открытие хранилища не тратит сотни HTTP-запросов на уже
+// скачанные заметки и миниатюры. Открытый текст на диск не пишется.
+
+const DB_NAME = "muninn-obj-cache"
+const STORE = "objects"
+const MAX_ENTRIES = 6000
+
+let dbPromise: Promise<IDBPDatabase> | null = null
+
+function hasIndexedDB(): boolean {
+  return typeof indexedDB !== "undefined"
+}
+
+function getDb(): Promise<IDBPDatabase> {
+  if (!dbPromise) {
+    dbPromise = openDB(DB_NAME, 1, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains(STORE)) {
+          db.createObjectStore(STORE)
+        }
+      }
+    })
+  }
+  return dbPromise
+}
+
+export async function getCachedObject(
+  objectId: string
+): Promise<Uint8Array | null> {
+  if (!hasIndexedDB()) return null
+  try {
+    const db = await getDb()
+    const raw = await db.get(STORE, objectId)
+    if (raw instanceof Uint8Array) return raw
+    if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
+    return null
+  } catch {
+    return null
+  }
+}
+
+export async function putCachedObject(
+  objectId: string,
+  bytes: Uint8Array
+): Promise<void> {
+  if (!hasIndexedDB()) return
+  try {
+    const db = await getDb()
+    await db.put(STORE, bytes, objectId)
+  } catch {
+    // Кэш — best-effort: при переполнении квоты работаем напрямую с сетью.
+  }
+}
+
+export async function deleteCachedObject(objectId: string): Promise<void> {
+  if (!hasIndexedDB()) return
+  try {
+    const db = await getDb()
+    await db.delete(STORE, objectId)
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Удаляет из локального кэша устаревшие objectId, которых больше нет
+ * в текущем манифесте, и ограничивает размер кэша.
+ */
+export async function pruneObjectCache(keepIds: Set<string>): Promise<void> {
+  if (!hasIndexedDB()) return
+  try {
+    const db = await getDb()
+    const keys = await db.getAllKeys(STORE)
+    const tx = db.transaction(STORE, "readwrite")
+    let kept = 0
+    for (const key of keys) {
+      const id = String(key)
+      if (!keepIds.has(id) || kept >= MAX_ENTRIES) {
+        void tx.store.delete(key)
+      } else {
+        kept++
+      }
+    }
+    await tx.done
+  } catch {
+    // ignore
+  }
+}
