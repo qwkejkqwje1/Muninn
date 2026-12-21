@@ -30,12 +30,12 @@ function statement(sql) {
       return {
         async first() {
           if (sql.startsWith("DELETE FROM cloud_objects")) {
-            const [id, generation] = args
+            const [id, cutoff, generation] = args
             if (generation !== undefined && generation !== head.generation) {
               return null
             }
             const row = objects.get(id)
-            if (!row) return null
+            if (!row || row.created_at >= cutoff) return null
             objects.delete(id)
             return { encrypted_size: row.encrypted_size }
           }
@@ -164,4 +164,22 @@ it("cleanup проверяет generation, лимит и формат id", async
   expect((await cleanup(Array(501).fill(oldId))).status).toBe(400)
   expect((await cleanup(["../etc/passwd"])).status).toBe(400)
   expect((await cleanup([oldId], 2, "wrong")).status).toBe(401)
+})
+
+it("cleanup не трогает свежие объекты параллельного сохранения", async () => {
+  const freshId = crypto.randomUUID()
+  objects.set(freshId, {
+    object_id: freshId, kind: "note",
+    encrypted_size: 7, created_at: Date.now()
+  })
+  vault.set("objects/" + freshId, new Uint8Array(7))
+
+  const response = await cleanup([freshId, oldId])
+  expect(response.status).toBe(200)
+  const body = await response.json()
+  expect(body.deleted).toBe(1)
+  expect(body.skipped).toBe(1)
+  expect(objects.has(freshId)).toBe(true)
+  expect(vault.has("objects/" + freshId)).toBe(true)
+  expect(objects.has(oldId)).toBe(false)
 })

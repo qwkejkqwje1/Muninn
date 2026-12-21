@@ -420,9 +420,17 @@ export function createBlobStore(env, fetcher = fetch) {
     },
 
     async delete(key) {
-      for (const store of new Set([primary, bulk, mirror])) {
-        if (store) await store.delete(key).catch(() => {})
-      }
+      // bulk/mirror/primary могут быть одним провайдером (Koofr):
+      // удаляем по одному разу на провайдера и параллельно, иначе
+      // сборка мусора тысяч объектов идёт по два DELETE в Koofr
+      // на каждый объект строго последовательно.
+      const stores = [...new Map(
+        [primary, bulk, mirror, externalPrimary]
+          .filter(Boolean)
+          .map(store => [store.name, store])
+      ).values()]
+      await Promise.all(
+        stores.map(store => store.delete(key).catch(() => {})))
     },
 
     // Догнать зеркало: копирует только то, чего в нём нет.

@@ -774,43 +774,64 @@ async function cleanupObjects(request, env) {
 
   let deleted = 0
   let freedBytes = 0
+  let conflict = false
 
-  for (const id of new Set(deleteIds)) {
-    if (id === "header" || id === head?.manifest_id) continue
+  // Свежие объекты не трогаем: параллельное сохранение могло уже
+  // загрузить объект новой версии заметки, но ещё не опубликовать
+  // манифест, который на него ссылается. Для клиента он выглядит
+  // осиротевшим, а удаление сломало бы только что сохранённое.
+  const cutoff = Date.now() - 10 * 60 * 1000
+  const ids = [...new Set(deleteIds)]
+    .filter(id => id !== "header" && id !== head?.manifest_id)
+  let next = 0
 
-    // Удаление строки условно по generation: если другое устройство
-    // успело опубликовать новый манифест, объект не трогаем.
-    const removed = generation === undefined
-      ? await env.DB.prepare(
-          "DELETE FROM cloud_objects WHERE object_id = ? " +
-          "RETURNING encrypted_size"
-        ).bind(id).first()
-      : await env.DB.prepare(
-          "DELETE FROM cloud_objects WHERE object_id = ? AND EXISTS (" +
-          "SELECT 1 FROM cloud_head WHERE id = 1 AND generation = ?) " +
-          "RETURNING encrypted_size"
-        ).bind(id, generation).first()
+  // Пул вместо строгой последовательности: после импорта Keep
+  // осиротевших объектов тысячи, по одному DELETE в Koofr на
+  // объект сборка мусора занимала бы десятки минут и падала
+  // по тайм-ауту на пачке из 500.
+  const worker = async () => {
+    while (!conflict && next < ids.length) {
+      const id = ids[next++]
 
-    if (!removed) {
-      if (generation !== undefined) {
-        const current = await env.DB.prepare(
-          "SELECT generation FROM cloud_head WHERE id = 1"
-        ).first()
-        if (current?.generation !== generation) {
-          return failure(
-            409,
-            "REVISION_CONFLICT",
-            "Хранилище изменено на другом устройстве. " +
-            "Сборка мусора остановлена."
-          )
+      // Удаление строки условно по generation: если другое устройство
+      // успело опубликовать новый манифест, объект не трогаем.
+      const removed = generation === undefined
+        ? await env.DB.prepare(
+            "DELETE FROM cloud_objects WHERE object_id = ? " +
+            "AND created_at < ? RETURNING encrypted_size"
+          ).bind(id, cutoff).first()
+        : await env.DB.prepare(
+            "DELETE FROM cloud_objects WHERE object_id = ? " +
+            "AND created_at < ? AND EXISTS (" +
+            "SELECT 1 FROM cloud_head WHERE id = 1 AND generation = ?) " +
+            "RETURNING encrypted_size"
+          ).bind(id, cutoff, generation).first()
+
+      if (!removed) {
+        if (generation !== undefined) {
+          const current = await env.DB.prepare(
+            "SELECT generation FROM cloud_head WHERE id = 1"
+          ).first()
+          if (current?.generation !== generation) conflict = true
         }
+        continue
       }
-      continue
-    }
 
-    await vaultDelete(env, "objects/" + id).catch(() => {})
-    deleted++
-    freedBytes += Number(removed.encrypted_size)
+      await vaultDelete(env, "objects/" + id).catch(() => {})
+      deleted++
+      freedBytes += Number(removed.encrypted_size)
+    }
+  }
+  await Promise.all(Array.from(
+    { length: Math.min(10, ids.length) }, worker))
+
+  if (conflict) {
+    return failure(
+      409,
+      "REVISION_CONFLICT",
+      "Хранилище изменено на другом устройстве. " +
+      "Сборка мусора остановлена."
+    )
   }
 
   return json({
