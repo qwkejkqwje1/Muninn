@@ -89,6 +89,14 @@ export function hasCloudAccess() {
   return accessToken !== null
 }
 
+// Для мгновенного старта доверенного устройства из локального
+// зашифрованного снимка: токен подставляется сразу, а фоновая
+// сверка с сервером идёт без блокировки экрана.
+export function primeCloudToken(token: string) {
+  accessToken = token.trim()
+  setCloudStatus("connecting")
+}
+
 async function request<T>(
   path: string,
   init: RequestInit = {}

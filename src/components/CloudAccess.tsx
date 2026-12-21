@@ -13,9 +13,11 @@ import {
 
 import {
   CloudError,
-  connectCloud
+  connectCloud,
+  primeCloudToken
 } from "../core/cloud-client"
 import { clearTrust, loadTrust } from "../core/trust"
+import { clearFastSnapshot, loadFastSnapshot } from "../core/fast-cache"
 
 interface Props {
   children: ReactNode
@@ -48,6 +50,26 @@ export default function CloudAccess({
     loadTrust()
       .then(async trust => {
         if (!trust) return
+        // Если есть зашифрованный локальный снимок — пускаем в приложение
+        // мгновенно (<100 мс), не заставляя ждать сеть на экране «Muninn…».
+        const cached = await loadFastSnapshot(trust.key, trust.vaultId)
+        if (cached && active) {
+          primeCloudToken(trust.token)
+          setConnected(true)
+          setChecking(false)
+          void connectCloud(trust.token).catch(async failure => {
+            if (
+              failure instanceof CloudError &&
+              (failure.status === 401 || failure.status === 403)
+            ) {
+              await clearTrust()
+              await clearFastSnapshot()
+              location.reload()
+            }
+          })
+          return
+        }
+
         try {
           await connectCloud(trust.token)
           if (active) setConnected(true)
@@ -58,6 +80,7 @@ export default function CloudAccess({
           ) {
             // Устройство отозвано или токен истёк.
             await clearTrust()
+            await clearFastSnapshot()
           } else if (active) {
             setError(
               "Нет связи с сервером. Доверенное устройство войдёт " +

@@ -172,6 +172,11 @@ import { hydrateVault } from "./core/attachment-cache"
 import { createThumbnailSafe } from "./core/thumbnails"
 import { findOrphans } from "./core/orphans"
 import { clearTrust, loadTrust, rememberDevice } from "./core/trust"
+import {
+  clearFastSnapshot,
+  loadFastSnapshot,
+  saveFastSnapshot
+} from "./core/fast-cache"
 import { buildCapture, formatDate } from "./core/quick-parse"
 import { installImagePaste } from "./core/paste"
 import { imageMarkdown } from "./core/editor/inline-images"
@@ -253,36 +258,76 @@ export default function App() {
       return
     }
 
-    loadHeader()
-      .then(async header => {
-        setExisting(header)
-        if (!header) return
+    let cancelled = false
 
-        const trust = await loadTrust()
-        if (!trust || trust.vaultId !== header.vaultId) return
-
-        try {
-          setSession(await openV2WithKey(header, trust.key))
+    ;(async () => {
+      // 1. Мгновенный старт (<100 мс) из зашифрованного локального снимка
+      // доверенного устройства — без 5–10-секундного ожидания на экране «Muninn…».
+      const trust = await loadTrust().catch(() => null)
+      if (trust) {
+        const cached = await loadFastSnapshot(trust.key, trust.vaultId)
+        if (cached && !cancelled) {
+          setExisting(cached.header)
+          setSession({
+            key: trust.key,
+            envelope: {
+              ...cached.header,
+              revision: cached.v2.generation
+            },
+            vault: cached.vault,
+            v2: cached.v2
+          })
           setTrusted(true)
-        } catch (failure) {
-          // Ключ не подошёл (хранилище заменено) или доступ отозван:
-          // доверие снимается, дальше обычный вход с паролем.
-          if (
-            failure instanceof DOMException ||
-            (failure instanceof CloudError &&
-              (failure.status === 401 || failure.status === 403))
-          ) {
-            await clearTrust()
-          }
+          setLoading(false)
+          return
+        }
+      }
+
+      // 2. Холодный старт: обычная загрузка из облака.
+      const header = await loadHeader()
+      if (cancelled) return
+      setExisting(header)
+      if (!header || !trust || trust.vaultId !== header.vaultId) return
+
+      try {
+        const opened = await openV2WithKey(header, trust.key)
+        if (cancelled) return
+        setSession(opened)
+        setTrusted(true)
+        if (opened.v2) {
+          void saveFastSnapshot(opened.key, {
+            header: opened.envelope,
+            vault: opened.vault,
+            v2: opened.v2,
+            savedAt: Date.now()
+          })
+        }
+      } catch (failure) {
+        if (
+          failure instanceof DOMException ||
+          (failure instanceof CloudError &&
+            (failure.status === 401 || failure.status === 403))
+        ) {
+          await clearTrust()
+          await clearFastSnapshot()
+        }
+      }
+    })()
+      .catch(() => {
+        if (!cancelled) {
+          setFatal(
+            "Не удалось загрузить облачное хранилище. " +
+            "Проверьте интернет и обновите страницу."
+          )
         }
       })
-      .catch(() => {
-        setFatal(
-          "Не удалось загрузить облачное хранилище. " +
-          "Проверьте интернет и обновите страницу."
-        )
+      .finally(() => {
+        if (!cancelled) setLoading(false)
       })
-      .finally(() => setLoading(false))
+
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   if (fatal) {
@@ -300,7 +345,17 @@ export default function App() {
         onOpen={(opened, remember) => {
           setSession(opened)
           if (remember) {
-            void rememberDevice(opened).then(setTrusted)
+            void rememberDevice(opened).then(ok => {
+              setTrusted(ok)
+              if (ok && opened.v2) {
+                void saveFastSnapshot(opened.key, {
+                  header: opened.envelope,
+                  vault: opened.vault,
+                  v2: opened.v2,
+                  savedAt: Date.now()
+                })
+              }
+            })
           }
         }}
       />
@@ -318,6 +373,7 @@ export default function App() {
           await deleteDevice(thisDevice().id).catch(() => {})
           await clearTrust()
         }
+        await clearFastSnapshot()
         document.documentElement.style.visibility = "hidden"
         location.reload()
       }}
@@ -656,10 +712,16 @@ function Workspace({
     [active]
   )
 
-  const tasks = useMemo(
-    () => active.flatMap(tasksFromNote),
-    [active]
-  )
+  const tasks = useMemo(() => {
+    // Сортируем заметки по дате создания (сначала новые), сохраняя
+    // точный порядок строк внутри каждого чеклиста (например, из Keep).
+    const ordered = sortNotes(active, {
+      field: "created",
+      dir: "desc",
+      pinnedFirst: true
+    })
+    return ordered.flatMap(tasksFromNote)
+  }, [active])
 
   const openTasks = useMemo(
     () => tasks.filter(t => !t.done),
@@ -933,6 +995,14 @@ function Workspace({
       at: Date.now()
     })
     await clearPending(next.vault.id).catch(() => {})
+    if (trusted && next.v2) {
+      void saveFastSnapshot(next.key, {
+        header: next.envelope,
+        vault: next.vault,
+        v2: next.v2,
+        savedAt: Date.now()
+      })
+    }
     registerThisDevice()
   }
 
@@ -1070,28 +1140,32 @@ function Workspace({
   async function change(
     transform: (v: Vault) => Vault
   ) {
-    await withWriting(async () => {
-      const before = sessionRef.current
-      const transformed = transform(before.vault)
+    // 0 мс оптимистичное обновление UI: чекбоксы, закрепление, цвета и
+    // перетаскивание реагируют мгновенно в тот же кадр, а облако
+    // догоняет в фоне последовательной очередью.
+    const before = sessionRef.current
+    const transformed = transform(before.vault)
 
-      // Миграция маркеров задач только у новых и изменённых
-      // заметок: неизменённые не должны шуметь в синхронизации.
-      const previousBodies = new Map(
-        before.vault.notes.map(n => [n.id, n.body])
+    const previousBodies = new Map(
+      before.vault.notes.map(n => [n.id, n.body])
+    )
+    const nextVault: Vault = {
+      ...transformed,
+      notes: transformed.notes.map(note =>
+        previousBodies.get(note.id) === note.body
+          ? note
+          : { ...note, body: markTasks(note.body) }
       )
-      const nextVault: Vault = {
-        ...transformed,
-        notes: transformed.notes.map(note =>
-          previousBodies.get(note.id) === note.body
-            ? note
-            : { ...note, body: markTasks(note.body) }
-        )
-      }
+    }
 
-      awaitingOfferRef.current = false
-      setPendingOffer(0)
-      setLocalSession({ ...before, vault: nextVault })
-      await attemptSync(nextVault, conflictRef.current?.choices)
+    awaitingOfferRef.current = false
+    setPendingOffer(0)
+    setLocalSession({ ...before, vault: nextVault })
+
+    await withWriting(async () => {
+      // Синхронизируем самое свежее локальное состояние (схлопывая
+      // серию быстрых кликов по чекбоксам в одну чистую отправку).
+      await attemptSync(sessionRef.current.vault, conflictRef.current?.choices)
     })
   }
 
@@ -1174,6 +1248,50 @@ function Workspace({
       .catch(() => {})
 
     registerThisDevice()
+
+    // Фоновая сверка с облаком после мгновенного старта из локального
+    // снимка: если на другом устройстве появились правки, тихо подтянем.
+    void (async () => {
+      try {
+        const head = await getHead2()
+        const cur = sessionRef.current
+        if (
+          cancelled ||
+          writing.current ||
+          pendingRef.current ||
+          !head.exists ||
+          !head.generation ||
+          head.generation <= (cur.v2?.generation ?? 0)
+        ) {
+          return
+        }
+        const remote = await loadRemoteState(cur.key)
+        if (cancelled || writing.current || pendingRef.current) return
+        const next: Session = {
+          ...cur,
+          vault: remote.vault,
+          v2: remote.state,
+          envelope: { ...cur.envelope, revision: remote.generation }
+        }
+        setLocalSession(next)
+        setSyncInfo({
+          kind: "synced",
+          generation: remote.generation,
+          at: Date.now()
+        })
+        if (trusted) {
+          void saveFastSnapshot(next.key, {
+            header: next.envelope,
+            vault: next.vault,
+            v2: remote.state,
+            savedAt: Date.now()
+          })
+        }
+      } catch {
+        // Офлайн или временный сбой — продолжаем работать с локальным снимком.
+      }
+    })()
+
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -3478,8 +3596,7 @@ function Workspace({
                               ["Просрочено", taskGroups.overdue],
                               ["Сегодня", taskGroups.today],
                               ["Ближайшие 7 дней", taskGroups.soon],
-                              ["Позже", taskGroups.later],
-                              ["Без срока", taskGroups.none]
+                              ["Позже", taskGroups.later]
                             ] as const
                           ).map(
                             ([label, list]) =>
@@ -3489,6 +3606,43 @@ function Workspace({
                                   {list.map(renderTask)}
                                 </div>
                               )
+                          )}
+                          {taskGroups.none.length > 0 && (
+                            <div className="task-group">
+                              <h4>Без срока · {taskGroups.none.length}</h4>
+                              {(() => {
+                                // Группируем чеклисты (в т.ч. из Google Keep) по заметке-источнику,
+                                // сохраняя хронологию заметок и точный порядок пунктов внутри.
+                                const byNote: { note: Note; items: typeof taskGroups.none }[] = []
+                                const idxByNote = new Map<string, number>()
+                                for (const t of taskGroups.none) {
+                                  const note = notesById.get(t.noteId)
+                                  if (!note) continue
+                                  const existing = idxByNote.get(note.id)
+                                  if (existing === undefined) {
+                                    idxByNote.set(note.id, byNote.length)
+                                    byNote.push({ note, items: [t] })
+                                  } else {
+                                    byNote[existing].items.push(t)
+                                  }
+                                }
+                                return byNote.map(({ note, items }) => (
+                                  <div key={note.id} className="task-note-group">
+                                    <button
+                                      type="button"
+                                      className="task-note-group-head"
+                                      onClick={() => openNote(note)}
+                                    >
+                                      <strong>{noteTitle(note)}</strong>
+                                      <small className="muted">
+                                        {formatNoteDateTime(note.created)} · {items.length}
+                                      </small>
+                                    </button>
+                                    {items.map(renderTask)}
+                                  </div>
+                                ))
+                              })()}
+                            </div>
                           )}
                           {!openTasks.length && (
                             <p className="muted">Открытых задач нет.</p>

@@ -749,21 +749,29 @@ export default function Editor({
               <option key={f} value={f} />
             ))}
           </datalist>
-          <select
-            className="editor-prop-select"
-            aria-label="Цвет заметки"
-            value={draft.color}
-            onChange={e => update({
-              color: e.target.value as Note["color"]
-            })}
-          >
-            <option value="default">Без цвета</option>
-            <option value="amber">Янтарный</option>
-            <option value="green">Зелёный</option>
-            <option value="blue">Синий</option>
-            <option value="violet">Фиолетовый</option>
-            <option value="rose">Розовый</option>
-          </select>
+          <div className="editor-color-dots" role="group" aria-label="Цвет заметки">
+            {(
+              [
+                ["default", "Без цвета"],
+                ["amber", "Янтарный"],
+                ["green", "Зелёный"],
+                ["blue", "Синий"],
+                ["violet", "Фиолетовый"],
+                ["rose", "Розовый"]
+              ] as const
+            ).map(([c, label]) => (
+              <button
+                key={c}
+                type="button"
+                title={label}
+                aria-label={label}
+                className={
+                  "color-dot-btn dot-" + c + (draft.color === c ? " active" : "")
+                }
+                onClick={() => update({ color: c })}
+              />
+            ))}
+          </div>
         </div>
 
         <div className="editor-tags-row">
