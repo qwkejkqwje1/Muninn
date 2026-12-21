@@ -43,7 +43,7 @@ export async function loadAttachment(
   if (ref.data) {
     // Оригинал уже в памяти: заодно достроим миниатюру старой
     // картинке, она сохранится при следующем persistV2.
-    if (!ref.thumb) {
+    if (!ref.thumb && !ref.thumbObjectId) {
       const thumb = await createThumbnailSafe(ref)
       if (thumb) {
         ref.thumb = thumb
@@ -75,7 +75,7 @@ export async function loadAttachment(
         data: base64(bytes),
         size: bytes.length
       }
-      if (!image.thumb) {
+      if (!image.thumb && !image.thumbObjectId) {
         const thumb = await createThumbnailSafe(image)
         if (thumb) {
           image.thumb = thumb
@@ -153,7 +153,17 @@ export async function hydrateVault(
     const images: ImageData[] = []
     for (const image of note.images) {
       try {
-        images.push(await loadAttachment(session, image))
+        const full = await loadAttachment(session, image)
+        // Копия должна быть самодостаточной: миниатюру, которую ещё
+        // не показывали, строим из оригинала.
+        if (!full.thumb) {
+          const thumb = await createThumbnailSafe(full)
+          if (thumb) {
+            Object.assign(full, { thumb, thumbType: "image/webp",
+              thumbObjectId: undefined, thumbHash: undefined })
+          }
+        }
+        images.push(full)
       } catch (error) {
         throw new Error(
           "Не удалось загрузить изображение «" + image.name + "»: " +

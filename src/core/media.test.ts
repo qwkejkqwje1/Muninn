@@ -177,9 +177,10 @@ it("открытие грузит миниатюру, а не оригинал; 
   const image = opened.vault.notes[0].images[0]
 
   expect(image.data).toBeUndefined()
-  expect(image.thumb).toBe(data)
+  expect(image.thumb).toBeUndefined()
   expect(store.getCalls).not.toContain(savedImage.objectId)
-  expect(store.getCalls).toContain(savedImage.thumbObjectId)
+  // Миниатюра скачивается только при показе.
+  expect(store.getCalls).not.toContain(savedImage.thumbObjectId)
 
   expect((await loadAttachment(opened, image)).data).toBe(data)
   expect(peekAttachment(imageId)?.data).toBe(data)
@@ -265,7 +266,7 @@ it("читает манифест 0.1.5 без thumbs и мигрирует ми
   // Открываем по header envelope, как приложение: revision в нём
   // не меняется, generation живёт в манифесте.
   const reopened = await openV2(session.envelope, secret)
-  expect(reopened.vault.notes[0].images[0].thumb).toBe(data)
+  expect(reopened.vault.notes[0].images[0].thumbObjectId).toBe(nextImage.thumbObjectId)
   expect(reopened.vault.notes[0].images[0].data).toBeUndefined()
   expect(store.getCalls).not.toContain(objectId)
 })

@@ -382,7 +382,7 @@ export async function persistV2(
         image.thumbHash ??= previous.thumbHash
       }
 
-      if (image.data && (!image.thumb || attachmentChanged)) {
+      if (image.data && ((!image.thumb && !image.thumbObjectId) || attachmentChanged)) {
         const thumb = await createThumbnailSafe(image)
         if (thumb) {
           image.thumb = thumb
@@ -677,23 +677,6 @@ export async function loadRemoteState(
           if (hash && hash !== "unknown") image.thumbHash = hash
         }
 
-        if (image.thumbObjectId) {
-          try {
-            const bytes = await decryptObject(
-              key, image.thumbObjectId, "attachment",
-              await getObject(image.thumbObjectId))
-            image.thumb = base64(bytes)
-            image.thumbType = "image/webp"
-          } catch {
-            // Битая/отсутствующая миниатюра не должна мешать
-            // открыть хранилище: покажем плейсхолдер, а ссылка
-            // сбросится, чтобы миниатюра пересоздалась позже.
-            image.thumb = undefined
-            image.thumbObjectId = undefined
-            image.thumbHash = undefined
-            image.thumbType = undefined
-          }
-        }
       }))
 
       for (const file of note.files ?? []) {

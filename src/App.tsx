@@ -1,3 +1,5 @@
+import { backgroundPaused } from "./core/quota"
+import { setThumbKey } from "./core/lazy-thumb"
 import { publishRekey } from "./core/cloud-client"
 import { clearObjectCache } from "./core/object-cache"
 import {
@@ -412,6 +414,7 @@ function Workspace({
 }) {
   const [session, setSession] = useState(initial)
   const sessionRef = useRef(initial)
+  setThumbKey(sessionRef.current.key)
 
   const writing = useRef(false)
   const localMutationSeqRef = useRef(0)
@@ -1454,8 +1457,13 @@ function Workspace({
   useEffect(() => {
     void pullInbox().catch(() => {})
 
+    let lastInbox = Date.now()
     const retry = () => {
+      if (backgroundPaused()) return
       if (!awaitingOfferRef.current) void retryPending()
+      // Ящик опрашиваем не чаще раза в 5 минут: каждый запрос читает D1.
+      if (Date.now() - lastInbox < 300000) return
+      lastInbox = Date.now()
       void pullInbox().catch(() => {})
     }
     const visible = () => {

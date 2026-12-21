@@ -14,6 +14,7 @@ import {
 import { bytes64, type Session } from "../core/crypto"
 import type { ImageData } from "../core/models"
 import { downloadBlob } from "../core/portable"
+import { useLazyThumb } from "../core/lazy-thumb"
 
 // Миниатюра для карточек и списка редактора. Старой картинке без
 // миниатюры показываем оригинал, если он уже в памяти, иначе
@@ -25,6 +26,7 @@ export function Thumb({
   image: ImageData
   className?: string
 }) {
+  const watch = useLazyThumb(image)
   if (image.thumb) {
     return (
       <img
@@ -47,6 +49,7 @@ export function Thumb({
   }
   return (
     <span
+      ref={watch}
       className={(className ? className + " " : "") + "image-placeholder"}
       role="img"
       aria-label={image.name}

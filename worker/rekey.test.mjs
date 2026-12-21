@@ -52,3 +52,13 @@ it("rekey меняет манифест и заголовок вместе ил�
   await put("header", "header", "password-changed")
   expect(await header()).toBe("password-changed")
 })
+
+it("исчерпанный лимит отдаётся понятным кодом", async () => {
+  const token = "t".repeat(48)
+  const DB = { prepare() { throw new Error("D1 free tier daily row read limit exceeded") } }
+  const res = await worker.fetch(new Request("https://x/api/v1/head2", {
+    headers: { Authorization: "Bearer " + token }
+  }), { DB, MUNINN_ACCESS_TOKEN: token }, {})
+  expect(res.status).toBe(503)
+  expect((await res.json()).code).toBe("QUOTA_EXCEEDED")
+})

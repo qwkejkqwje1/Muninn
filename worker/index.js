@@ -693,8 +693,9 @@ async function putObject(request, env, id, ctx) {
   if (existing && kind !== "header") {
     if (dedup) {
       await env.DB.prepare(
-        "UPDATE cloud_objects SET created_at = ? WHERE object_id = ?"
-      ).bind(Date.now(), id).run()
+        "UPDATE cloud_objects SET created_at = ? " +
+        "WHERE object_id = ? AND created_at < ?"
+      ).bind(Date.now(), id, Date.now() - 300000).run()
       // Keyed-CAS: objectId детерминированно выведен из HMAC(dedupKey, plaintext).
       // Повторная заливка того же контента с новым случайным IV идемпотентна —
       // не перезаписываем Koofr и не отдаём ложный 409.
@@ -827,8 +828,8 @@ async function checkObjectsExist(request, env) {
       `SELECT object_id FROM cloud_objects WHERE object_id IN (${placeholders})`
     ).bind(...slice).all()
     await env.DB.prepare(
-      `UPDATE cloud_objects SET created_at = ? WHERE object_id IN (${placeholders})`
-    ).bind(Date.now(), ...slice).run()
+      `UPDATE cloud_objects SET created_at = ? WHERE object_id IN (${placeholders}) AND created_at < ?`
+    ).bind(Date.now(), ...slice, Date.now() - 300000).run()
     for (const row of results ?? []) {
       if (row?.object_id) present.push(row.object_id)
     }
@@ -1437,7 +1438,11 @@ export default {
     if (url.pathname.startsWith("/api/")) {
       try {
         return await api(request, env, ctx)
-      } catch {
+      } catch (error) {
+        if (/daily .*limit|limit exceeded/i.test(String(error?.message))) {
+          return failure(503, "QUOTA_EXCEEDED",
+            "Исчерпан дневной лимит Cloudflare. Сброс в 00:00 UTC.")
+        }
         return failure(
           500,
           "SERVER_ERROR",

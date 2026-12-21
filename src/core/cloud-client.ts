@@ -1,4 +1,5 @@
 import { logDiag } from "./diag-log"
+import { countWrite, noteCloudError } from "./quota"
 import { getCachedObject, putCachedObject } from "./object-cache"
 import {
   envelopeSchema,
@@ -172,6 +173,7 @@ async function request<T>(
         setCloudStatus("error")
       }
 
+      noteCloudError(error.code || "", error.message || "")
       logDiag("error",
         (init.method || "GET") + " " + path + " -> " +
         response.status + " " + (error.code || "UNKNOWN") +
@@ -381,6 +383,7 @@ async function rawRequest(path: string, init: RequestInit): Promise<Response> {
       detail = data.error?.message || data.message || ""
       code = data.code || code
     } catch { /* тело не JSON — обойдёмся статусом */ }
+    noteCloudError(code, detail)
     throw new CloudError(
       detail || "Ошибка Cloud API (" + response.status + ").",
       code, response.status)
@@ -392,6 +395,7 @@ export async function putObject(
   id: string, kind: string, bytes: Uint8Array, dedup = false
 ): Promise<void> {
   setCloudStatus("saving")
+  countWrite()
   await rawRequest("/api/v1/objects/" + encodeURIComponent(id), {
     method: "PUT",
     headers: {

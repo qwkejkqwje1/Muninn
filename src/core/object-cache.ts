@@ -7,7 +7,7 @@ import { openDB, type IDBPDatabase } from "idb"
 
 const DB_NAME = "muninn-obj-cache"
 const STORE = "objects"
-const MAX_ENTRIES = 4000
+const MAX_ENTRIES = 20000
 let puts = 0
 
 let dbPromise: Promise<IDBPDatabase> | null = null

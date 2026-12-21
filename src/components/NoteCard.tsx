@@ -1,3 +1,4 @@
+import { Thumb } from "./Gallery"
 import { memo, useMemo } from "react"
 import {
   Archive,
@@ -124,11 +125,6 @@ const NoteCard = memo(function NoteCard({
     }, [note, isList])
 
   const cover = note.images[0]
-  const coverSrc = cover?.thumb
-    ? `data:${cover.thumbType ?? "image/webp"};base64,${cover.thumb}`
-    : cover?.data
-      ? `data:${cover.type};base64,${cover.data}`
-      : null
   const fileCount = note.files?.length ?? 0
 
   return (
@@ -167,9 +163,9 @@ const NoteCard = memo(function NoteCard({
         }}
         onClick={e => onOpen(note, e.shiftKey)}
       >
-        {coverSrc && (
+        {cover && (
           <div className="card-cover-wrap">
-            <img className="cover" src={coverSrc} alt="" loading="lazy" />
+            <Thumb image={cover} className="cover" />
             {note.images.length > 1 && (
               <span className="card-cover-count">+{note.images.length - 1}</span>
             )}
