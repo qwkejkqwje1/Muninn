@@ -371,16 +371,19 @@ async function rawRequest(path: string, init: RequestInit): Promise<Response> {
     // Показываем причину с сервера, а не голый статус: иначе
     // «не отправляется» невозможно диагностировать.
     let detail = ""
+    let code = "OBJECT_ERROR"
     try {
       const data = await response.clone().json() as {
         error?: { message?: string }
         message?: string
+        code?: string
       }
       detail = data.error?.message || data.message || ""
+      code = data.code || code
     } catch { /* тело не JSON — обойдёмся статусом */ }
     throw new CloudError(
       detail || "Ошибка Cloud API (" + response.status + ").",
-      "OBJECT_ERROR", response.status)
+      code, response.status)
   }
   return response
 }
@@ -711,4 +714,9 @@ export async function requestTrust(
   }
 
   return { token: data.token, expiresAt: data.expiresAt }
+}
+
+// Мимо локального кэша: для проверки того, что реально лежит в облаке.
+export function getObjectFresh(id: string): Promise<Uint8Array> {
+  return limited(() => download("/api/v1/objects/" + encodeURIComponent(id)))
 }

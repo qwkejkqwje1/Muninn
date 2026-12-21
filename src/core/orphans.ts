@@ -28,6 +28,10 @@ export function findOrphans(
     throw new Error("Нет активного манифеста: сборка мусора запрещена.")
   }
 
+  if (state.damaged?.length) {
+    throw new Error("Есть повреждённые заметки: сборка мусора запрещена.")
+  }
+
   const live = new Set<string>([
     "header",
     state.manifestId,

@@ -56,7 +56,8 @@ import {
 
 import CommandPalette, { type PaletteCommand } from "./components/CommandPalette"
 import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
-import SettingsView from "./components/SettingsView"
+import { deferred } from "./components/lazy"
+import { checkVault } from "./core/vault-check"
 import NoteRow from "./components/NoteRow"
 import NoteCard from "./components/NoteCard"
 import QuickComposer from "./components/QuickComposer"
@@ -82,7 +83,6 @@ import {
 
 import Unlock from "./components/Unlock"
 import Editor from "./components/Editor"
-import { Graph } from "./components/Graph"
 import {
   DAILY_FOLDER,
   TEMPLATES_FOLDER,
@@ -165,7 +165,6 @@ import {
 } from "./core/tasks"
 import { StorageMeter } from "./components/StorageMeter"
 import BackendsPanel from "./components/BackendsPanel"
-import ImportPanel from "./components/ImportPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
 import {
   CloudError,
@@ -254,6 +253,10 @@ function readStartPage(): StartPage {
 
   return parsed.success ? parsed.data : "home"
 }
+
+const SettingsView = deferred(() => import("./components/SettingsView").then(m => m.default))
+const ImportPanel = deferred(() => import("./components/ImportPanel").then(m => m.default))
+const Graph = deferred(() => import("./components/Graph").then(m => m.Graph))
 
 export default function App() {
   const [session, setSession] =
@@ -1729,6 +1732,9 @@ function Workspace({
     fullKeyRotation = false
   ): Promise<string | undefined> {
     const current = sessionRef.current
+    if (fullKeyRotation && current.v2?.damaged?.length) {
+      throw new Error("Есть повреждённые заметки: смена ключа потеряла бы их.")
+    }
     if (!fullKeyRotation) {
       const { envelope: nextEnvelope, recovery } = await rekeyEnvelope(
         current.envelope,
@@ -2173,6 +2179,23 @@ function Workspace({
     }
   }
 
+  async function verifyVault() {
+    setBusy(true)
+    setError("")
+    try {
+      const result = await checkVault(sessionRef.current, (done, total) =>
+        setDataTask("Проверка: " + done + " / " + total))
+      alert(result.broken.length
+        ? "Повреждено или недоступно объектов: " + result.broken.length + " из " + result.total
+        : "Все объекты на месте и расшифровываются: " + result.total)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Проверка не удалась.")
+    } finally {
+      setDataTask("")
+      setBusy(false)
+    }
+  }
+
   async function makeBackup() {
     setBusy(true)
     setError("")
@@ -2591,6 +2614,11 @@ function Workspace({
         <div className="error">
           <span>{error}</span>
           <button onClick={() => setError("")} aria-label="Закрыть">×</button>
+        </div>
+      )}
+      {!!session.v2?.damaged?.length && (
+        <div className="sync-banner">
+          <span>Не открылись заметки: {session.v2.damaged.length}. Ссылки на них сохранены, в экспорт и копию они не попадут.</span>
         </div>
       )}
       {pendingOffer > 0 && (
@@ -3819,6 +3847,7 @@ function Workspace({
                   trashBytes={trashBytes}
                   dataTask={dataTask}
                   makeBackup={makeBackup}
+                  verifyVault={verifyVault}
                   makeExport={makeExport}
                   onImport={added =>
                     change(v => ({ ...v, notes: [...v.notes, ...added] }))

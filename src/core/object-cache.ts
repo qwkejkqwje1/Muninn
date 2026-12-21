@@ -7,7 +7,8 @@ import { openDB, type IDBPDatabase } from "idb"
 
 const DB_NAME = "muninn-obj-cache"
 const STORE = "objects"
-const MAX_ENTRIES = 6000
+const MAX_ENTRIES = 4000
+let puts = 0
 
 let dbPromise: Promise<IDBPDatabase> | null = null
 
@@ -47,10 +48,17 @@ export async function putCachedObject(
   objectId: string,
   bytes: Uint8Array
 ): Promise<void> {
-  if (!hasIndexedDB()) return
+  // Крупные оригиналы не кэшируем, общее число записей ограничено.
+  if (!hasIndexedDB() || bytes.byteLength > 256 * 1024) return
   try {
     const db = await getDb()
     await db.put(STORE, bytes, objectId)
+    if (++puts % 200 === 0) {
+      const keys = await db.getAllKeys(STORE)
+      for (const key of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES))) {
+        await db.delete(STORE, key)
+      }
+    }
   } catch {
     // Кэш — best-effort: при переполнении квоты работаем напрямую с сетью.
   }

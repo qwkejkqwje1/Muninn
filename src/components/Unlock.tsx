@@ -12,9 +12,8 @@ import {
   type Envelope
 } from "../core/crypto"
 
-import { openV2, persistV2, publishNew, importV1ToV2 } from "../core/vault-v2"
+import { openV2, publishNew, importV1ToV2, replaceVault } from "../core/vault-v2"
 import { restoreChunkedZip } from "../core/portable"
-import { getHead2 } from "../core/cloud-client"
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
 import RavenLogo from "./RavenLogo"
 
@@ -123,25 +122,7 @@ export default function Unlock({
             recover,
             nextPass
           )
-          const head = await getHead2().catch(() => ({
-            exists: false,
-            manifestId: null,
-            generation: 0
-          }))
-          opened = head.exists && head.manifestId
-            ? await persistV2(
-                {
-                  ...restored,
-                  v2: {
-                    manifestId: head.manifestId,
-                    generation: head.generation ?? 0,
-                    noteObjects: {},
-                    attachments: {}
-                  }
-                },
-                restored.vault
-              )
-            : await publishNew(restored)
+          opened = await replaceVault(restored)
         } else if (imported) {
           if (existing && !confirm(
             "Резервная копия заменит текущее облачное хранилище. Продолжить?"
@@ -438,7 +419,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.6.29-alpha · Облачное хранилище
+          Muninn 0.6.28-alpha · Облачное хранилище
         </small>
       </form>
     </main>

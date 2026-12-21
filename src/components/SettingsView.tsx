@@ -55,6 +55,7 @@ export interface SettingsViewProps {
   trashBytes: number
   dataTask: string
   makeBackup: () => Promise<void>
+  verifyVault: () => Promise<void>
   makeExport: () => Promise<void>
   onImport: (added: Note[]) => Promise<void>
   importFolderCount: number
@@ -134,7 +135,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.29-alpha</p>
+        <p className="muted">Muninn 0.6.28-alpha</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -347,6 +348,9 @@ export default function SettingsView(props: SettingsViewProps) {
               упаковываются в пообъектный зашифрованный .muninn.zip без лимита размера.
             </p>
             <div className="row wrap">
+              <button onClick={() => void props.verifyVault()}>
+                Проверить хранилище
+              </button>
               <button
                 className="primary"
                 disabled={props.busy}
@@ -415,7 +419,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.29-alpha · AES-256-GCM ·{" "}
+              Muninn 0.6.28-alpha · AES-256-GCM ·{" "}
               {props.kdf === "Argon2id"
                 ? "Argon2id (32 МиБ, memory-hard)"
                 : "PBKDF2-SHA256 (600 000 итераций — при смене пароля обновится до Argon2id)"}

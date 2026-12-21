@@ -61,14 +61,16 @@ export async function buildChunkedZipBytes(
           format: "muninn-backup-v2-zip",
           vaultId: hydratedVault.id,
           createdAt: Date.now(),
-          noteCount: hydratedVault.notes.length,
-          folders: hydratedVault.folders
+          noteCount: hydratedVault.notes.length
         },
         null,
         2
       )
     )
   }
+
+  files["folders.bin"] = await encryptObject(
+    session.key, "folders", "backup", enc.encode(JSON.stringify(hydratedVault.folders)))
 
   for (const note of hydratedVault.notes) {
     const cleanNote = {
@@ -179,11 +181,20 @@ export async function restoreChunkedZip(
     notes.push(noteSchema.parse(rawNote))
   }
 
+  if (typeof (meta as { noteCount?: number }).noteCount === "number" &&
+      notes.length !== (meta as { noteCount?: number }).noteCount) {
+    throw new Error("Архив неполный: часть заметок отсутствует.")
+  }
+  const folders = entries["folders.bin"]
+    ? JSON.parse(dec.decode(await decryptObject(
+        unlocked.key, "folders", "backup", entries["folders.bin"])))
+    : meta.folders
+
   const vault = vaultSchema.parse({
     schemaVersion: 1,
     id: meta.vaultId || header.vaultId,
     notes,
-    folders: meta.folders ?? []
+    folders: folders ?? []
   })
 
   return {

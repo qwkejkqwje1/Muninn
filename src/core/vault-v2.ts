@@ -8,9 +8,9 @@ import {
   type ImageData, type Note, type Vault
 } from "./models"
 import {
-  checkObjectsExist, getHead2, getObject, putObject, publishHead
+  CloudError, checkObjectsExist, getHead2, getObject, putObject, publishHead, publishRekey
 } from "./cloud-client"
-import { putCachedObject } from "./object-cache"
+import { deleteCachedObject, putCachedObject } from "./object-cache"
 import { assertNoRollback, recordGeneration } from "./rollback-guard"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
@@ -270,8 +270,18 @@ function notePayload(note: Note) {
 // Хэш payload заметки ровно в том виде, в каком persistV2 пишет
 // его в манифест. Нужен трёхстороннему слиянию: локальная заметка
 // сравнивается с base и remote по хэшу, а не по времени.
+const hashMemo = new Map<string, { payload: string; hash: string }>()
+
+async function payloadHash(id: string, payload: string): Promise<string> {
+  const known = hashMemo.get(id)
+  if (known?.payload === payload) return known.hash
+  const hash = await hashText(payload)
+  hashMemo.set(id, { payload, hash })
+  return hash
+}
+
 export async function notePayloadHash(note: Note): Promise<string> {
-  return hashText(JSON.stringify(notePayload(note)))
+  return payloadHash(note.id, JSON.stringify(notePayload(note)))
 }
 
 export async function loadHeader(): Promise<Envelope | null> {
@@ -431,7 +441,7 @@ export async function persistV2(
   const pendingNotes: PendingNote[] = []
   for (const note of vault.notes) {
     const payload = JSON.stringify(notePayload(note))
-    const hash = await hashText(payload)
+    const hash = await payloadHash(note.id, payload)
     const existing = state.noteObjects[note.id]
     if (state.history?.[note.id]) history[note.id] = state.history[note.id]
     if (existing && existing.hash === hash) {
@@ -488,6 +498,14 @@ export async function persistV2(
   await Promise.all(Array.from(
     { length: Math.min(8, pendingNotes.length) }, uploadNote))
 
+  const ownIds = new Set(vault.notes.map(n => n.id))
+  const damaged = (state.damaged ?? []).filter(d => !ownIds.has(d.entry.id))
+  for (const item of damaged) {
+    Object.assign(attachments, item.attachments)
+    Object.assign(thumbs, item.thumbs)
+    const versions = state.history?.[item.entry.id]
+    if (versions) history[item.entry.id] = versions
+  }
   const generation = state.generation + 1
   const manifest: Manifest = {
     schemaVersion: 2, vaultId: vault.id, generation,
@@ -496,7 +514,7 @@ export async function persistV2(
       hash: noteObjects[n.id].hash,
       at: noteObjects[n.id].at,
       refs: noteObjects[n.id].refs
-    })),
+    })).concat(damaged.map(d => d.entry as never)),
     attachments,
     folders: vault.folders ?? [],
     thumbs,
@@ -514,7 +532,7 @@ export async function persistV2(
   return {
     key: session.key, vault,
     envelope: { ...session.envelope, revision: generation },
-    v2: { manifestId, generation, noteObjects, attachments, history }
+    v2: { manifestId, generation, noteObjects, attachments, history, damaged }
   }
 }
 
@@ -574,8 +592,10 @@ export async function loadRemoteState(
   }
   assertNoRollback(manifest.vaultId, manifest.generation)
 
-  const notes: Note[] = await Promise.all(
+  const damaged: NonNullable<V2State["damaged"]> = []
+  const loaded = await Promise.all(
     manifest.notes.map(async entry => {
+      try {
       const payload = JSON.parse(dec.decode(await decryptObject(
         key, entry.objectId, "note",
         await getObject(entry.objectId))))
@@ -629,8 +649,26 @@ export async function loadRemoteState(
       }
 
       return note
+      } catch (error) {
+        // Сбой сети или сервера — не повреждение: прерываем открытие.
+        if (error instanceof CloudError && error.status !== 404 &&
+            error.code !== "OBJECT_MISSING" && error.code !== "INTEGRITY_ERROR") {
+          throw error
+        }
+        void deleteCachedObject(entry.objectId)
+        const own = (map: Record<string, string>) => Object.fromEntries(
+          Object.entries(map).filter(([, ref]) =>
+            entry.refs?.includes(ref.split(":")[0])))
+        damaged.push({
+          entry,
+          attachments: own(manifest.attachments),
+          thumbs: own(manifest.thumbs ?? {})
+        })
+        return null
+      }
     })
   )
+  const notes = loaded.filter((n): n is Note => n !== null)
 
   return {
     manifestId: head.manifestId,
@@ -644,16 +682,18 @@ export async function loadRemoteState(
     state: {
       manifestId: head.manifestId,
       generation: manifest.generation,
-      noteObjects: Object.fromEntries(manifest.notes.map(n =>
+      noteObjects: Object.fromEntries(manifest.notes
+        .filter(n => !damaged.some(d => d.entry.id === n.id)).map(n =>
         [n.id, {
           objectId: n.objectId, hash: n.hash, at: n.at, refs: n.refs
         }])),
       attachments: manifest.attachments,
+      damaged,
       history: sanitizeHistory(
         manifest.history, new Set(manifest.notes.map(n => n.id)))
     },
     remoteHashes: Object.fromEntries(
-      manifest.notes.map(n => [n.id, n.hash])
+      manifest.notes.filter(n => !damaged.some(d => d.entry.id === n.id)).map(n => [n.id, n.hash])
     )
   }
 }
@@ -673,7 +713,7 @@ export async function openV2(
   if (recoveryMode) {
     // Новый пароль: обновляем заголовок с новыми обёртками ключа.
     await putObject(HEADER_ID, "header",
-      enc.encode(JSON.stringify(unlocked.envelope))).catch(() => {})
+      enc.encode(JSON.stringify(unlocked.envelope)))
   }
   return session
 }
@@ -693,20 +733,23 @@ export async function openV2WithKey(
   }
 }
 
+// Замена существующего хранилища копией: пока манифест не загружен,
+// старые заголовок и данные остаются нетронутыми.
+export async function replaceVault(session: Session): Promise<Session> {
+  const head = await getHead2()
+  if (!head.exists || !head.manifestId) return publishNew(session)
+  return persistV2(
+    { ...session, v2: { manifestId: head.manifestId,
+      generation: head.generation ?? 0, noteObjects: {}, attachments: {} } },
+    session.vault, undefined,
+    (expected, id, generation) =>
+      publishRekey(expected, id, generation, session.envelope))
+}
+
 export async function importV1ToV2(
   imported: Envelope, secret: string
 ): Promise<Session> {
-  const unlocked = await unlockVault(imported, secret)
-  const head = await getHead2()
-  await putObject(HEADER_ID, "header",
-    enc.encode(JSON.stringify(unlocked.envelope))).catch(() => {})
-  const session: Session = {
-    ...unlocked,
-    v2: { manifestId: head.manifestId,
-      generation: head.generation ?? 0,
-      noteObjects: {}, attachments: {} }
-  }
-  return persistV2(session, unlocked.vault)
+  return replaceVault(await unlockVault(imported, secret))
 }
 
 export async function publishNew(session: Session): Promise<Session> {

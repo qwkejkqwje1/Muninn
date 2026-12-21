@@ -61,7 +61,9 @@ import { base64, type Session } from "../core/crypto"
 import { processImage, type ProcessedImage } from "../core/image-processing"
 import { formatBytes, base64PayloadBytes } from "../core/storage-usage"
 import { ImageUploader } from "./ImageUploader"
-import { InkEditor } from "./ink/InkEditor"
+import { deferred } from "./lazy"
+
+const InkEditor = deferred(() => import("./ink/InkEditor").then(m => m.InkEditor))
 import { FormattingToolbar } from "./editor/FormattingToolbar"
 import { TagInput } from "./organization/TagInput"
 import { extractHashtags } from "../core/organization/tags"
