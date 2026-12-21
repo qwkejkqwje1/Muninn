@@ -1,4 +1,5 @@
 import { logDiag } from "./diag-log"
+import { getCachedObject, putCachedObject } from "./object-cache"
 import {
   envelopeSchema,
   type Envelope
@@ -426,10 +427,70 @@ export async function checkObjectsExist(
   return present
 }
 
+// Не больше 12 скачиваний одновременно.
+let active = 0
+const waiting: (() => void)[] = []
+
+async function limited<T>(task: () => Promise<T>): Promise<T> {
+  if (active >= 12) await new Promise<void>(r => waiting.push(r))
+  else active++
+  try {
+    return await task()
+  } finally {
+    const next = waiting.shift()
+    if (next) next()
+    else active--
+  }
+}
+
+async function download(path: string): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await rawRequest(path, {
+        method: "GET", signal: AbortSignal.timeout(60000)
+      })
+      return new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+      const status = error instanceof CloudError ? error.status : 0
+      if (status > 0 && status < 500 && status !== 429) throw error
+      if (attempt >= 3) {
+        if (error instanceof CloudError) throw error
+        throw new CloudError("Нет связи с облаком.", "NETWORK_ERROR", 0)
+      }
+      await new Promise(r => setTimeout(r, attempt * 500))
+    }
+  }
+}
+
+// Объекты, кроме заголовка, неизменяемы: берём из локального кэша шифротекста.
 export async function getObject(id: string): Promise<Uint8Array> {
-  const response = await rawRequest(
-    "/api/v1/objects/" + encodeURIComponent(id), { method: "GET" })
-  return new Uint8Array(await response.arrayBuffer())
+  const immutable = id !== "header"
+  if (immutable && accessToken) {
+    const cached = await getCachedObject(id)
+    if (cached) return cached
+  }
+  const bytes = await limited(() =>
+    download("/api/v1/objects/" + encodeURIComponent(id)))
+  if (immutable) void putCachedObject(id, bytes)
+  return bytes
+}
+
+// Старый воркер ответит 404 и ничего не изменит.
+export async function publishRekey(
+  expectedManifestId: string | null,
+  manifestId: string,
+  generation: number,
+  header: Envelope
+): Promise<void> {
+  await request("/api/v1/rekey", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      expectedManifestId, manifestId, generation,
+      header: JSON.stringify(header)
+    })
+  })
+  setCloudStatus("saved")
 }
 
 export interface ObjectMeta {
@@ -592,7 +653,8 @@ export interface MirrorSyncResult {
   failed: number
   firstError?: string | null
   total?: number
-  nextOffset: number
+  batch: number
+  nextCursor: string | null
   done: boolean
 }
 
@@ -612,12 +674,12 @@ export async function testBackendConnection(): Promise<BackendTestResult> {
 }
 
 export async function syncMirrorBatch(
-  offset: number
+  cursor: string | null
 ): Promise<MirrorSyncResult> {
   return request<MirrorSyncResult>("/api/v1/mirror/sync", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ offset })
+    body: JSON.stringify({ cursor })
   })
 }
 

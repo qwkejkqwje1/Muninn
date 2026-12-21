@@ -282,7 +282,8 @@ export async function loadHeader(): Promise<Envelope | null> {
 }
 
 export async function persistV2(
-  session: Session, input: Vault, deviceId?: string
+  session: Session, input: Vault, deviceId?: string,
+  publish: typeof publishHead = publishHead
 ): Promise<Session> {
   // Копия через схему: входное хранилище вызывающего не мутируем,
   // а возвращаем сессию с актуальными ссылками на объекты.
@@ -508,7 +509,7 @@ export async function persistV2(
   await putObject(manifestId, "manifest", await encryptObject(
     session.key, manifestId, "manifest",
     encodeManifestBytes(manifest)))
-  await publishHead(state.manifestId, manifestId, generation)
+  await publish(state.manifestId, manifestId, generation)
   recordGeneration(vault.id, generation)
   return {
     key: session.key, vault,

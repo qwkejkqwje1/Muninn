@@ -692,6 +692,9 @@ async function putObject(request, env, id, ctx) {
   ).bind(id).first()
   if (existing && kind !== "header") {
     if (dedup) {
+      await env.DB.prepare(
+        "UPDATE cloud_objects SET created_at = ? WHERE object_id = ?"
+      ).bind(Date.now(), id).run()
       // Keyed-CAS: objectId детерминированно выведен из HMAC(dedupKey, plaintext).
       // Повторная заливка того же контента с новым случайным IV идемпотентна —
       // не перезаписываем Koofr и не отдаём ложный 409.
@@ -723,6 +726,13 @@ async function putObject(request, env, id, ctx) {
         encrypted_size = excluded.encrypted_size,
         content_sha256 = excluded.content_sha256`)
       .bind(id, kind, bytes.byteLength, checksum, Date.now()).run()
+    if (kind === "header") {
+      // До миграции 0006 колонки нет: заголовок живёт только в KV.
+      try {
+        await env.DB.prepare("UPDATE cloud_head SET header = ? WHERE id = 1")
+          .bind(new TextDecoder().decode(bytes)).run()
+      } catch {}
+    }
     if (kind !== "header") {
       edgeCachePut(ctx, id, checksum, bytes)
     }
@@ -733,6 +743,16 @@ async function putObject(request, env, id, ctx) {
 async function getObject(request, env, id, ctx) {
   if (!OBJECT_ID.test(id))
     return failure(400, "INVALID_OBJECT", "Некорректный объект.")
+  if (id === "header") {
+    let head = null
+    try {
+      head = await env.DB.prepare(
+        "SELECT header FROM cloud_head WHERE id = 1").first()
+    } catch {}
+    if (head?.header) return new Response(head.header, {
+      headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" }
+    })
+  }
   const row = await env.DB.prepare(
     "SELECT kind, content_sha256 FROM cloud_objects WHERE object_id = ?"
   ).bind(id).first()
@@ -806,6 +826,9 @@ async function checkObjectsExist(request, env) {
     const { results } = await env.DB.prepare(
       `SELECT object_id FROM cloud_objects WHERE object_id IN (${placeholders})`
     ).bind(...slice).all()
+    await env.DB.prepare(
+      `UPDATE cloud_objects SET created_at = ? WHERE object_id IN (${placeholders})`
+    ).bind(Date.now(), ...slice).run()
     for (const row of results ?? []) {
       if (row?.object_id) present.push(row.object_id)
     }
@@ -837,12 +860,15 @@ async function testBackendConnection(env) {
   }
 }
 
-async function publishHead(request, env) {
+async function publishHead(request, env, rekey = false) {
   let body
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
-  const { expectedManifestId, manifestId, generation } = body ?? {}
+  const { expectedManifestId, manifestId, generation, header } = body ?? {}
+  if (rekey && (typeof header !== "string" || !header || header.length > 16384 ||
+      !expectedManifestId))
+    return failure(400, "INVALID_PUBLISH", "Некорректная смена ключа.")
   if (!OBJECT_ID.test(manifestId || "") ||
       !(expectedManifestId === null || OBJECT_ID.test(expectedManifestId || "")) ||
       !Number.isSafeInteger(generation) || generation < 1)
@@ -853,7 +879,12 @@ async function publishHead(request, env) {
   if (!manifest) return failure(400, "MANIFEST_MISSING", "Манифест не загружен.")
   const now = Date.now()
   let result
-  if (expectedManifestId === null) {
+  if (rekey) {
+    result = await env.DB.prepare(`UPDATE cloud_head
+      SET manifest_id = ?, generation = ?, saved_at = ?, header = ?
+      WHERE id = 1 AND manifest_id = ?`)
+      .bind(manifestId, generation, now, header, expectedManifestId).run()
+  } else if (expectedManifestId === null) {
     result = await env.DB.prepare(`INSERT INTO cloud_head
       (id, manifest_id, generation, saved_at) VALUES (1, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING`).bind(manifestId, generation, now).run()
@@ -1090,18 +1121,32 @@ const MIRROR_BATCH = 100
 async function syncMirror(request, env) {
   let body
   try { body = await request.json() } catch { body = {} }
-  const offset = Number.isSafeInteger(body?.offset) && body.offset >= 0
-    ? body.offset : 0
+  // Курсор по object_id вместо OFFSET: OFFSET на каждой пачке
+  // перечитывает все предыдущие строки, а COUNT(*) сканирует всю
+  // таблицу — на 10 тыс. объектов одна проверка зеркала съедала
+  // ~1,5 млн чтений D1 из бесплатного лимита 5 млн/сутки.
+  // total считаем только на первой пачке (без курсора).
+  const cursor = typeof body?.cursor === "string" &&
+    OBJECT_ID.test(body.cursor) ? body.cursor : null
 
-  const totalRow = await env.DB.prepare(
-    "SELECT COUNT(*) AS total FROM cloud_objects"
-  ).first().catch(() => null)
-  const total = Number(totalRow?.total ?? 0)
+  let total = 0
+  if (!cursor) {
+    const totalRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM cloud_objects"
+    ).first().catch(() => null)
+    total = Number(totalRow?.total ?? 0)
+  }
 
-  const { results } = await env.DB.prepare(`
-    SELECT object_id, kind, content_sha256
-    FROM cloud_objects ORDER BY object_id LIMIT ? OFFSET ?`)
-    .bind(MIRROR_BATCH, offset).all()
+  const { results } = cursor
+    ? await env.DB.prepare(`
+        SELECT object_id, kind, content_sha256
+        FROM cloud_objects WHERE object_id > ?
+        ORDER BY object_id LIMIT ?`)
+        .bind(cursor, MIRROR_BATCH).all()
+    : await env.DB.prepare(`
+        SELECT object_id, kind, content_sha256
+        FROM cloud_objects ORDER BY object_id LIMIT ?`)
+        .bind(MIRROR_BATCH).all()
   const rows = results ?? []
 
   const blobs = createBlobStore(env)
@@ -1118,7 +1163,8 @@ async function syncMirror(request, env) {
     ok: true,
     ...result,
     total,
-    nextOffset: offset + rows.length,
+    batch: rows.length,
+    nextCursor: rows.length ? rows[rows.length - 1].object_id : cursor,
     done: rows.length < MIRROR_BATCH
   })
 }
@@ -1340,6 +1386,8 @@ async function api(request, env, ctx) {
     return getHead2(env)
   if (url.pathname === "/api/v1/publish" && request.method === "POST")
     return publishHead(request, env)
+  if (url.pathname === "/api/v1/rekey" && request.method === "POST")
+    return publishHead(request, env, true)
   if (url.pathname === "/api/v1/objects" && request.method === "GET")
     return listObjects(env)
   if (url.pathname === "/api/v1/cleanup" && request.method === "POST")

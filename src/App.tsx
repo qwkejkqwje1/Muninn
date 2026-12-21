@@ -1,3 +1,5 @@
+import { publishRekey } from "./core/cloud-client"
+import { clearObjectCache } from "./core/object-cache"
 import {
   useState,
   useEffect,
@@ -143,6 +145,7 @@ import {
   loadPending,
   savePending
 } from "./core/queue"
+import { createWriteQueue } from "./core/write-queue"
 import {
   deviceIdentity,
   markDeviceRegistered,
@@ -386,6 +389,7 @@ export default function App() {
           await clearTrust()
         }
         await clearFastSnapshot()
+        await clearObjectCache()
         document.documentElement.style.visibility = "hidden"
         location.reload()
       }}
@@ -818,9 +822,12 @@ function Workspace({
     }
   }, [vault.notes])
 
+  // Статистика сканирует все объекты в D1: запрашиваем один раз
+  // при открытии, а не после каждого сохранения (revision).
   useEffect(() => {
     getStorageStats().then(setCloudStats).catch(() => {})
-  }, [session.envelope.revision])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -1063,7 +1070,7 @@ function Workspace({
   async function attemptSync(
     localVault: Vault,
     choices: ConflictChoices = {},
-    seqAtStart?: number
+    seqAtStart: number = localMutationSeqRef.current
   ): Promise<void> {
     let vaultToSave = localVault
     let base = sessionRef.current
@@ -1084,11 +1091,17 @@ function Workspace({
 
         if (status === 409) {
           const remote = await loadRemoteState(base.key)
-          const localHashes: Record<string, string> = {}
+          let localHashes: Record<string, string>
 
-          for (const note of vaultToSave.notes) {
-            localHashes[note.id] = await notePayloadHash(note)
-          }
+          // Берём самое свежее локальное состояние: правки могли
+          // появиться, пока шла загрузка.
+          do {
+            vaultToSave = sessionRef.current.vault
+            localHashes = {}
+            for (const note of vaultToSave.notes) {
+              localHashes[note.id] = await notePayloadHash(note)
+            }
+          } while (vaultToSave !== sessionRef.current.vault)
 
           const result = mergeNotes(
             base.v2?.noteObjects ?? {},
@@ -1127,11 +1140,11 @@ function Workspace({
             }
           }
 
-          setLocalSession({ ...base, vault: vaultToSave })
+          setLocalSession({ ...base, vault: sessionRef.current.vault })
           setConflict({ result, remote, choices: keptChoices })
           setShowConflicts(true)
           setSyncInfo({ kind: "conflict" })
-          await queueSnapshot(vaultToSave).catch(() => {})
+          await queueSnapshot(sessionRef.current.vault).catch(() => {})
 
           if (remote.deviceId) {
             listDevices()
@@ -1147,15 +1160,15 @@ function Workspace({
           // Честная ошибка доступа. Снимок всё равно кладём в
           // очередь: локальные правки не должны пропасть при
           // перезапуске, пока владелец чинит серверный ключ.
-          setLocalSession({ ...base, vault: vaultToSave })
-          await queueSnapshot(vaultToSave).catch(() => {})
+          setLocalSession({ ...base, vault: sessionRef.current.vault })
+          await queueSnapshot(sessionRef.current.vault).catch(() => {})
           setSyncInfo({ kind: "error" })
           throw error
         }
 
         // Сеть или серверная ошибка: офлайн-очередь.
-        setLocalSession({ ...base, vault: vaultToSave })
-        const changed = await queueSnapshot(vaultToSave)
+        setLocalSession({ ...base, vault: sessionRef.current.vault })
+        const changed = await queueSnapshot(sessionRef.current.vault)
           .catch(() => undefined)
         setSyncInfo({
           kind: navigator.onLine ? "pending" : "offline",
@@ -1167,26 +1180,21 @@ function Workspace({
 
     // Слишком много повторных конфликтов подряд: локальное
     // состояние сохранено в очередь, владелец решит вручную.
-    setLocalSession({ ...base, vault: vaultToSave })
-    const changed = await queueSnapshot(vaultToSave).catch(() => undefined)
+    setLocalSession({ ...base, vault: sessionRef.current.vault })
+    const changed = await queueSnapshot(sessionRef.current.vault).catch(() => undefined)
     setSyncInfo({ kind: "pending", changed })
   }
 
-  async function withWriting(action: () => Promise<void>) {
-    if (writing.current) {
-      throw new Error("Дождитесь окончания сохранения.")
-    }
+  const [enqueue] = useState(() => createWriteQueue(active => {
+    writing.current = active
+    setBusy(active)
+  }))
 
-    writing.current = true
-    setBusy(true)
-    setError("")
-
-    try {
-      await action()
-    } finally {
-      writing.current = false
-      setBusy(false)
-    }
+  function withWriting<T>(action: () => Promise<T>): Promise<T> {
+    return enqueue(async () => {
+      setError("")
+      return action()
+    })
   }
 
   async function change(
@@ -1704,7 +1712,17 @@ function Workspace({
     setToast({ text: `Пустые заметки отправлены в корзину (${emptyNoteCount})` })
   }
 
-  async function performRekey(
+  function performRekey(
+    currentPass: string,
+    nextPass: string,
+    rotateRecovery: boolean,
+    fullKeyRotation = false
+  ): Promise<string | undefined> {
+    return withWriting(() => rekey(
+      currentPass, nextPass, rotateRecovery, fullKeyRotation))
+  }
+
+  async function rekey(
     currentPass: string,
     nextPass: string,
     rotateRecovery: boolean,
@@ -1752,7 +1770,6 @@ function Workspace({
       nextPass,
       strippedVault
     )
-    await updateHeaderV2(rotated.envelope)
     const persisted = await persistV2(
       {
         ...rotated,
@@ -1764,7 +1781,10 @@ function Workspace({
         }
       },
       strippedVault,
-      deviceRef.current.id
+      deviceRef.current.id,
+      // Заголовок и манифест переключаются одной операцией.
+      (expected, manifestId, generation) =>
+        publishRekey(expected, manifestId, generation, rotated.envelope)
     )
     setLocalSession(persisted)
     await clearFastSnapshot()

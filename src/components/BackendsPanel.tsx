@@ -216,11 +216,11 @@ export default function BackendsPanel() {
     setReport("Проверяю подключение к зеркалу…")
     setProgress({ done: 0, total: 0, copied: 0, present: 0, failed: 0 })
     setError("")
-    let offset = 0, copied = 0, present = 0, failed = 0, total = 0
+    let cursor: string | null = null, seen = 0, copied = 0, present = 0, failed = 0, total = 0
     let firstError = ""
     try {
       for (;;) {
-        const part = await syncMirrorBatch(offset)
+        const part = await syncMirrorBatch(cursor)
         if (!part.enabled) {
           setReport("Зеркало не подключено.")
           setProgress(null)
@@ -231,16 +231,17 @@ export default function BackendsPanel() {
         failed += part.failed
         if (part.total && part.total > 0) total = part.total
         if (!firstError && part.firstError) firstError = part.firstError
-        offset = part.nextOffset
-        const effectiveTotal = Math.max(total, offset)
-        setProgress({ done: offset, total: effectiveTotal, copied, present, failed })
+        cursor = part.nextCursor
+        seen += part.batch
+        const effectiveTotal = Math.max(total, seen)
+        setProgress({ done: seen, total: effectiveTotal, copied, present, failed })
         const pct = effectiveTotal
-          ? Math.min(100, Math.round((offset / effectiveTotal) * 100))
+          ? Math.min(100, Math.round((seen / effectiveTotal) * 100))
           : 0
         setReport(
           effectiveTotal
-            ? `Синхронизация: ${offset} / ${effectiveTotal} (${pct}%) · скопировано ${copied}, уже было ${present}`
-            : `Проверено ${offset} объектов…`
+            ? `Синхронизация: ${seen} / ${effectiveTotal} (${pct}%) · скопировано ${copied}, уже было ${present}`
+            : `Проверено ${seen} объектов…`
         )
         if (part.done) break
       }

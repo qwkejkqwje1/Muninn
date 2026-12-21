@@ -90,3 +90,12 @@ export async function pruneObjectCache(keepIds: Set<string>): Promise<void> {
     // ignore
   }
 }
+
+export async function clearObjectCache(): Promise<void> {
+  if (!hasIndexedDB()) return
+  try {
+    await (await getDb()).clear(STORE)
+  } catch {
+    // ignore
+  }
+}
