@@ -371,14 +371,37 @@ export function createBlobStore(env, fetcher = fetch) {
 
     // Запись в основное место обязательна; зеркало — по возможности.
     // mirrorOk=false сообщает, что копию нужно догнать синхронизацией.
+    // Если основное место отказало (например, исчерпан дневной лимит
+    // записей Workers KV — 1000/сутки на бесплатном плане, а импорт
+    // Keep это тысячи объектов), объект пишется в bulk/зеркало, чтобы
+    // синхронизация не вставала целиком: чтение и так проверяет все
+    // хранилища по очереди. Копия в primary при этом отсутствует,
+    // пока объект не перезапишут.
     async put(key, bytes, kind) {
       const main = isBulkKind(kind) && bulk ? bulk : primary
-      await main.put(key, bytes)
+      let wrote = null
+      let mainError = null
+      try {
+        await main.put(key, bytes)
+        wrote = main
+      } catch (error) {
+        mainError = error
+        for (const fallback of [bulk, mirror, primary]) {
+          if (!fallback || fallback === main) continue
+          if (wrote && fallback.name === wrote.name) continue
+          try {
+            await fallback.put(key, bytes)
+            wrote = fallback
+            break
+          } catch { /* пробуем следующее хранилище */ }
+        }
+        if (!wrote) throw mainError
+      }
       let mirrorOk = true
-      if (mirror && mirror !== main) {
+      if (mirror && mirror.name !== wrote.name) {
         try { await mirror.put(key, bytes) } catch { mirrorOk = false }
       }
-      return { mirrorOk, wrote: main.name }
+      return { mirrorOk, wrote: wrote.name, spilled: wrote !== main }
     },
 
     async delete(key) {

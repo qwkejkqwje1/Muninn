@@ -242,6 +242,35 @@ describe("раскладка и зеркало", () => {
     expect(found.failedIntegrity).toBe(true)
   })
 
+  it("отказ primary (лимит KV) не валит запись: объект уходит в bulk", async () => {
+    const VAULT = memoryBinding()
+    VAULT.put = async () => {
+      throw new Error("KV put() limit exceeded for the day.")
+    }
+    const remote = fakeRemote()
+    const blobs = createBlobStore(
+      { VAULT, BLOB_BULK: "webdav", BLOB_MIRROR: "webdav", ...dav },
+      remote.fetcher)
+    const result = await blobs.put(
+      "objects/note", new Uint8Array([2]), "note")
+    expect(result).toMatchObject({ wrote: "webdav", spilled: true })
+    expect(remote.files.has("/root/muninn/objects/note")).toBe(true)
+    const found = await blobs.get("objects/note", "note")
+    expect([...new Uint8Array(found.bytes)]).toEqual([2])
+  })
+
+  it("bulk и зеркало одного провайдера не пишут объект дважды", async () => {
+    const VAULT = memoryBinding()
+    const remote = fakeRemote()
+    const blobs = createBlobStore(
+      { VAULT, BLOB_BULK: "webdav", BLOB_MIRROR: "webdav", ...dav },
+      remote.fetcher)
+    await blobs.put("objects/img", new Uint8Array([1]), "attachment")
+    const puts = remote.log.filter(
+      line => line === "PUT /root/muninn/objects/img")
+    expect(puts).toHaveLength(1)
+  })
+
   it("syncMirror копирует только недостающее", async () => {
     const VAULT = memoryBinding({
       "objects/a": new Uint8Array([1]),

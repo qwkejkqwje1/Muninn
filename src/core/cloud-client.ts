@@ -354,7 +354,19 @@ async function rawRequest(path: string, init: RequestInit): Promise<Response> {
   })
   if (!response.ok) {
     if (response.status === 409) setCloudStatus("conflict")
-    throw new CloudError("Ошибка Cloud API.", "OBJECT_ERROR", response.status)
+    // Показываем причину с сервера, а не голый статус: иначе
+    // «не отправляется» невозможно диагностировать.
+    let detail = ""
+    try {
+      const data = await response.clone().json() as {
+        error?: { message?: string }
+        message?: string
+      }
+      detail = data.error?.message || data.message || ""
+    } catch { /* тело не JSON — обойдёмся статусом */ }
+    throw new CloudError(
+      detail || "Ошибка Cloud API (" + response.status + ").",
+      "OBJECT_ERROR", response.status)
   }
   return response
 }

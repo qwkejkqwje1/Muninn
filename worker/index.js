@@ -644,7 +644,15 @@ async function putObject(request, env, id) {
   if (existing && existing.content_sha256 !== checksum && kind !== "header")
     return failure(409, "OBJECT_CONFLICT", "Объект уже существует с другим содержимым.")
   if (!existing || kind === "header") {
-    await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
+    try {
+      await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
+    } catch (error) {
+      // Не глотаем причину: клиент покажет её пользователю вместо
+      // голого 500 (например, дневной лимит записей KV).
+      return failure(503, "STORAGE_WRITE_FAILED",
+        "Хранилище отказало в записи: " +
+        String(error?.message || error).slice(0, 160))
+    }
     await env.DB.prepare(`INSERT INTO cloud_objects
       (object_id, kind, encrypted_size, content_sha256, created_at)
       VALUES (?, ?, ?, ?, ?)
