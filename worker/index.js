@@ -1,4 +1,4 @@
-import { createBlobStore } from "./blobstore.js"
+import { createBlobStore, webdavStore } from "./blobstore.js"
 import {
   authenticateDevice, issueDeviceToken, revokeDeviceTokens
 } from "./access.js"
@@ -630,7 +630,47 @@ async function getHead2(env) {
     savedAt: row?.saved_at ?? null })
 }
 
-async function putObject(request, env, id) {
+// Cloudflare Edge Cache для неизменяемых зашифрованных объектов v2
+// (note, manifest, attachment — но НЕ header): повторные чтения
+// обслуживаются с ближайшего Edge-узла за ~10 мс вместо 300–600 мс
+// WebDAV-запроса до Koofr. В кэш попадает только шифротекст, доступ
+// к ручке всё равно закрыт проверкой токена в api().
+function edgeCacheRequest(id, checksum) {
+  return new Request(
+    `https://muninn-edge-cache.internal/v2/objects/${encodeURIComponent(id)}/${encodeURIComponent(checksum)}`,
+    { method: "GET" }
+  )
+}
+
+async function edgeCacheGet(id, checksum) {
+  try {
+    if (typeof caches === "undefined" || !caches.default) return null
+    const hit = await caches.default.match(edgeCacheRequest(id, checksum))
+    return hit ? await hit.arrayBuffer() : null
+  } catch {
+    return null
+  }
+}
+
+function edgeCachePut(ctx, id, checksum, bytes) {
+  try {
+    if (typeof caches === "undefined" || !caches.default) return
+    const resp = new Response(bytes.slice(0), {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "public, max-age=31536000, immutable"
+      }
+    })
+    const promise = caches.default.put(edgeCacheRequest(id, checksum), resp)
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(promise.catch(() => {}))
+    }
+  } catch {
+    // best-effort
+  }
+}
+
+async function putObject(request, env, id, ctx) {
   const kind = request.headers.get("X-Muninn-Kind") || ""
   if (!OBJECT_ID.test(id) || !KINDS.includes(kind))
     return failure(400, "INVALID_OBJECT", "Некорректный объект.")
@@ -660,34 +700,87 @@ async function putObject(request, env, id) {
         encrypted_size = excluded.encrypted_size,
         content_sha256 = excluded.content_sha256`)
       .bind(id, kind, bytes.byteLength, checksum, Date.now()).run()
+    if (kind !== "header") {
+      edgeCachePut(ctx, id, checksum, bytes)
+    }
   }
   return json({ ok: true, objectId: id, size: bytes.byteLength }, 201)
 }
 
-async function getObject(env, id) {
+async function getObject(request, env, id, ctx) {
   if (!OBJECT_ID.test(id))
     return failure(400, "INVALID_OBJECT", "Некорректный объект.")
   const row = await env.DB.prepare(
-    "SELECT content_sha256 FROM cloud_objects WHERE object_id = ?"
+    "SELECT kind, content_sha256 FROM cloud_objects WHERE object_id = ?"
   ).bind(id).first()
   if (!row) return failure(404, "NOT_FOUND", "Объект не найден.")
-  const kindRow = await env.DB.prepare(
-    "SELECT kind FROM cloud_objects WHERE object_id = ?"
-  ).bind(id).first()
-  const found = await store(env).get(
-    "objects/" + id, kindRow?.kind,
-    async candidate => await sha256(candidate) === row.content_sha256)
-  if (!found.bytes) {
-    return found.failedIntegrity
-      ? failure(503, "INTEGRITY_ERROR", "Ошибка проверки целостности.")
-      : failure(503, "OBJECT_MISSING", "Объект недоступен.")
+
+  const immutable = row.kind !== "header"
+  const etag = `"${row.content_sha256}"`
+  if (immutable && request.headers.get("If-None-Match") === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": "private, max-age=31536000, immutable"
+      }
+    })
   }
-  const bytes = found.bytes
+
+  let bytes = null
+  let cacheState = "BYPASS"
+  if (immutable) {
+    bytes = await edgeCacheGet(id, row.content_sha256)
+    cacheState = bytes ? "HIT" : "MISS"
+  }
+
+  if (!bytes) {
+    const found = await store(env).get(
+      "objects/" + id, row.kind,
+      async candidate => await sha256(candidate) === row.content_sha256)
+    if (!found.bytes) {
+      return found.failedIntegrity
+        ? failure(503, "INTEGRITY_ERROR", "Ошибка проверки целостности.")
+        : failure(503, "OBJECT_MISSING", "Объект недоступен.")
+    }
+    bytes = found.bytes
+    if (immutable) {
+      edgeCachePut(ctx, id, row.content_sha256, bytes)
+    }
+  }
+
   return new Response(bytes, { headers: {
     "Content-Type": "application/octet-stream",
-    "Cache-Control": "no-store, private",
+    "Cache-Control": immutable
+      ? "private, max-age=31536000, immutable"
+      : "no-store, private",
+    ...(immutable ? { ETag: etag, "X-Muninn-Cache": cacheState } : {}),
     "X-Content-Type-Options": "nosniff"
   }})
+}
+
+async function testBackendConnection(env) {
+  if (!env.WEBDAV_URL || !env.WEBDAV_USER || !env.WEBDAV_PASSWORD) {
+    return json({
+      ok: false,
+      provider: "webdav",
+      latencyMs: 0,
+      status: 0,
+      message: "Секреты WEBDAV_URL, WEBDAV_USER или WEBDAV_PASSWORD не заданы в Cloudflare."
+    })
+  }
+  try {
+    const result = await webdavStore(env).probe()
+    return json(result)
+  } catch (err) {
+    return json({
+      ok: false,
+      provider: String(env.WEBDAV_URL).includes("app.koofr.net") ? "koofr" : "webdav",
+      latencyMs: 0,
+      status: 0,
+      message: "Ошибка соединения WebDAV: " + String(err?.message || err).slice(0, 180)
+    })
+  }
 }
 
 async function publishHead(request, env) {
@@ -1117,7 +1210,7 @@ async function ackInboxItems(request, env) {
   return json({ ok: true, deleted })
 }
 
-async function api(request, env) {
+async function api(request, env, ctx) {
   const url = new URL(request.url)
 
   const origin = request.headers.get("Origin")
@@ -1205,10 +1298,12 @@ async function api(request, env) {
       request.method === "DELETE")
     return deleteDevice(
       env, decodeURIComponent(url.pathname.slice(16)))
+  if (url.pathname === "/api/v1/backends/test" && request.method === "POST")
+    return testBackendConnection(env)
   if (url.pathname.startsWith("/api/v1/objects/")) {
     const id = decodeURIComponent(url.pathname.slice(16))
-    if (request.method === "PUT") return putObject(request, env, id)
-    if (request.method === "GET") return getObject(env, id)
+    if (request.method === "PUT") return putObject(request, env, id, ctx)
+    if (request.method === "GET") return getObject(request, env, id, ctx)
   }
   if (
     url.pathname === "/api/v1/storage" &&
@@ -1232,12 +1327,12 @@ async function api(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
 
     if (url.pathname.startsWith("/api/")) {
       try {
-        return await api(request, env)
+        return await api(request, env, ctx)
       } catch {
         return failure(
           500,

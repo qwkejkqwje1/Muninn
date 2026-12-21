@@ -560,6 +560,21 @@ export interface MirrorSyncResult {
   done: boolean
 }
 
+export interface BackendTestResult {
+  ok: boolean
+  provider: string
+  endpoint?: string
+  status: number
+  latencyMs: number
+  message: string
+}
+
+export async function testBackendConnection(): Promise<BackendTestResult> {
+  return request<BackendTestResult>("/api/v1/backends/test", {
+    method: "POST"
+  })
+}
+
 export async function syncMirrorBatch(
   offset: number
 ): Promise<MirrorSyncResult> {

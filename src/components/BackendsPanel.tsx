@@ -2,7 +2,11 @@ import { useEffect, useState } from "react"
 import { Copy, LoaderCircle } from "lucide-react"
 
 import {
-  getBackends, syncMirrorBatch, type BackendsInfo
+  getBackends,
+  syncMirrorBatch,
+  testBackendConnection,
+  type BackendsInfo,
+  type BackendTestResult
 } from "../core/cloud-client"
 
 const NAMES: Record<string, string> = {
@@ -192,6 +196,8 @@ export default function BackendsPanel() {
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const [report, setReport] = useState("")
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<BackendTestResult | null>(null)
   const [progress, setProgress] = useState<{
     done: number
     total: number
@@ -275,7 +281,40 @@ export default function BackendsPanel() {
         провайдер видит только непрозрачные файлы со случайными
         именами. Подключение — секретами окружения, см. docs/STORAGE.md.
       </p>
-      <ConnectWizard />
+      <div className="row wrap" style={{ gap: 8 }}>
+        <ConnectWizard />
+        <button
+          type="button"
+          className="outlined"
+          disabled={testing || busy}
+          onClick={async () => {
+            setTesting(true)
+            setTestResult(null)
+            try {
+              setTestResult(await testBackendConnection())
+            } catch {
+              setTestResult({
+                ok: false,
+                provider: "webdav",
+                status: 0,
+                latencyMs: 0,
+                message: "Не удалось выполнить проверку соединения."
+              })
+            } finally {
+              setTesting(false)
+            }
+          }}
+        >
+          {testing ? "Проверяю Koofr…" : "Проверить соединение с Koofr / WebDAV"}
+        </button>
+      </div>
+      {testResult && (
+        <p className={testResult.ok ? "muted" : "error"} style={{ marginTop: 6 }}>
+          {testResult.ok ? "✓ " : "✕ "}
+          {testResult.message}
+          {testResult.latencyMs > 0 ? ` (${testResult.latencyMs} мс)` : ""}
+        </p>
+      )}
       {info?.mirror && (
         <>
           <button onClick={() => void syncMirror()} disabled={busy}>

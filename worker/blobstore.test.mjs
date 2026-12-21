@@ -146,6 +146,48 @@ describe("WebDAV", () => {
     expect(() => webdavStore({ WEBDAV_URL: "https://x.example" }))
       .toThrow(/WEBDAV_USER/)
   })
+
+  it("нормализует регистр /dav/koofr -> /dav/Koofr и повторяет при 429", async () => {
+    const seen = []
+    let calls = 0
+    const dav = webdavStore(
+      {
+        WEBDAV_URL: "https://app.koofr.net/dav/koofr/",
+        WEBDAV_USER: "u@example.com",
+        WEBDAV_PASSWORD: "app-password"
+      },
+      async (url, init) => {
+        seen.push({ url, method: init.method })
+        calls++
+        if (calls === 1) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "Retry-After": "0" }
+          })
+        }
+        return new Response(new Uint8Array([42]), { status: 200 })
+      }
+    )
+    const buf = await dav.get("objects/test")
+    expect(calls).toBe(2)
+    expect(seen[0].url).toBe("https://app.koofr.net/dav/Koofr/muninn/objects/test")
+    expect([...new Uint8Array(buf)]).toEqual([42])
+  })
+
+  it("probe() подсказывает про пароль приложения Koofr при 401", async () => {
+    const dav = webdavStore(
+      {
+        WEBDAV_URL: "https://app.koofr.net/dav/Koofr",
+        WEBDAV_USER: "u@example.com",
+        WEBDAV_PASSWORD: "wrong"
+      },
+      async () => new Response(null, { status: 401 })
+    )
+    const res = await dav.probe()
+    expect(res.ok).toBe(false)
+    expect(res.provider).toBe("koofr")
+    expect(res.message).toMatch(/пароль приложения/i)
+  })
 })
 
 describe("S3", () => {

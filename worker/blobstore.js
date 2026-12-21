@@ -197,53 +197,100 @@ export function s3Store(env, fetcher = fetch) {
 // записи. Используются только PUT/GET/HEAD/DELETE/MKCOL + Basic
 // auth, PROPFIND не нужен.
 
+function normalizeWebdavBase(rawUrl) {
+  const parsed = requireHttps(rawUrl, "WebDAV")
+  let href = parsed.href.replace(/\/+$/, "")
+  // Частая опечатка у Koofr: /dav/koofr вместо /dav/Koofr (регистр важен).
+  if (parsed.hostname === "app.koofr.net") {
+    href = href.replace(/\/dav\/koofr(\/|$)/i, "/dav/Koofr$1")
+  }
+  return href
+}
+
+const RETRYABLE_WEBDAV = new Set([429, 500, 502, 503, 504])
+
+function sleepMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
 export function webdavStore(env, fetcher = fetch) {
   const missing = ["WEBDAV_URL", "WEBDAV_USER", "WEBDAV_PASSWORD"]
     .filter(name => !env[name])
   if (missing.length) {
     throw new Error("WebDAV: не заданы " + missing.join(", "))
   }
-  const base = requireHttps(env.WEBDAV_URL, "WebDAV")
-    .href.replace(/\/+$/, "")
+  const base = normalizeWebdavBase(env.WEBDAV_URL)
+  const isKoofr = base.includes("app.koofr.net")
   const prefix = cleanPrefix(env.WEBDAV_PREFIX, "muninn/")
   const auth = "Basic " + btoa(
     String.fromCharCode(...enc.encode(
       env.WEBDAV_USER + ":" + env.WEBDAV_PASSWORD)))
   const made = new Set()
+  const inFlightDirs = new Map()
 
   const urlFor = key => `${base}/${encodeKey(prefix + key)}`
 
-  function call(method, url, body) {
-    return fetcher(url, {
-      method,
-      headers: {
-        Authorization: auth,
-        ...(body ? { "Content-Type": "application/octet-stream" } : {})
-      },
-      body,
-      signal: AbortSignal.timeout(20000)
-    })
+  async function call(method, url, body) {
+    let lastError = null
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await fetcher(url, {
+          method,
+          headers: {
+            Authorization: auth,
+            ...(body ? { "Content-Type": "application/octet-stream" } : {})
+          },
+          body,
+          signal: AbortSignal.timeout(20000)
+        })
+        if (!RETRYABLE_WEBDAV.has(response.status) || attempt === 2) {
+          return response
+        }
+        const retryAfter = Number(response.headers?.get?.("retry-after"))
+        const wait = Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(retryAfter * 1000, 4000)
+          : 250 * Math.pow(2, attempt)
+        await sleepMs(wait)
+      } catch (err) {
+        lastError = err
+        if (attempt === 2) throw err
+        await sleepMs(250 * Math.pow(2, attempt))
+      }
+    }
+    throw lastError ?? new Error("WebDAV request failed")
   }
 
   // WebDAV не создаёт родительские каталоги сам: 409 на PUT —
-  // создаём цепочку MKCOL и повторяем.
+  // создаём цепочку MKCOL (с дедупликацией параллельных вызовов) и повторяем.
   async function ensureDirs(key) {
     const parts = (prefix + key).split("/").slice(0, -1)
     let path = ""
     for (const part of parts) {
       path += (path ? "/" : "") + part
       if (made.has(path)) continue
-      const response = await call("MKCOL", `${base}/${encodeKey(path)}/`)
-      // 201 создан, 405 уже есть, 301/302 — сервер добавил слэш.
-      if (![201, 405, 301, 302, 200].includes(response.status)) {
-        throw new Error("WebDAV MKCOL " + response.status)
+      let pending = inFlightDirs.get(path)
+      if (!pending) {
+        const dirPath = path
+        pending = (async () => {
+          const response = await call("MKCOL", `${base}/${encodeKey(dirPath)}/`)
+          // 201 создан, 405 уже есть, 301/302 — сервер добавил слэш.
+          if (![201, 405, 301, 302, 200].includes(response.status)) {
+            throw new Error("WebDAV MKCOL " + response.status)
+          }
+          made.add(dirPath)
+        })().finally(() => {
+          inFlightDirs.delete(dirPath)
+        })
+        inFlightDirs.set(dirPath, pending)
       }
-      made.add(path)
+      await pending
     }
   }
 
   return {
     name: "webdav",
+    provider: isKoofr ? "koofr" : "webdav",
+    endpoint: base,
 
     async get(key) {
       const response = await call("GET", urlFor(key))
@@ -272,6 +319,59 @@ export function webdavStore(env, fetcher = fetch) {
       const response = await call("DELETE", urlFor(key))
       if (!response.ok && response.status !== 404) {
         throw new Error("WebDAV DELETE " + response.status)
+      }
+    },
+
+    async probe() {
+      const started = Date.now()
+      const dirUrl = `${base}/${encodeKey(prefix.replace(/\/+$/, ""))}/`
+      const head = await call("HEAD", dirUrl)
+      if (head.status === 401 || head.status === 403) {
+        return {
+          ok: false,
+          provider: isKoofr ? "koofr" : "webdav",
+          endpoint: base,
+          status: head.status,
+          latencyMs: Date.now() - started,
+          message: isKoofr
+            ? "Отказ авторизации (401/403): для Koofr нужен пароль приложения из Preferences → Password, а не основной пароль аккаунта."
+            : "Отказ авторизации WebDAV (" + head.status + "). Проверьте WEBDAV_USER и WEBDAV_PASSWORD."
+        }
+      }
+      if (head.status === 404) {
+        // Пробуем создать рабочую папку muninn/ через MKCOL
+        const mk = await call("MKCOL", dirUrl)
+        if (![200, 201, 301, 302, 405].includes(mk.status)) {
+          return {
+            ok: false,
+            provider: isKoofr ? "koofr" : "webdav",
+            endpoint: base,
+            status: mk.status,
+            latencyMs: Date.now() - started,
+            message: isKoofr
+              ? "Не удалось открыть каталог Koofr (" + mk.status + "). Проверьте WEBDAV_URL = https://app.koofr.net/dav/Koofr (регистр важен)."
+              : "Каталог WebDAV недоступен (MKCOL " + mk.status + ")."
+          }
+        }
+      } else if (!head.ok && ![200, 204, 301, 302, 405].includes(head.status)) {
+        return {
+          ok: false,
+          provider: isKoofr ? "koofr" : "webdav",
+          endpoint: base,
+          status: head.status,
+          latencyMs: Date.now() - started,
+          message: "WebDAV вернул статус " + head.status
+        }
+      }
+      return {
+        ok: true,
+        provider: isKoofr ? "koofr" : "webdav",
+        endpoint: base,
+        status: head.status,
+        latencyMs: Date.now() - started,
+        message: isKoofr
+          ? "Koofr WebDAV подключён и готов к работе (Edge-кэш активен)."
+          : "WebDAV подключён и готов к работе."
       }
     }
   }
