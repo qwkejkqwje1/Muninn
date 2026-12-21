@@ -354,7 +354,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.12-alpha · AES-256-GCM · PBKDF2-SHA256 (600 000 итераций) · Zero-knowledge облако.
+              Muninn 0.6.13-alpha · AES-256-GCM · PBKDF2-SHA256 (600 000 итераций) · Zero-knowledge облако.
             </p>
 
             {!props.trusted && (

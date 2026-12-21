@@ -917,7 +917,7 @@ function backendsInfo(env) {
 // Догнать зеркало порциями: клиент вызывает, пока done=false.
 // Копируются только объекты, которых в зеркале нет; каждый объект
 // перед копированием проверяется по SHA-256 из D1.
-const MIRROR_BATCH = 40
+const MIRROR_BATCH = 100
 
 async function syncMirror(request, env) {
   let body

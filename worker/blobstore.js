@@ -381,6 +381,11 @@ export function createBlobStore(env, fetcher = fetch) {
       const main = isBulkKind(kind) && bulk ? bulk : primary
       let wrote = null
       let mainError = null
+      // Зеркало пишем параллельно с основным, а не после него:
+      // последовательный PUT в Koofr удваивал время каждой заметки.
+      const mirrorPromise = mirror && mirror.name !== main.name
+        ? mirror.put(key, bytes).then(() => true, () => false)
+        : null
       try {
         await main.put(key, bytes)
         wrote = main
@@ -398,7 +403,9 @@ export function createBlobStore(env, fetcher = fetch) {
         if (!wrote) throw mainError
       }
       let mirrorOk = true
-      if (mirror && mirror.name !== wrote.name) {
+      if (mirrorPromise) {
+        mirrorOk = await mirrorPromise
+      } else if (mirror && mirror.name !== wrote.name) {
         try { await mirror.put(key, bytes) } catch { mirrorOk = false }
       }
       return { mirrorOk, wrote: wrote.name, spilled: wrote !== main }
@@ -421,6 +428,11 @@ export function createBlobStore(env, fetcher = fetch) {
         while (next < entries.length) {
           const { key, kind, sha } = entries[next++]
           try {
+            // Вложения при bulk=зеркало уже лежат в том же Koofr:
+            // HEAD по каждому из сотен объектов — лишние запросы.
+            if (kind === "attachment" && bulk && bulk.name === mirror.name) {
+              present++; continue
+            }
             if (await mirror.has(key)) { present++; continue }
             const found = await this.get(key, kind, verifyFor(sha))
             if (!found.bytes || found.from === mirror.name) {
@@ -439,7 +451,7 @@ export function createBlobStore(env, fetcher = fetch) {
         }
       }
       await Promise.all(Array.from(
-        { length: Math.min(4, entries.length) }, worker))
+        { length: Math.min(10, entries.length) }, worker))
       return { enabled: true, copied, present, failed, firstError }
     }
   }

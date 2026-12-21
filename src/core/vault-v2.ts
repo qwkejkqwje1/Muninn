@@ -242,7 +242,15 @@ export async function persistV2(
       }
     }
 
-    const payload = JSON.stringify(notePayload(note))
+  }
+
+  // Заметки заливаем пулом: строго по одной 1752 объекта после
+  // импорта Keep — это тысячи последовательных PUT в KV+Koofr.
+  let nextNote = 0
+  const uploadNote = async () => {
+    while (nextNote < vault.notes.length) {
+      const note = vault.notes[nextNote++]
+      const payload = JSON.stringify(notePayload(note))
     const hash = await hashText(payload)
     const existing = state.noteObjects[note.id]
     if (state.history?.[note.id]) history[note.id] = state.history[note.id]
@@ -274,7 +282,10 @@ export async function persistV2(
         [image.objectId, image.thumbObjectId]
           .filter((id): id is string => Boolean(id)))
     }
+    }
   }
+  await Promise.all(Array.from(
+    { length: Math.min(8, vault.notes.length) }, uploadNote))
 
   const generation = state.generation + 1
   const manifest: Manifest = {
