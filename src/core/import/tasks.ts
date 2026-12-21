@@ -24,15 +24,15 @@ export function tasks(data: unknown) {
       entries.forEach((t, j) =>
         attempt(r, `${n.title}, пункт ${j + 1}`, () => {
           if (!obj(t) || !str(t.title)) throw Error("нет текста задачи")
-          let line = `- [${t.status === "completed" ? "x" : " "}] ${str(t.title).replace(/\r?\n+/g, " ").trim()}`
-          if (t.due) {
-            time(t.due)
-            line += ` 📅 ${str(t.due).split("T")[0]}`
-          }
-          if (t.completed) {
-            time(t.completed)
-            line += ` (выполнено: ${str(t.completed).split("T")[0]})`
-          }
+          let line = `- [${t.status === "completed" ? "x" : " "}] ${t.title}`
+          for (const [key, label] of [
+            ["due", "срок"],
+            ["completed", "выполнено"],
+          ])
+            if (t[key]) {
+              time(t[key])
+              line += ` (${label}: ${str(t[key]).split("T")[0]})`
+            }
           if (str(t.notes)) line += "\n  " + str(t.notes).replace(/\n/g, "\n  ")
           lines.push(line)
         }),

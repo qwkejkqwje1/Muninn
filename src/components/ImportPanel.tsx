@@ -275,22 +275,12 @@ export default function ImportPanel({
             : crypto.randomUUID()
         ids.add(id.toLowerCase())
 
-        const now = Date.now()
-        const created =
-          c.note.created && c.note.created > 0
-            ? c.note.created
-            : c.note.updated && c.note.updated > 0
-              ? c.note.updated
-              : now
-        const updated =
-          c.note.updated && c.note.updated > 0 ? c.note.updated : created
-
         added.push({
           ...c.note,
           id,
           folder: folder.trim() || c.note.folder,
-          created,
-          updated,
+          created: c.note.created ?? 0,
+          updated: c.note.updated ?? c.note.created ?? 0,
           images: attachments
         })
       }

@@ -338,8 +338,6 @@ function Workspace({
   const sessionRef = useRef(initial)
 
   const writing = useRef(false)
-  const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
-  const pendingWritesRef = useRef(0)
 
   const [page, setPage] = useState<Page>(readStartPage)
   const [start, setStart] = useState<StartPage>(readStartPage)
@@ -568,34 +566,6 @@ function Workspace({
   useEffect(() => {
     setVisibleCount(120)
   }, [page, folder, deferredQuery, sortField, sortDir, colorFilter, onlyWithImages, onlyWithTasks])
-
-  useEffect(() => {
-    if (!colorMenuId && !templateMenu) return
-    const onDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null
-      if (colorMenuId && !target?.closest?.(".card-color-wrap")) {
-        setColorMenuId(null)
-      }
-      if (
-        templateMenu &&
-        !target?.closest?.(".template-menu, .rail-add-btn")
-      ) {
-        setTemplateMenu(false)
-      }
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setColorMenuId(null)
-        setTemplateMenu(false)
-      }
-    }
-    document.addEventListener("pointerdown", onDown)
-    window.addEventListener("keydown", onKey)
-    return () => {
-      document.removeEventListener("pointerdown", onDown)
-      window.removeEventListener("keydown", onKey)
-    }
-  }, [colorMenuId, templateMenu])
 
   useEffect(() => {
     if (!toast) return
@@ -1081,26 +1051,20 @@ function Workspace({
   }
 
   async function withWriting(action: () => Promise<void>) {
-    pendingWritesRef.current++
+    if (writing.current) {
+      throw new Error("Дождитесь окончания сохранения.")
+    }
+
     writing.current = true
     setBusy(true)
     setError("")
 
-    const runAction = async () => {
-      try {
-        await action()
-      } finally {
-        pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1)
-        if (pendingWritesRef.current === 0) {
-          writing.current = false
-          setBusy(false)
-        }
-      }
+    try {
+      await action()
+    } finally {
+      writing.current = false
+      setBusy(false)
     }
-
-    const next = writeQueueRef.current.then(runAction, runAction)
-    writeQueueRef.current = next.catch(() => {})
-    return next
   }
 
   async function change(
@@ -1355,19 +1319,11 @@ function Workspace({
       "title" in update ||
       "body" in update ||
       "images" in update
-    const next: Note = {
+    run(put({
       ...n,
       ...update,
       updated: contentChanged ? Date.now() : n.updated
-    }
-    run(put(next))
-    if (editor?.id === n.id) {
-      if (next.deleted && page !== "trash") {
-        setEditor(null)
-      } else {
-        setEditor(next)
-      }
-    }
+    }))
   }
 
   // Массовые действия: одна операция сохранения на все выбранные
@@ -1418,37 +1374,17 @@ function Workspace({
   }
 
   function toggleTask(noteId: string, taskId: string) {
-    run(
-      change(v => ({
-        ...v,
-        notes: v.notes.map(n =>
-          n.id === noteId
-            ? {
-                ...n,
-                body: toggleTaskBody(n, taskId, todayStr),
-                updated: Date.now()
-              }
-            : n
-        )
-      }))
-    )
+    const n = notesById.get(noteId)
+
+    if (!n) return
+
+    patch(n, { body: toggleTaskBody(n, taskId, todayStr) })
   }
 
   function editTask(noteId: string, taskId: string, update: TaskPatch) {
-    run(
-      change(v => ({
-        ...v,
-        notes: v.notes.map(n =>
-          n.id === noteId
-            ? {
-                ...n,
-                body: updateTaskBody(n, taskId, update),
-                updated: Date.now()
-              }
-            : n
-        )
-      }))
-    )
+    const n = notesById.get(noteId)
+    if (!n) return
+    patch(n, { body: updateTaskBody(n, taskId, update) })
     setEditingTaskId(null)
   }
 
@@ -1477,9 +1413,6 @@ function Workspace({
     if (editor?.id === id) setEditor(null)
   }
 
-  const activeFolder =
-    folder && folder !== "__inbox__" ? folder : "Входящие"
-
   async function addQuick(mode: "note" | "task" | "checklist" = "note") {
     if (!quick.trim() || busy) return
 
@@ -1495,7 +1428,7 @@ function Workspace({
 
     const n = newNote(capture.body)
     n.title = capture.title
-    n.folder = capture.folder || activeFolder
+    n.folder = capture.folder || folder || "Входящие"
 
     await put(n)
     setQuick("")
@@ -1539,7 +1472,7 @@ function Workspace({
       capture?.body ?? "",
       images.map(imageMarkdown).join("\n\n")
     ].filter(Boolean).join("\n\n"))
-    n.folder = capture?.folder || activeFolder
+    n.folder = capture?.folder || folder || "Входящие"
     n.images = images
     await put(n)
     setQuick("")
@@ -1577,9 +1510,9 @@ function Workspace({
     setTemplateMenu(false)
 
     const n = newNote()
-    n.folder = activeFolder
+    n.folder = folder || "Входящие"
 
-    openNote(n)
+    setEditor(n)
   }
 
   // Daily Notes: заметка дня в папке «Дневник». Существующая
@@ -1613,12 +1546,11 @@ function Workspace({
     const n = newNote(
       fillTemplate(template.body, "", new Date(), dailyFormat)
     )
-    n.folder =
-      folder && folder !== TEMPLATES_FOLDER && folder !== "__inbox__"
-        ? folder
-        : "Входящие"
+    n.folder = folder && folder !== TEMPLATES_FOLDER
+      ? folder
+      : "Входящие"
     n.tags = [...template.tags]
-    openNote(n)
+    setEditor(n)
   }
 
   // Новая заметка по несуществующей [[ссылке]]: заголовок уже
@@ -1626,8 +1558,8 @@ function Workspace({
   function createTitled(title: string) {
     const n = newNote()
     n.title = title
-    n.folder = activeFolder
-    openNote(n)
+    n.folder = folder || "Входящие"
+    setEditor(n)
   }
 
   const parsedQuery = useMemo(
@@ -1942,18 +1874,9 @@ function Workspace({
           </button>
         )}
 
-        <div
-          role="button"
-          tabIndex={0}
+        <button
           className="card-main"
           aria-pressed={selectMode ? isSelected : undefined}
-          onKeyDown={e => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault()
-              if (!selectMode) openNote(n)
-              else bulk.toggle(n.id)
-            }
-          }}
           onClick={e => {
             if (!selectMode) openNote(n)
             else if (e.shiftKey)
@@ -2019,7 +1942,7 @@ function Workspace({
               {createdLabel}
             </span>
           </div>
-        </div>
+        </button>
 
         <div className="actions">
           {n.deleted ? (
@@ -2151,6 +2074,7 @@ function Workspace({
       <div className={"task" + (task.done ? " is-done" : "")} key={task.id}>
         <input
           type="checkbox"
+          disabled={busy}
           checked={task.done}
           onChange={() => toggleTask(
             task.noteId,

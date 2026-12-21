@@ -21,7 +21,7 @@ export interface Task {
   repeat?: RepeatRule
 }
 
-const DUE = /(?:📅|due::|\(срок:)\s*(\d{4}-\d{2}-\d{2})\)?/iu
+const DUE = /(?:📅|due::)\s*(\d{4}-\d{2}-\d{2})/u
 const PRIORITY: [string, 1 | 2 | 3][] = [["🔺", 3], ["⏫", 2], ["🔼", 1]]
 const REPEAT = /🔁\s*(every\s+weekday|weekdays|по\s+будням|every\s+day|daily|каждый\s+день|ежедневно|every\s+week|weekly|каждую\s+неделю|еженедельно|every\s+month|monthly|каждый\s+месяц|ежемесячно)/iu
 

@@ -16,8 +16,5 @@
       "binding": "VAULT",
       "id": "61e6a145915b48a881eaaee5e3d3404d"
     }
-  ],
-  "observability": {
-    "enabled": false
-  }
+  ]
 }
