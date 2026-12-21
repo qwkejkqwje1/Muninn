@@ -1,7 +1,7 @@
 import { LRU } from "./lru"
 import { getObject } from "./cloud-client"
 import { base64, type Session } from "./crypto"
-import type { ImageData, Vault } from "./models"
+import type { FileAttachment, ImageData, Vault } from "./models"
 import { createThumbnailSafe } from "./thumbnails"
 import { decryptObject } from "./vault-v2"
 
@@ -98,6 +98,28 @@ export async function loadAttachment(
   }
 
   return { ...ref, data: full.data, size: full.size }
+}
+
+export async function loadFileAttachment(
+  session: Session,
+  file: FileAttachment
+): Promise<Blob> {
+  if (file.data) {
+    const raw = Uint8Array.from(atob(file.data), c => c.charCodeAt(0))
+    return new Blob([raw], { type: file.type || "application/octet-stream" })
+  }
+  if (!file.objectId) {
+    throw new Error("Нет ссылки на зашифрованный файл.")
+  }
+  const bytes = await decryptObject(
+    session.key,
+    file.objectId,
+    "attachment",
+    await getObject(file.objectId)
+  )
+  return new Blob([bytes.slice().buffer], {
+    type: file.type || "application/octet-stream"
+  })
 }
 
 // Полная копия хранилища со всеми оригиналами: обязательна перед

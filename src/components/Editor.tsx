@@ -25,8 +25,13 @@ import {
   RotateCcw,
   Folder,
   ArrowLeft,
-  ArrowRight
+  ArrowRight,
+  Paperclip,
+  Download
 } from "lucide-react"
+import { loadFileAttachment } from "../core/attachment-cache"
+import { downloadBlob } from "../core/portable"
+import type { FileAttachment } from "../core/models"
 
 import {
   type Note,
@@ -155,7 +160,8 @@ function snapshot(n: Note): string {
     pinned: n.pinned,
     archived: n.archived,
     deleted: n.deleted,
-    images: n.images.map(i => i.id + ":" + i.name)
+    images: n.images.map(i => i.id + ":" + i.name),
+    files: (n.files ?? []).map(f => f.id + ":" + f.name)
   })
 }
 
@@ -203,6 +209,48 @@ export default function Editor({
   const [error, setError] = useState("")
 
   const draftRef = useRef(draft)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null)
+
+  async function addFiles(list: FileList | null) {
+    if (!list?.length) return
+    const current = draftRef.current.files ?? []
+    const added: FileAttachment[] = []
+    for (const raw of Array.from(list)) {
+      if (current.length + added.length >= 10) {
+        setError("Не более 10 файлов в одной заметке.")
+        break
+      }
+      if (raw.size > 10 * 1024 * 1024) {
+        setError(`Файл «${raw.name}» больше 10 МиБ.`)
+        continue
+      }
+      const bytes = new Uint8Array(await raw.arrayBuffer())
+      added.push({
+        id: crypto.randomUUID(),
+        name: raw.name.slice(0, 255),
+        type: raw.type || "application/octet-stream",
+        size: bytes.length,
+        data: base64(bytes)
+      })
+    }
+    if (added.length) {
+      update({ files: [...current, ...added] })
+    }
+  }
+
+  async function downloadAttachedFile(file: FileAttachment) {
+    setDownloadingFileId(file.id)
+    setError("")
+    try {
+      const blob = await loadFileAttachment(session, file)
+      downloadBlob(blob, file.name)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось скачать файл.")
+    } finally {
+      setDownloadingFileId(null)
+    }
+  }
   const tagsRef = useRef(tags)
   const existsRef = useRef(exists)
   const savingRef = useRef(false)
@@ -647,6 +695,25 @@ export default function Editor({
           </button>
 
           <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Прикрепить файл (PDF, документ, архив до 10 МиБ)"
+            aria-label="Прикрепить файл"
+          >
+            <Paperclip size={16} />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            hidden
+            multiple
+            onChange={e => {
+              void addFiles(e.target.files)
+              e.target.value = ""
+            }}
+          />
+
+          <button
             onClick={() => setPreview(!preview)}
             title={preview ? "Режим редактирования" : "Предпросмотр Markdown"}
             aria-label={preview ? "Редактировать" : "Предпросмотр"}
@@ -773,6 +840,44 @@ export default function Editor({
             ))}
           </div>
         </div>
+
+        {(draft.files?.length ?? 0) > 0 && (
+          <div className="editor-files">
+            {(draft.files ?? []).map(f => (
+              <div key={f.id} className="editor-file-chip">
+                <Paperclip size={13} className="muted" />
+                <button
+                  type="button"
+                  className="editor-file-name"
+                  disabled={downloadingFileId === f.id}
+                  title={`Скачать ${f.name}`}
+                  onClick={() => void downloadAttachedFile(f)}
+                >
+                  {f.name}
+                  <Download size={12} />
+                </button>
+                <small className="muted">
+                  {f.size / 1024 >= 1024
+                    ? `${(f.size / (1024 * 1024)).toFixed(1)} МиБ`
+                    : `${Math.max(1, Math.round(f.size / 1024))} КиБ`}
+                </small>
+                <button
+                  type="button"
+                  className="editor-file-del"
+                  title="Удалить вложение"
+                  aria-label="Удалить вложение"
+                  onClick={() =>
+                    update({
+                      files: (draft.files ?? []).filter(x => x.id !== f.id)
+                    })
+                  }
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="editor-tags-row">
           <TagInput

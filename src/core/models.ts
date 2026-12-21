@@ -39,6 +39,18 @@ export const imageSchema = z.object({
   { message: "У изображения нет данных и ссылки на объект." }
 )
 
+export const fileAttachmentSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().max(255),
+  type: z.string().max(128),
+  size: z.number().int().min(0).max(15_000_000),
+  data: z.string().max(22_000_000).optional(),
+  objectId: z.string().uuid().optional(),
+  hash: z.string().max(128).optional()
+})
+
+export type FileAttachment = z.infer<typeof fileAttachmentSchema>
+
 export const noteSchema = z.object({
   id: z.string().uuid(),
   title: z.string().max(300),
@@ -46,6 +58,7 @@ export const noteSchema = z.object({
   folder: z.string().max(100),
   tags: z.array(z.string().max(100)).max(100),
   images: z.array(imageSchema).max(10),
+  files: z.array(fileAttachmentSchema).max(10).optional(),
   color: z.enum([
     "default",
     "violet",

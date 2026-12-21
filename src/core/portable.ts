@@ -1,7 +1,8 @@
 import { markersToObsidian } from "./editor/inline-images"
 import { zipSync, strToU8 } from "fflate"
-import { bytes64, type Envelope } from "./crypto"
+import { bytes64, type Envelope, type Session } from "./crypto"
 import { noteTitle, type Vault } from "./models"
+import { encryptObject } from "./vault-v2"
 
 export function downloadBlob(
   data: Blob,
@@ -32,6 +33,66 @@ export function backup(envelope: Envelope) {
       { type: "application/json" }
     ),
     "Muninn-" + dateName() + ".muninn"
+  )
+}
+
+/**
+ * Пообъектная зашифрованная резервная копия без ограничения 16 МиБ:
+ * каждая заметка и каждое вложение шифруются тем же ключом хранилища
+ * (AES-256-GCM) и упаковываются в один .muninn.zip архив.
+ */
+export async function backupChunkedZip(
+  session: Session,
+  hydratedVault: Vault
+) {
+  const enc = new TextEncoder()
+  const files: Record<string, Uint8Array> = {
+    "header.json": strToU8(JSON.stringify(session.envelope, null, 2)),
+    "manifest.json": strToU8(
+      JSON.stringify(
+        {
+          format: "muninn-backup-v2-zip",
+          vaultId: hydratedVault.id,
+          createdAt: Date.now(),
+          noteCount: hydratedVault.notes.length,
+          folders: hydratedVault.folders
+        },
+        null,
+        2
+      )
+    )
+  }
+
+  for (const note of hydratedVault.notes) {
+    const cleanNote = {
+      ...note,
+      images: note.images.map(img => ({ ...img, data: undefined })),
+      files: (note.files ?? []).map(f => ({ ...f, data: undefined }))
+    }
+    const noteCipher = await encryptObject(
+      session.key,
+      note.id,
+      "note",
+      enc.encode(JSON.stringify(cleanNote))
+    )
+    files[`notes/${note.id}.bin`] = noteCipher
+
+    for (const img of note.images) {
+      if (!img.data) continue
+      const raw = bytes64(img.data)
+      files[`attachments/${img.id}.bin`] = await encryptObject(
+        session.key,
+        img.id,
+        "attachment",
+        raw
+      )
+    }
+  }
+
+  const archive = zipSync(files, { level: 0 })
+  downloadBlob(
+    new Blob([archive.slice().buffer], { type: "application/zip" }),
+    "Muninn-" + dateName() + ".muninn.zip"
   )
 }
 

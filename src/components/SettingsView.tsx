@@ -56,6 +56,10 @@ export interface SettingsViewProps {
   makeBackup: () => Promise<void>
   makeExport: () => Promise<void>
   onImport: (added: Note[]) => Promise<void>
+  importFolderCount: number
+  emptyNoteCount: number
+  onCleanImportFolders: () => void
+  onTrashEmptyNotes: () => void
   collectGarbage: () => Promise<void>
   cleanupMessage: string
   syncInfo: SyncInfo
@@ -292,9 +296,45 @@ export default function SettingsView(props: SettingsViewProps) {
             <BackendsPanel />
           </section>
 
+          {(props.importFolderCount > 0 || props.emptyNoteCount > 0) && (
+            <section className="panel">
+              <h3>Разбор после импорта Keep</h3>
+              <p className="muted">
+                Убирает служебную папку «Импорт/…» (все #теги и ярлыки Keep
+                остаются чистыми разделами) и отправляет пустые заметки в корзину.
+              </p>
+              <div className="row wrap">
+                {props.importFolderCount > 0 && (
+                  <button
+                    type="button"
+                    className="outlined"
+                    disabled={props.busy}
+                    onClick={props.onCleanImportFolders}
+                  >
+                    Убрать папку «Импорт/…» ({props.importFolderCount})
+                  </button>
+                )}
+                {props.emptyNoteCount > 0 && (
+                  <button
+                    type="button"
+                    className="outlined"
+                    disabled={props.busy}
+                    onClick={props.onTrashEmptyNotes}
+                  >
+                    Пустые заметки в корзину ({props.emptyNoteCount})
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
           <section className="panel">
             <h3>Резервные копии и перенос</h3>
             {props.dataTask && <p className="muted">{props.dataTask}</p>}
+            <p className="muted" style={{ margin: "0 0 8px", fontSize: 12.5 }}>
+              Базы до 16 МиБ сохраняются в .muninn, более крупные автоматически
+              упаковываются в пообъектный зашифрованный .muninn.zip без лимита размера.
+            </p>
             <div className="row wrap">
               <button
                 className="primary"

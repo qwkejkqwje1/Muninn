@@ -56,6 +56,7 @@ import CommandPalette, { type PaletteCommand } from "./components/CommandPalette
 import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
 import SettingsView from "./components/SettingsView"
 import NoteRow from "./components/NoteRow"
+import NoteCard from "./components/NoteCard"
 import MasonryGrid from "./components/MasonryGrid"
 import SectionList from "./components/SectionList"
 import {
@@ -141,9 +142,12 @@ import {
   shouldRegisterDevice
 } from "./core/devices"
 import {
+  appendTaskToBody,
+  deleteTask as deleteTaskBody,
   formatRepeatLabel,
   groupTasks,
   markTasks,
+  rescheduleOverdueInNote,
   stripTaskMarkers,
   toggleTask as toggleTaskBody,
   updateTask as updateTaskBody,
@@ -202,6 +206,7 @@ import { useNoteSelection, updateSelectedNotes } from "./core/organization/selec
 
 import {
   backup,
+  backupChunkedZip,
   exportObsidian
 } from "./core/portable"
 
@@ -508,6 +513,7 @@ function Workspace({
     return v === "kanban" || v === "calendar" ? v : "list"
   })
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
+  const [inlineTaskDraft, setInlineTaskDraft] = useState<Record<string, string>>({})
   const [showDoneTasks, setShowDoneTasks] = useState(false)
   const [visibleCount, setVisibleCount] = useState(120)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -738,6 +744,32 @@ function Workspace({
   const taskGroups = useMemo(
     () => groupTasks(tasks, todayStr),
     [tasks, todayStr]
+  )
+
+  useEffect(() => {
+    const urgent = taskGroups.overdue.length + taskGroups.today.length
+    document.title = urgent > 0 ? `(${urgent}) Muninn` : "Muninn"
+    return () => {
+      document.title = "Muninn"
+    }
+  }, [taskGroups.overdue.length, taskGroups.today.length])
+
+  const importFolderCount = useMemo(
+    () =>
+      active.filter(n => (n.folder || "").startsWith("Импорт/")).length,
+    [active]
+  )
+
+  const emptyNoteCount = useMemo(
+    () =>
+      active.filter(
+        n =>
+          !n.title.trim() &&
+          !n.body.trim() &&
+          n.images.length === 0 &&
+          (n.files?.length ?? 0) === 0
+      ).length,
+    [active]
   )
 
   const { imagesBytes, size, imagesCount, trashBytes } = useMemo(() => {
@@ -1492,18 +1524,132 @@ function Workspace({
   }
 
   function toggleTask(noteId: string, taskId: string) {
-    const n = notesById.get(noteId)
-
-    if (!n) return
-
-    patch(n, { body: toggleTaskBody(n, taskId, todayStr) })
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: toggleTaskBody(n, taskId, todayStr),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
   }
 
   function editTask(noteId: string, taskId: string, update: TaskPatch) {
-    const n = notesById.get(noteId)
-    if (!n) return
-    patch(n, { body: updateTaskBody(n, taskId, update) })
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: updateTaskBody(n, taskId, update),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
     setEditingTaskId(null)
+  }
+
+  function removeTask(noteId: string, taskId: string) {
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: deleteTaskBody(n, taskId),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
+  }
+
+  function addTaskToNote(noteId: string, rawText: string) {
+    const clean = rawText.trim()
+    if (!clean) return
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: appendTaskToBody(n.body, clean),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
+    setInlineTaskDraft(prev => ({ ...prev, [noteId]: "" }))
+  }
+
+  function rescheduleAllOverdue() {
+    let totalMoved = 0
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n => {
+          if (n.deleted || n.archived) return n
+          const res = rescheduleOverdueInNote(n, todayStr)
+          if (!res.moved) return n
+          totalMoved += res.moved
+          return { ...n, body: res.body, updated: Date.now() }
+        })
+      }))
+    )
+    setToast({
+      text: `Просроченные задачи перенесены на сегодня (${totalMoved || taskGroups.overdue.length})`
+    })
+  }
+
+  function cleanImportFolders() {
+    if (!importFolderCount) return
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          !n.deleted && !n.archived && (n.folder || "").startsWith("Импорт/")
+            ? { ...n, folder: "Входящие" }
+            : n
+        ),
+        folders: v.folders.filter(
+          f => f.path !== "Импорт" && !f.path.startsWith("Импорт/")
+        )
+      }))
+    )
+    setToast({ text: `Очищена папка «Импорт/…» (${importFolderCount})` })
+  }
+
+  function trashEmptyNotes() {
+    if (!emptyNoteCount) return
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          !n.deleted &&
+          !n.archived &&
+          !n.title.trim() &&
+          !n.body.trim() &&
+          n.images.length === 0 &&
+          (n.files?.length ?? 0) === 0
+            ? { ...n, deleted: true }
+            : n
+        )
+      }))
+    )
+    setToast({ text: `Пустые заметки отправлены в корзину (${emptyNoteCount})` })
   }
 
   async function performRekey(
@@ -1894,8 +2040,19 @@ function Workspace({
             : ""
         )
       })
-      const fresh = await encryptVault(session, hydrated)
-      backup(fresh.envelope)
+      try {
+        const fresh = await encryptVault(session, hydrated)
+        backup(fresh.envelope)
+      } catch (err) {
+        // Если база превышает лимит 16 МиБ одного .muninn файла —
+        // автоматически собираем пообъектный зашифрованный .muninn.zip.
+        if (err instanceof Error && /16|размер|лимит|size|limit/i.test(err.message)) {
+          setDataTask("Упаковка пообъектного E2EE-архива .muninn.zip…")
+          await backupChunkedZip(session, hydrated)
+        } else {
+          throw err
+        }
+      }
     } catch (e) {
       setError(
         e instanceof Error
@@ -1941,228 +2098,36 @@ function Workspace({
   }
 
   function renderCard(n: Note) {
-    const createdLabel = formatNoteDateTime(n.created)
-    const createdFull = formatNoteDateTime(n.created, new Date(), false)
-    const updatedFull = formatNoteDateTime(n.updated, new Date(), false)
-    const dateTooltip =
-      n.updated > 0 && Math.abs(n.updated - n.created) >= 60_000
-        ? `Создано: ${createdFull}\nИзменено: ${updatedFull}`
-        : `Создано: ${createdFull}`
-
     const isList = viewMode === "list" && page !== "feed" && page !== "home"
-    const excerpt = noteExcerpt(
-      n.body,
-      page === "feed" ? 1200 : isList ? 140 : 220,
-      !n.title.trim()
-    )
-    const taskStats = noteTaskProgress(n)
-    const isSelected = bulk.selected.has(n.id)
-
     return (
-      <article
+      <NoteCard
         key={n.id}
-        draggable
-        onDragStart={e => {
-          e.dataTransfer.setData("application/x-muninn-note", n.id)
-          e.dataTransfer.effectAllowed = "move"
+        note={n}
+        isList={isList}
+        isTrash={page === "trash" || n.deleted}
+        selectMode={selectMode}
+        selected={bulk.selected.has(n.id)}
+        colorMenuOpen={colorMenuId === n.id}
+        onOpen={(note, shiftKey) => {
+          if (!selectMode) openNote(note)
+          else if (shiftKey) bulk.selectRange(selection.map(x => x.id), note.id)
+          else bulk.toggle(note.id)
         }}
-        className={
-          "card color-" + n.color +
-          (isList ? " card-list" : "") +
-          (selectMode && isSelected ? " card-selected" : "")
-        }
-      >
-        {n.images[0] && (
-          <button
-            type="button"
-            className="card-image-button"
-            title="Открыть изображение"
-            onClick={() => setGallery({
-              images: n.images,
-              index: 0
-            })}
-          >
-            <Thumb image={n.images[0]} className="card-image" />
-            {n.images.length > 1 && (
-              <span className="card-image-count">
-                <ImageIcon size={12} />
-                {n.images.length}
-              </span>
-            )}
-          </button>
-        )}
-
-        <button
-          className="card-main"
-          aria-pressed={selectMode ? isSelected : undefined}
-          onClick={e => {
-            if (!selectMode) openNote(n)
-            else if (e.shiftKey)
-              bulk.selectRange(selection.map(x => x.id), n.id)
-            else bulk.toggle(n.id)
-          }}
-        >
-          <div className="card-head">
-            {selectMode && (
-              <span className={"select-check" + (isSelected ? " on" : "")}>
-                {isSelected && <Check size={14} />}
-              </span>
-            )}
-            <strong className="card-title">{noteTitle(n)}</strong>
-            {n.pinned && (
-              <Pin className="accent card-pin" size={14} />
-            )}
-          </div>
-
-          {excerpt && (
-            <div className="excerpt">{excerpt}</div>
-          )}
-
-          {(n.tags.length > 0 || taskStats.total > 0) && (
-            <div className="card-pills">
-              {taskStats.total > 0 && (
-                <span
-                  className={
-                    "card-task-pill" +
-                    (taskStats.done === taskStats.total ? " done" : "")
-                  }
-                >
-                  <ListChecks size={12} />
-                  {taskStats.done}/{taskStats.total}
-                </span>
-              )}
-              {n.tags.slice(0, isList ? 4 : 6).map(t => (
-                <span
-                  key={t}
-                  className="tag-pill is-clickable"
-                  title={"Открыть раздел #" + t}
-                  onClick={e => {
-                    e.stopPropagation()
-                    go("cards")
-                    setFolder(t)
-                  }}
-                >
-                  #{t}
-                </span>
-              ))}
-              {n.tags.length > (isList ? 4 : 6) && (
-                <span className="tag-pill muted">
-                  +{n.tags.length - (isList ? 4 : 6)}
-                </span>
-              )}
-            </div>
-          )}
-
-          <div className="card-meta" title={dateTooltip}>
-            <span className="card-folder">{n.folder || "Входящие"}</span>
-            <span className="card-date">
-              <Clock size={12} />
-              {createdLabel}
-            </span>
-          </div>
-        </button>
-
-        <div className="actions">
-          {n.deleted ? (
-            <>
-              <button
-                title="Восстановить"
-                onClick={() => patch(n, { deleted: false })}
-              >
-                <RotateCcw size={16} />
-                Вернуть
-              </button>
-
-              <button
-                className="danger"
-                onClick={() => {
-                  if (confirm("Удалить безвозвратно?")) {
-                    run(change(v => ({
-                      ...v,
-                      notes: v.notes.filter(
-                        item => item.id !== n.id
-                      )
-                    })))
-                  }
-                }}
-              >
-                Удалить
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="card-color-wrap">
-                <button
-                  title="Цвет карточки"
-                  aria-label="Цвет карточки"
-                  onClick={() =>
-                    setColorMenuId(id => (id === n.id ? null : n.id))
-                  }
-                >
-                  <Palette size={15} />
-                </button>
-                {colorMenuId === n.id && (
-                  <div className="color-picker-pop" role="menu">
-                    {(
-                      [
-                        ["default", "Обычный"],
-                        ["amber", "Янтарный"],
-                        ["green", "Зелёный"],
-                        ["blue", "Синий"],
-                        ["violet", "Фиолетовый"],
-                        ["rose", "Розовый"]
-                      ] as const
-                    ).map(([c, label]) => (
-                      <button
-                        key={c}
-                        type="button"
-                        role="menuitem"
-                        title={label}
-                        aria-label={label}
-                        className={
-                          "color-dot-btn dot-" + c + (n.color === c ? " active" : "")
-                        }
-                        onClick={() => {
-                          patch(n, { color: c })
-                          setColorMenuId(null)
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <button
-                title={n.pinned ? "Открепить" : "Закрепить"}
-                className={n.pinned ? "accent" : ""}
-                onClick={() => patch(n, { pinned: !n.pinned })}
-              >
-                <Pin size={15} />
-              </button>
-
-              <button
-                title={n.archived
-                  ? "Вернуть из архива"
-                  : "Архивировать"}
-                onClick={() => patch(n, {
-                  archived: !n.archived
-                })}
-              >
-                {n.archived
-                  ? <RotateCcw size={15} />
-                  : <Archive size={15} />}
-              </button>
-
-              <button
-                title="В корзину"
-                onClick={() => patch(n, { deleted: true })}
-              >
-                <Trash2 size={15} />
-              </button>
-            </>
-          )}
-        </div>
-      </article>
+        onToggleTask={toggleTask}
+        onSelectTag={tag => {
+          go("cards")
+          setFolder(tag)
+        }}
+        onToggleColorMenu={setColorMenuId}
+        onSetColor={(note, color) => patch(note, { color })}
+        onTogglePin={note => patch(note, { pinned: !note.pinned })}
+        onToggleArchive={note => patch(note, { archived: !note.archived })}
+        onTrash={note => patch(note, { deleted: true })}
+        onRestore={note => patch(note, { deleted: false })}
+        onDeleteForever={id => {
+          if (confirm("Удалить безвозвратно?")) deleteForever(id)
+        }}
+      />
     )
   }
 
@@ -2239,16 +2204,24 @@ function Workspace({
             className="task-edit-btn"
             title="Изменить задачу"
             aria-label="Изменить задачу"
-            disabled={busy}
             onClick={() => setEditingTaskId(task.id)}
           >
             <Pencil size={13} />
           </button>
           <button
             type="button"
+            className="task-edit-btn"
+            title="Удалить задачу"
+            aria-label="Удалить задачу"
+            onClick={() => removeTask(task.noteId, task.id)}
+          >
+            <Trash2 size={13} />
+          </button>
+          <button
+            type="button"
             className="task-note-link"
             title={"Открыть заметку: " + noteTitle(note)}
-            onClick={() => setEditor(note)}
+            onClick={() => openNote(note)}
           >
             {noteTitle(note)}
           </button>
@@ -3602,7 +3575,19 @@ function Workspace({
                             ([label, list]) =>
                               list.length > 0 && (
                                 <div key={label} className="task-group">
-                                  <h4>{label} · {list.length}</h4>
+                                  <div className="task-group-head">
+                                    <h4>{label} · {list.length}</h4>
+                                    {label === "Просрочено" && (
+                                      <button
+                                        type="button"
+                                        className="outlined"
+                                        style={{ fontSize: 12, padding: "4px 9px" }}
+                                        onClick={rescheduleAllOverdue}
+                                      >
+                                        Перенести все на сегодня
+                                      </button>
+                                    )}
+                                  </div>
                                   {list.map(renderTask)}
                                 </div>
                               )
@@ -3639,6 +3624,31 @@ function Workspace({
                                       </small>
                                     </button>
                                     {items.map(renderTask)}
+                                    <form
+                                      className="task-inline-add"
+                                      onSubmit={e => {
+                                        e.preventDefault()
+                                        addTaskToNote(note.id, inlineTaskDraft[note.id] ?? "")
+                                      }}
+                                    >
+                                      <input
+                                        placeholder="Добавить пункт в этот список…"
+                                        value={inlineTaskDraft[note.id] ?? ""}
+                                        onChange={e =>
+                                          setInlineTaskDraft(prev => ({
+                                            ...prev,
+                                            [note.id]: e.target.value
+                                          }))
+                                        }
+                                      />
+                                      <button
+                                        type="submit"
+                                        title="Добавить пункт"
+                                        disabled={!(inlineTaskDraft[note.id] ?? "").trim()}
+                                      >
+                                        <Plus size={14} />
+                                      </button>
+                                    </form>
                                   </div>
                                 ))
                               })()}
@@ -3756,6 +3766,10 @@ function Workspace({
                   onImport={added =>
                     change(v => ({ ...v, notes: [...v.notes, ...added] }))
                   }
+                  importFolderCount={importFolderCount}
+                  emptyNoteCount={emptyNoteCount}
+                  onCleanImportFolders={cleanImportFolders}
+                  onTrashEmptyNotes={trashEmptyNotes}
                   collectGarbage={collectGarbage}
                   cleanupMessage={cleanupMessage}
                   syncInfo={syncInfo}

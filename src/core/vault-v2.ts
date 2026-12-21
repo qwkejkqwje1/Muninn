@@ -135,7 +135,19 @@ function notePayload(note: Note) {
       size: image.size,
       hash: image.hash,
       thumbHash: image.thumbHash
-    }))
+    })),
+    ...(note.files?.length
+      ? {
+          files: note.files.map(file => ({
+            id: file.id,
+            name: file.name,
+            type: file.type,
+            size: file.size,
+            objectId: file.objectId,
+            hash: file.hash
+          }))
+        }
+      : {})
   }
 }
 
@@ -242,6 +254,18 @@ export async function persistV2(
       }
     }
 
+    for (const file of note.files ?? []) {
+      const attachment = await uploadAttachment(
+        session,
+        file.data,
+        state.attachments[file.id] ?? refOf(file.objectId, file.hash),
+        file.objectId
+      )
+      attachments[file.id] = attachment.ref
+      file.objectId = attachment.objectId
+      if (attachment.hash !== "unknown") file.hash = attachment.hash
+      file.data = undefined
+    }
   }
 
   // Заметки заливаем пулом: строго по одной 1752 объекта после
@@ -278,9 +302,14 @@ export async function persistV2(
     await putObject(objectId, "note", cipher)
     noteObjects[note.id] = {
       objectId, hash, at: note.updated,
-      refs: note.images.flatMap(image =>
-        [image.objectId, image.thumbObjectId]
-          .filter((id): id is string => Boolean(id)))
+      refs: [
+        ...note.images.flatMap(image =>
+          [image.objectId, image.thumbObjectId]
+            .filter((id): id is string => Boolean(id))),
+        ...(note.files ?? [])
+          .map(f => f.objectId)
+          .filter((id): id is string => Boolean(id))
+      ]
     }
     }
   }
@@ -413,6 +442,16 @@ export async function loadRemoteState(
           }
         }
       }))
+
+      for (const file of note.files ?? []) {
+        const attachmentRef = manifest.attachments[file.id]
+        file.objectId ??= attachmentRef?.split(":")[0]
+        if (!file.hash && attachmentRef) {
+          const hash = attachmentRef.split(":").slice(1).join(":")
+          if (hash && hash !== "unknown") file.hash = hash
+        }
+        file.data = undefined
+      }
 
       return note
     })

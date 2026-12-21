@@ -285,6 +285,39 @@ export function updateTask(
   return lines.join("\n")
 }
 
+export function deleteTask(
+  note: { id: string; body: string },
+  taskId: string
+): string {
+  const task = tasksFromNote(note).find(t => t.id === taskId)
+  if (!task) return note.body
+  const lines = note.body.split("\n")
+  lines.splice(task.line, 1)
+  return lines.join("\n")
+}
+
+export function appendTaskToBody(body: string, title: string): string {
+  const clean = title.replace(/\r?\n+/g, " ").trim()
+  if (!clean) return body
+  const prefix = body.trimEnd()
+  return prefix ? `${prefix}\n- [ ] ${clean}` : `- [ ] ${clean}`
+}
+
+export function rescheduleOverdueInNote(
+  note: { id: string; body: string },
+  today: string
+): { body: string; moved: number } {
+  const overdue = tasksFromNote(note).filter(
+    t => !t.done && t.due && t.due < today
+  )
+  if (!overdue.length) return { body: note.body, moved: 0 }
+  let body = note.body
+  for (const t of overdue) {
+    body = updateTask({ id: note.id, body }, t.id, { due: today })
+  }
+  return { body, moved: overdue.length }
+}
+
 // Для excerpt карточек и превью конфликтов: маркеры не должны
 // светиться в обычном тексте.
 export function stripTaskMarkers(body: string): string {
