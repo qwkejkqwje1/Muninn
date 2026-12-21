@@ -19,7 +19,11 @@ import {
   Waypoints,
   History,
   Pin,
-  Clock
+  Clock,
+  Archive,
+  Trash2,
+  RotateCcw,
+  Folder
 } from "lucide-react"
 
 import {
@@ -94,6 +98,9 @@ interface Props {
     note: Note,
     renamed: { id: string; body: string }[]
   ) => Promise<void>
+  // Встроенный режим в двухпанельном интерфейсе (без модальной подложки).
+  inline?: boolean
+  onDeleteForever?: (id: string) => void
 }
 
 function readEditorSettings() {
@@ -163,7 +170,9 @@ export default function Editor({
   notes,
   onOpenNote,
   onCreateNote,
-  saveWithRename
+  saveWithRename,
+  inline = false,
+  onDeleteForever
 }: Props) {
   const [draft, setDraft] = useState<Note>(note)
   const [tags, setTags] = useState(note.tags.join(", "))
@@ -332,7 +341,7 @@ export default function Editor({
         void persist()
       }
 
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !inline) {
         // Esc в панели поиска CodeMirror и в автодополнении
         // закрывает их, а не редактор целиком.
         const target = e.target as HTMLElement | null
@@ -349,7 +358,7 @@ export default function Editor({
     window.addEventListener("keydown", key)
 
     return () => window.removeEventListener("keydown", key)
-  }, [persist, finish])
+  }, [persist, finish, inline])
 
   function update(value: Partial<Note>) {
     setDraft(old => ({ ...old, ...value }))
@@ -530,55 +539,59 @@ export default function Editor({
             )
             : "Автосохранение включено"
 
-  return (
-    <div className="overlay">
-      <section
-        className="editor"
-        onPaste={e => {
-          const files = [...e.clipboardData.files]
-            .filter(f => f.type.startsWith("image/"))
-          if (files.length) {
-            e.preventDefault()
-            void addImages(files)
-          }
-        }}
-        onDragOver={e => e.preventDefault()}
-        onDrop={e => {
+  const editorContent = (
+    <section
+      className={"editor" + (inline ? " editor-inline" : "")}
+      onPaste={e => {
+        const files = [...e.clipboardData.files]
+          .filter(f => f.type.startsWith("image/"))
+        if (files.length) {
           e.preventDefault()
-          const files = [...e.dataTransfer.files]
-            .filter(f => f.type.startsWith("image/"))
-          if (files.length) void addImages(files)
-        }}
-      >
-        <div className="row editor-topbar">
-          <button
-            onClick={() => void finish()}
-            aria-label="Закрыть"
-          >
-            <X size={20} />
-          </button>
+          void addImages(files)
+        }
+      }}
+      onDragOver={e => e.preventDefault()}
+      onDrop={e => {
+        e.preventDefault()
+        const files = [...e.dataTransfer.files]
+          .filter(f => f.type.startsWith("image/"))
+        if (files.length) void addImages(files)
+      }}
+    >
+      <div className="editor-topbar">
+        <div className="editor-topbar-left">
+          {!inline && (
+            <button
+              onClick={() => void finish()}
+              aria-label="Закрыть"
+              title="Закрыть (Esc)"
+            >
+              <X size={18} />
+            </button>
+          )}
+          <span className="editor-status-pill" data-status={status}>
+            {statusText}
+          </span>
+        </div>
 
-          <strong>Заметка</strong>
-
-          <div className="spacer" />
-
+        <div className="editor-topbar-actions">
           <button
             onClick={() => update({ pinned: !draft.pinned })}
             title={draft.pinned ? "Открепить" : "Закрепить"}
             aria-label={draft.pinned ? "Открепить" : "Закрепить"}
-            className={draft.pinned ? "nav-active" : ""}
+            className={draft.pinned ? "is-active" : ""}
           >
-            <Pin size={18} />
+            <Pin size={16} />
           </button>
 
           {!preview && (
             <button
               onClick={() => setShowOutline(!showOutline)}
-              title="Структура заметки"
-              aria-label="Структура заметки"
-              className={showOutline ? "nav-active" : ""}
+              title="Оглавление"
+              aria-label="Оглавление"
+              className={showOutline ? "is-active" : ""}
             >
-              <ListTree size={18} />
+              <ListTree size={16} />
             </button>
           )}
 
@@ -588,7 +601,7 @@ export default function Editor({
               title="История версий"
               aria-label="История версий"
             >
-              <History size={18} />
+              <History size={16} />
             </button>
           )}
 
@@ -596,30 +609,81 @@ export default function Editor({
             onClick={() => setShowGraph(!showGraph)}
             title="Локальный граф связей"
             aria-label="Локальный граф связей"
-            className={showGraph ? "nav-active" : ""}
+            className={showGraph ? "is-active" : ""}
           >
-            <Waypoints size={18} />
+            <Waypoints size={16} />
           </button>
 
           <button
             onClick={() => setPreview(!preview)}
-            title={preview ? "Редактировать" : "Предпросмотр"}
+            title={preview ? "Режим редактирования" : "Предпросмотр Markdown"}
             aria-label={preview ? "Редактировать" : "Предпросмотр"}
+            className={preview ? "is-active" : ""}
           >
-            {preview
-              ? <Pencil size={18} />
-              : <Eye size={18} />}
+            {preview ? <Pencil size={16} /> : <Eye size={16} />}
           </button>
 
-          <button
-            className="primary"
-            onClick={() => void finish()}
-          >
-            <Check size={16} />
-            Готово
-          </button>
+          {exists && !draft.deleted && (
+            <button
+              onClick={() => update({ archived: !draft.archived })}
+              title={draft.archived ? "Вернуть из архива" : "В архив"}
+              aria-label={draft.archived ? "Вернуть из архива" : "В архив"}
+              className={draft.archived ? "is-active" : ""}
+            >
+              {draft.archived ? <RotateCcw size={16} /> : <Archive size={16} />}
+            </button>
+          )}
+
+          {exists && (
+            draft.deleted ? (
+              <>
+                <button
+                  onClick={() => update({ deleted: false })}
+                  title="Восстановить из корзины"
+                >
+                  <RotateCcw size={16} />
+                </button>
+                {onDeleteForever && (
+                  <button
+                    className="danger"
+                    title="Удалить навсегда"
+                    onClick={() => {
+                      if (confirm("Удалить заметку безвозвратно?")) {
+                        onDeleteForever(draft.id)
+                      }
+                    }}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                onClick={() => {
+                  update({ deleted: true })
+                  if (!inline) void finish()
+                }}
+                title="В корзину"
+                aria-label="В корзину"
+              >
+                <Trash2 size={16} />
+              </button>
+            )
+          )}
+
+          {!inline && (
+            <button
+              className="primary editor-done-btn"
+              onClick={() => void finish()}
+            >
+              <Check size={15} />
+              Готово
+            </button>
+          )}
         </div>
+      </div>
 
+      <div className="editor-canvas">
         <input
           className="editor-title"
           placeholder="Без названия"
@@ -628,53 +692,54 @@ export default function Editor({
           onChange={e => update({ title: e.target.value })}
         />
 
-        <div className="editor-timestamps">
-          <span>
+        <div className="editor-props">
+          <span className="editor-prop">
             <Clock size={13} />
-            Создано: {formatNoteDateTime(draft.created, new Date(), false)}
+            {formatNoteDateTime(draft.created, new Date(), false)}
           </span>
           {draft.updated > 0 && Math.abs(draft.updated - draft.created) >= 60_000 && (
-            <span>
-              · Изменено: {formatNoteDateTime(draft.updated, new Date(), false)}
+            <span className="editor-prop">
+              Изм. {formatNoteDateTime(draft.updated, new Date(), true)}
             </span>
           )}
-        </div>
-
-        <div className="row wrap editor-meta-row">
-          <input
-            className="flex"
-            list="muninn-folders-list"
-            placeholder="Папка"
-            maxLength={100}
-            value={draft.folder}
-            onChange={e => update({ folder: e.target.value })}
-          />
+          <label className="editor-prop editor-prop-input">
+            <Folder size={13} />
+            <input
+              list="muninn-folders-list"
+              placeholder="Входящие"
+              maxLength={100}
+              value={draft.folder}
+              onChange={e => update({ folder: e.target.value })}
+            />
+          </label>
           <datalist id="muninn-folders-list">
             {[...new Set(["Входящие", ...allFolders])].map(f => (
               <option key={f} value={f} />
             ))}
           </datalist>
-
-          <TagInput
-            value={parseTags(tags)}
-            suggestions={allTags}
-            onChange={next => setTags(next.join(", "))}
-          />
-
           <select
-            aria-label="Цвет карточки"
+            className="editor-prop-select"
+            aria-label="Цвет заметки"
             value={draft.color}
             onChange={e => update({
               color: e.target.value as Note["color"]
             })}
           >
-            <option value="default">Обычная</option>
-            <option value="violet">Фиолетовая</option>
-            <option value="blue">Голубая</option>
-            <option value="green">Зелёная</option>
-            <option value="amber">Жёлтая</option>
-            <option value="rose">Розовая</option>
+            <option value="default">Без цвета</option>
+            <option value="amber">Янтарный</option>
+            <option value="green">Зелёный</option>
+            <option value="blue">Синий</option>
+            <option value="violet">Фиолетовый</option>
+            <option value="rose">Розовый</option>
           </select>
+        </div>
+
+        <div className="editor-tags-row">
+          <TagInput
+            value={parseTags(tags)}
+            suggestions={allTags}
+            onChange={next => setTags(next.join(", "))}
+          />
         </div>
 
         {preview ? (
@@ -915,22 +980,22 @@ export default function Editor({
 
         {error && <p className="error">{error}</p>}
 
-        <div className="row wrap">
+        <div className="editor-footer">
           <button
             type="button"
             className="file-button"
             disabled={imgBusy || draft.images.length >= 10}
             onClick={() => setUploader(true)}
           >
-            <ImagePlus size={17} />
+            <ImagePlus size={15} />
             Изображение
           </button>
 
-          <small>
-            {draft.body.length} символов · картинку можно
-            вставить Ctrl+V или перетащить сюда
+          <small className="muted">
+            {draft.body.length} симв. · Ctrl+S
           </small>
         </div>
+      </div>
 
         {galleryIndex !== null && (
           <Gallery
@@ -964,15 +1029,10 @@ export default function Editor({
             }}
           />
         )}
-        <div className="row wrap">
-
-          <div className="spacer" />
-
-          <small>{statusText} · Ctrl+S</small>
-        </div>
-      </section>
-    </div>
+    </section>
   )
+
+  return inline ? editorContent : <div className="overlay">{editorContent}</div>
 }
 
 

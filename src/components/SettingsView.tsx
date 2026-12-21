@@ -1,0 +1,459 @@
+import { useState } from "react"
+import {
+  Download,
+  KeyRound,
+  LockKeyhole,
+  Trash2,
+  Sliders,
+  Database,
+  RefreshCw,
+  ShieldCheck
+} from "lucide-react"
+import { pageSchema, type Note, type StartPage } from "../core/models"
+import { formatBytes } from "../core/storage-usage"
+import { deleteDevice, type CloudStorageStats } from "../core/cloud-client"
+import { deviceIdentity as thisDevice } from "../core/devices"
+import { clearTrust } from "../core/trust"
+import { StorageMeter } from "./StorageMeter"
+import BackendsPanel from "./BackendsPanel"
+import ImportPanel from "./ImportPanel"
+import ApiAccessPanel from "./ApiAccessPanel"
+import CloudIndicator, { type SyncInfo } from "./CloudIndicator"
+import DevicesPanel from "./DevicesPanel"
+
+export type SettingsTab = "general" | "storage" | "sync" | "security"
+
+export interface SettingsViewProps {
+  tab: SettingsTab
+  onTab: (tab: SettingsTab) => void
+  theme: string
+  setTheme: (t: string) => void
+  start: StartPage
+  setStart: (p: StartPage) => void
+  notesLayout: "split" | "grid"
+  setNotesLayout: (l: "split" | "grid") => void
+  editorNumbers: boolean
+  setEditorNumbers: (v: boolean) => void
+  editorFont: number
+  setEditorFont: (v: number) => void
+  dailyFormat: string
+  setDailyFormat: (v: string) => void
+  showTemplates: boolean
+  setShowTemplates: (v: boolean) => void
+  trusted: boolean
+  minutes: number
+  setMinutes: (m: number) => void
+  lock: () => void | Promise<void>
+  setError: (msg: string) => void
+  busy: boolean
+  cloudStats: CloudStorageStats | null
+  size: number
+  notes: Note[]
+  imagesCount: number
+  imagesBytes: number
+  trashBytes: number
+  dataTask: string
+  makeBackup: () => Promise<void>
+  makeExport: () => Promise<void>
+  onImport: (added: Note[]) => Promise<void>
+  collectGarbage: () => Promise<void>
+  cleanupMessage: string
+  syncInfo: SyncInfo
+  revision: number
+  pullInbox: () => Promise<number>
+  onRekey: (
+    oldPass: string,
+    newPass: string,
+    rotateRecovery: boolean
+  ) => Promise<string | undefined>
+}
+
+const TABS: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
+  { id: "general", label: "Общее", icon: Sliders },
+  { id: "storage", label: "Данные и облако", icon: Database },
+  { id: "sync", label: "Синхронизация и API", icon: RefreshCw },
+  { id: "security", label: "Безопасность", icon: ShieldCheck }
+]
+
+export default function SettingsView(props: SettingsViewProps) {
+  const [showRekey, setShowRekey] = useState(false)
+  const [oldPass, setOldPass] = useState("")
+  const [newPass, setNewPass] = useState("")
+  const [newPass2, setNewPass2] = useState("")
+  const [rotateRec, setRotateRec] = useState(false)
+  const [rekeyBusy, setRekeyBusy] = useState(false)
+  const [rekeyMsg, setRekeyMsg] = useState("")
+  const [freshRecovery, setFreshRecovery] = useState("")
+
+  async function submitRekey(e: React.FormEvent) {
+    e.preventDefault()
+    setRekeyMsg("")
+    setFreshRecovery("")
+    if (newPass.length < 12) {
+      setRekeyMsg("Новый пароль должен быть не короче 12 символов.")
+      return
+    }
+    if (newPass !== newPass2) {
+      setRekeyMsg("Новые пароли не совпадают.")
+      return
+    }
+    setRekeyBusy(true)
+    try {
+      const recovery = await props.onRekey(oldPass, newPass, rotateRec)
+      setOldPass("")
+      setNewPass("")
+      setNewPass2("")
+      setRotateRec(false)
+      setRekeyMsg("Мастер-пароль обновлён в облаке.")
+      if (recovery) setFreshRecovery(recovery)
+    } catch (err) {
+      setRekeyMsg(
+        err instanceof Error ? err.message : "Не удалось сменить мастер-пароль."
+      )
+    } finally {
+      setRekeyBusy(false)
+    }
+  }
+
+  return (
+    <div className="settings-shell">
+      <div className="settings-header">
+        <h1>Настройки</h1>
+        <nav className="tabs-bar" aria-label="Разделы настроек">
+          {TABS.map(t => {
+            const Icon = t.icon
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={props.tab === t.id ? "is-active" : ""}
+                onClick={() => props.onTab(t.id)}
+              >
+                <Icon size={15} />
+                {t.label}
+              </button>
+            )
+          })}
+        </nav>
+      </div>
+
+      {props.tab === "general" && (
+        <div className="settings-grid">
+          <section className="panel">
+            <h3>Интерфейс</h3>
+
+            <label className="setting">
+              <span>Тема</span>
+              <select
+                value={props.theme}
+                onChange={e => props.setTheme(e.target.value)}
+              >
+                <option value="ember">Graphite (тёмная)</option>
+                <option value="paper">Paper (светлая)</option>
+                <option value="oled">OLED (чёрная)</option>
+              </select>
+            </label>
+
+            <label className="setting">
+              <span>Режим заметок на ПК</span>
+              <select
+                value={props.notesLayout}
+                onChange={e =>
+                  props.setNotesLayout(
+                    e.target.value === "grid" ? "grid" : "split"
+                  )
+                }
+              >
+                <option value="split">Две панели (список + редактор)</option>
+                <option value="grid">Сетка карточек</option>
+              </select>
+            </label>
+
+            <label className="setting">
+              <span>Стартовый экран</span>
+              <select
+                value={props.start}
+                onChange={e => {
+                  const p = pageSchema.parse(e.target.value)
+                  props.setStart(p)
+                  localStorage.setItem("muninn.start", p)
+                }}
+              >
+                <option value="home">Заметки</option>
+                <option value="cards">Все заметки</option>
+                <option value="tasks">Задачи</option>
+                <option value="feed">Лента</option>
+              </select>
+            </label>
+          </section>
+
+          <section className="panel">
+            <h3>Редактор и дневник</h3>
+
+            <label className="setting">
+              <span>Номера строк</span>
+              <input
+                type="checkbox"
+                checked={props.editorNumbers}
+                onChange={e => {
+                  props.setEditorNumbers(e.target.checked)
+                  localStorage.setItem(
+                    "muninn.editorNumbers",
+                    e.target.checked ? "1" : "0"
+                  )
+                }}
+              />
+            </label>
+
+            <label className="setting">
+              <span>Размер шрифта</span>
+              <select
+                value={props.editorFont}
+                onChange={e => {
+                  props.setEditorFont(Number(e.target.value))
+                  localStorage.setItem("muninn.editorFont", e.target.value)
+                }}
+              >
+                {[13, 15, 17, 19].map(sz => (
+                  <option key={sz} value={sz}>
+                    {sz} px
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="setting">
+              <span>Формат даты дневника</span>
+              <select
+                value={props.dailyFormat}
+                onChange={e => {
+                  props.setDailyFormat(e.target.value)
+                  localStorage.setItem("muninn.dailyFormat", e.target.value)
+                }}
+              >
+                <option value="YYYY-MM-DD">2026-12-20</option>
+                <option value="DD.MM.YYYY">20.12.2026</option>
+                <option value="DD-MM-YYYY">20-12-2026</option>
+              </select>
+            </label>
+
+            <label className="setting">
+              <span>Показывать шаблоны в поиске и графе</span>
+              <input
+                type="checkbox"
+                checked={props.showTemplates}
+                onChange={e => {
+                  props.setShowTemplates(e.target.checked)
+                  localStorage.setItem(
+                    "muninn.showTemplates",
+                    e.target.checked ? "1" : "0"
+                  )
+                }}
+              />
+            </label>
+          </section>
+        </div>
+      )}
+
+      {props.tab === "storage" && (
+        <div className="settings-stack">
+          <section className="panel">
+            <h3>Облачное хранилище v2</h3>
+            <StorageMeter
+              usedBytes={props.cloudStats?.accountedBytes ?? props.size}
+              limitBytes={props.cloudStats?.appBudgetBytes ?? 800_000_000}
+              title="Пообъектное E2EE-хранилище"
+              description="Заметки и вложения хранятся на сервере отдельными зашифрованными объектами."
+            />
+            <div className="stats-inline">
+              <span>Заметок: <strong>{props.notes.length}</strong></span>
+              <span>Фото: <strong>{props.imagesCount}</strong> ({formatBytes(props.imagesBytes)})</span>
+              <span>Корзина: <strong>{formatBytes(props.trashBytes)}</strong></span>
+            </div>
+            {props.cloudStats && (
+              <p className="muted">
+                В облаке ({props.cloudStats.provider.toUpperCase()}):{" "}
+                {formatBytes(props.cloudStats.accountedBytes)} · объектов:{" "}
+                {props.cloudStats.objectCount}
+                {(props.cloudStats.notesCount || props.cloudStats.attachmentsCount) ? (
+                  <>
+                    {" "}(заметки: {props.cloudStats.notesCount ?? 0} /{" "}
+                    {formatBytes(props.cloudStats.notesBytes ?? 0)}, вложения:{" "}
+                    {props.cloudStats.attachmentsCount ?? 0} /{" "}
+                    {formatBytes(props.cloudStats.attachmentsBytes ?? 0)})
+                  </>
+                ) : null}
+              </p>
+            )}
+          </section>
+
+          <section className="panel">
+            <BackendsPanel />
+          </section>
+
+          <section className="panel">
+            <h3>Резервные копии и перенос</h3>
+            {props.dataTask && <p className="muted">{props.dataTask}</p>}
+            <div className="row wrap">
+              <button
+                className="primary"
+                disabled={props.busy}
+                onClick={() => void props.makeBackup()}
+              >
+                <Download size={15} />
+                Бэкап .muninn (E2EE)
+              </button>
+              <button
+                className="outlined"
+                disabled={props.busy}
+                onClick={() => void props.makeExport()}
+              >
+                <Download size={15} />
+                Экспорт Obsidian ZIP
+              </button>
+              <button
+                className="outlined"
+                disabled={props.busy}
+                onClick={() => void props.collectGarbage()}
+              >
+                <Trash2 size={15} />
+                Собрать мусор в облаке
+              </button>
+            </div>
+            {props.cleanupMessage && <p className="muted">{props.cleanupMessage}</p>}
+
+            <ImportPanel
+              notes={props.notes}
+              disabled={props.busy}
+              onImport={props.onImport}
+            />
+          </section>
+        </div>
+      )}
+
+      {props.tab === "sync" && (
+        <div className="settings-stack">
+          <section className="panel">
+            <h3>Внешний API (быстрое добавление)</h3>
+            <ApiAccessPanel disabled={props.busy} onPullNow={props.pullInbox} />
+          </section>
+
+          <section className="panel">
+            <h3>Синхронизация и устройства</h3>
+            <CloudIndicator sync={props.syncInfo} />
+            <p className="muted">
+              Ревизия: {props.revision} · Huginn Sync (автослияние и офлайн-очередь).
+            </p>
+            <DevicesPanel disabled={props.busy} />
+          </section>
+        </div>
+      )}
+
+      {props.tab === "security" && (
+        <div className="settings-stack">
+          <section className="panel">
+            <h3>Шифрование и сессия</h3>
+            <p className="muted">
+              Muninn 0.6.11-alpha · AES-256-GCM · PBKDF2-SHA256 (600 000 итераций) · Zero-knowledge облако.
+            </p>
+
+            {!props.trusted && (
+              <label className="setting">
+                <span>Автоблокировка по бездействию</span>
+                <select
+                  value={props.minutes}
+                  onChange={e => {
+                    props.setMinutes(Number(e.target.value))
+                    localStorage.setItem("muninn.lock", e.target.value)
+                  }}
+                >
+                  {[1, 5, 15, 30, 60].map(m => (
+                    <option key={m} value={m}>
+                      {m} мин.
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div className="row wrap">
+              <button className="outlined" onClick={() => void props.lock()}>
+                <LockKeyhole size={15} />
+                {props.trusted ? "Выйти с этого устройства" : "Заблокировать"}
+              </button>
+              <button
+                className="outlined"
+                onClick={async () => {
+                  await deleteDevice(thisDevice().id).catch(() => {})
+                  await clearTrust()
+                  props.setError("Устройство забыто: следующий вход с паролями.")
+                }}
+              >
+                Забыть устройство
+              </button>
+              <button
+                type="button"
+                className="outlined"
+                onClick={() => {
+                  setShowRekey(v => !v)
+                  setRekeyMsg("")
+                  setFreshRecovery("")
+                }}
+              >
+                <KeyRound size={15} />
+                Сменить пароль / recovery-ключ
+              </button>
+            </div>
+
+            {showRekey && (
+              <form className="rekey-form" onSubmit={e => void submitRekey(e)}>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Текущий мастер-пароль"
+                  value={oldPass}
+                  onChange={e => setOldPass(e.target.value)}
+                  required
+                />
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Новый мастер-пароль (мин. 12 символов)"
+                  value={newPass}
+                  onChange={e => setNewPass(e.target.value)}
+                  required
+                />
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Повторите новый пароль"
+                  value={newPass2}
+                  onChange={e => setNewPass2(e.target.value)}
+                  required
+                />
+                <label className="import-inline">
+                  <input
+                    type="checkbox"
+                    checked={rotateRec}
+                    onChange={e => setRotateRec(e.target.checked)}
+                  />
+                  Перевыпустить ключ восстановления
+                </label>
+                <button type="submit" className="primary" disabled={rekeyBusy}>
+                  {rekeyBusy ? "Обновление…" : "Сохранить новый пароль"}
+                </button>
+                {rekeyMsg && <p className="muted">{rekeyMsg}</p>}
+                {freshRecovery && (
+                  <div>
+                    <p><strong>Новый ключ восстановления:</strong></p>
+                    <code className="recovery">{freshRecovery}</code>
+                  </div>
+                )}
+              </form>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
