@@ -441,6 +441,11 @@ export function createBlobStore(env, fetcher = fetch) {
             if (kind === "attachment" && bulk && bulk.name === mirror.name) {
               present++; continue
             }
+            // BLOB_PRIMARY=тот же провайдер, что зеркало: заметки уже
+            // пишутся прямо туда, HEAD по каждой — лишние запросы.
+            if (externalPrimary && externalPrimary.name === mirror.name) {
+              present++; continue
+            }
             if (await mirror.has(key)) { present++; continue }
             const found = await this.get(key, kind, verifyFor(sha))
             if (!found.bytes || found.from === mirror.name) {
