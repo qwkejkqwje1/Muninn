@@ -5,15 +5,20 @@ import { issueApiKey } from "../core/cloud-client"
 interface ApiAccessPanelProps {
   disabled: boolean
   onPullNow: () => Promise<number>
+  inboxPublicPem?: string
+  onEnableSealedInbox: () => Promise<string>
 }
 
 export default function ApiAccessPanel({
   disabled,
-  onPullNow
+  onPullNow,
+  inboxPublicPem,
+  onEnableSealedInbox
 }: ApiAccessPanelProps) {
   const [name, setName] = useState("")
   const [busy, setBusy] = useState(false)
   const [pullBusy, setPullBusy] = useState(false)
+  const [sealBusy, setSealBusy] = useState(false)
   const [token, setToken] = useState("")
   const [copied, setCopied] = useState(false)
   const [status, setStatus] = useState("")
@@ -155,6 +160,53 @@ export default function ApiAccessPanel({
         <pre>{curlExample}</pre>
         <pre>{pythonExample}</pre>
       </details>
+
+      <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+        <strong>Zero-Knowledge E2EE для Inbox (RSA-OAEP + AES-256-GCM)</strong>
+        <p className="muted" style={{ margin: "4px 0 8px" }}>
+          Внешний скрипт шифрует заметку публичным ключом до отправки — сервер
+          не видит текст даже пока очередь ожидает открытия приложения.
+        </p>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="outlined"
+            disabled={disabled || sealBusy}
+            onClick={async () => {
+              setSealBusy(true)
+              setStatus("")
+              try {
+                await onEnableSealedInbox()
+                setStatus("Пара ключей E2EE Inbox создана и сохранена в зашифрованном хранилище.")
+              } catch (err) {
+                setStatus(err instanceof Error ? err.message : "Не удалось создать ключ Inbox.")
+              } finally {
+                setSealBusy(false)
+              }
+            }}
+          >
+            {sealBusy
+              ? "Генерация RSA-2048…"
+              : inboxPublicPem
+                ? "Перевыпустить E2EE-ключ Inbox"
+                : "Включить E2EE для Inbox"}
+          </button>
+          {inboxPublicPem && (
+            <button
+              type="button"
+              onClick={() => void copy(inboxPublicPem)}
+            >
+              <Copy size={14} /> Скопировать публичный ключ (PEM)
+            </button>
+          )}
+        </div>
+        {inboxPublicPem && (
+          <details className="import-details" style={{ marginTop: 8 }}>
+            <summary>Публичный ключ SPKI PEM (формат MUNINN-SEALED-V1)</summary>
+            <pre>{inboxPublicPem}</pre>
+          </details>
+        )}
+      </div>
     </div>
   )
 }

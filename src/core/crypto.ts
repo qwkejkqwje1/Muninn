@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { argon2idAsync } from "@noble/hashes/argon2.js"
 import {
   vaultSchema,
   emptyVault,
@@ -9,6 +10,8 @@ const enc = new TextEncoder()
 const dec = new TextDecoder("utf-8", { fatal: true })
 
 const ITERATIONS = 600000
+export const ARGON2_DEFAULT = { m: 32768, t: 3, p: 1 } as const
+export type KdfKind = "PBKDF2-SHA256" | "Argon2id"
 
 export const MAX_DATA_BYTES = 16 * 1024 * 1024
 
@@ -43,12 +46,19 @@ const boxSchema = z.object({
   cipher: b64.max(24000000)
 })
 
+export const argon2ParamsSchema = z.object({
+  m: z.number().int().min(4096).max(262144),
+  t: z.number().int().min(1).max(16),
+  p: z.number().int().min(1).max(8)
+})
+
 export const envelopeSchema = z.object({
   format: z.literal("muninn-v1"),
   vaultId: z.string().uuid(),
   revision: z.number().int().min(1).max(1000000000),
-  kdf: z.literal("PBKDF2-SHA256"),
-  iterations: z.literal(600000),
+  kdf: z.enum(["PBKDF2-SHA256", "Argon2id"]),
+  iterations: z.number().int().min(1).max(2000000),
+  argon2: argon2ParamsSchema.optional(),
   salt: b64.length(24),
   passwordBox: boxSchema,
   recoveryBox: boxSchema,
@@ -93,8 +103,24 @@ async function importKey(bytes: Uint8Array) {
 
 async function passwordKey(
   password: string,
-  salt: Uint8Array
+  salt: Uint8Array,
+  kdf: KdfKind = "PBKDF2-SHA256",
+  argon2Params: { m: number; t: number; p: number } = ARGON2_DEFAULT
 ) {
+  if (kdf === "Argon2id") {
+    const derived = await argon2idAsync(enc.encode(password), salt, {
+      t: argon2Params.t,
+      m: argon2Params.m,
+      p: argon2Params.p,
+      dkLen: 32
+    })
+    try {
+      return await importKey(derived)
+    } finally {
+      derived.fill(0)
+    }
+  }
+
   const source = await crypto.subtle.importKey(
     "raw",
     enc.encode(password),
@@ -185,7 +211,8 @@ function context(
 }
 
 export async function createVault(
-  password: string
+  password: string,
+  kdf: KdfKind = "Argon2id"
 ) {
   if (password.length < 12) {
     throw new Error("Минимум 12 символов.")
@@ -204,15 +231,16 @@ export async function createVault(
 
   try {
     const key = await importKey(rawKey)
-    const passKey = await passwordKey(password, salt)
+    const passKey = await passwordKey(password, salt, kdf, ARGON2_DEFAULT)
     const recoverKey = await importKey(rawRecovery)
 
     const envelope: Envelope = {
       format: "muninn-v1",
       vaultId: vault.id,
       revision: 1,
-      kdf: "PBKDF2-SHA256",
-      iterations: ITERATIONS,
+      kdf,
+      iterations: kdf === "Argon2id" ? ARGON2_DEFAULT.t : ITERATIONS,
+      ...(kdf === "Argon2id" ? { argon2: { ...ARGON2_DEFAULT } } : {}),
       salt: base64(salt),
 
       passwordBox: await seal(
@@ -274,7 +302,9 @@ export async function unlockVault(
   } else {
     wrappingKey = await passwordKey(
       secret,
-      bytes64(e.salt)
+      bytes64(e.salt),
+      e.kdf,
+      e.argon2 ?? ARGON2_DEFAULT
     )
   }
 
@@ -312,10 +342,18 @@ export async function unlockVault(
       }
 
       const salt = random(16)
-      const newKey = await passwordKey(newPassword, salt)
+      const newKey = await passwordKey(
+        newPassword,
+        salt,
+        "Argon2id",
+        ARGON2_DEFAULT
+      )
 
       const next: Envelope = {
         ...e,
+        kdf: "Argon2id",
+        iterations: ARGON2_DEFAULT.t,
+        argon2: { ...ARGON2_DEFAULT },
         salt: base64(salt),
         passwordBox: await seal(
           newKey,
@@ -379,7 +417,9 @@ export async function rekeyEnvelope(
 
   const currentPassKey = await passwordKey(
     currentPassword,
-    bytes64(e.salt)
+    bytes64(e.salt),
+    e.kdf,
+    e.argon2 ?? ARGON2_DEFAULT
   )
 
   let rawKey: Uint8Array
@@ -397,7 +437,12 @@ export async function rekeyEnvelope(
 
   try {
     const salt = random(16)
-    const nextPassKey = await passwordKey(newPassword, salt)
+    const nextPassKey = await passwordKey(
+      newPassword,
+      salt,
+      "Argon2id",
+      ARGON2_DEFAULT
+    )
     const passwordBox = await seal(
       nextPassKey,
       rawKey,
@@ -424,6 +469,9 @@ export async function rekeyEnvelope(
     return {
       envelope: {
         ...e,
+        kdf: "Argon2id",
+        iterations: ARGON2_DEFAULT.t,
+        argon2: { ...ARGON2_DEFAULT },
         salt: base64(salt),
         passwordBox,
         recoveryBox
@@ -433,5 +481,105 @@ export async function rekeyEnvelope(
   } finally {
     rawKey.fill(0)
     rawRecovery?.fill(0)
+  }
+}
+
+/**
+ * Полная ротация 256-битного ключа хранилища (vaultKey):
+ * проверяет текущий мастер-пароль, генерирует совершенно новый
+ * случайный vaultKey и новый recovery-ключ, упаковывает их с
+ * Argon2id и возвращает новую Session для перешифровки всех объектов v2.
+ */
+export async function rotateVaultKey(
+  envelope: Envelope,
+  currentPassword: string,
+  newPassword: string,
+  hydratedVault: Vault
+): Promise<{ session: Session; recovery: string }> {
+  const e = envelopeSchema.parse(envelope)
+  if (newPassword.length < 12) {
+    throw new Error("Пароль должен быть не короче 12 символов.")
+  }
+
+  const currentPassKey = await passwordKey(
+    currentPassword,
+    bytes64(e.salt),
+    e.kdf,
+    e.argon2 ?? ARGON2_DEFAULT
+  )
+  let oldRaw: Uint8Array
+  try {
+    oldRaw = await unseal(
+      currentPassKey,
+      e.passwordBox,
+      context(e.vaultId, "password")
+    )
+  } catch {
+    throw new Error("Неверный текущий мастер-пароль.")
+  }
+  oldRaw.fill(0)
+
+  const freshRawKey = random(32)
+  const freshRawRecovery = random(32)
+  const salt = random(16)
+  const recovery = Array.from(freshRawRecovery)
+    .map(v => v.toString(16).padStart(2, "0"))
+    .join("")
+    .match(/.{1,8}/g)!
+    .join("-")
+
+  try {
+    const newVaultKey = await importKey(freshRawKey)
+    const nextPassKey = await passwordKey(
+      newPassword,
+      salt,
+      "Argon2id",
+      ARGON2_DEFAULT
+    )
+    const recoverKey = await importKey(freshRawRecovery)
+
+    const emptyForHeader: Vault = {
+      schemaVersion: 1,
+      id: hydratedVault.id,
+      notes: [],
+      folders: hydratedVault.folders
+    }
+    const nextRevision = e.revision + 1
+    const nextEnvelope: Envelope = {
+      format: "muninn-v1",
+      vaultId: hydratedVault.id,
+      revision: nextRevision,
+      kdf: "Argon2id",
+      iterations: ARGON2_DEFAULT.t,
+      argon2: { ...ARGON2_DEFAULT },
+      salt: base64(salt),
+      passwordBox: await seal(
+        nextPassKey,
+        freshRawKey,
+        context(hydratedVault.id, "password")
+      ),
+      recoveryBox: await seal(
+        recoverKey,
+        freshRawKey,
+        context(hydratedVault.id, "recovery")
+      ),
+      dataBox: await seal(
+        newVaultKey,
+        serialize(emptyForHeader),
+        context(hydratedVault.id, "data:" + nextRevision)
+      )
+    }
+
+    return {
+      session: {
+        key: newVaultKey,
+        envelope: nextEnvelope,
+        vault: hydratedVault
+      },
+      recovery
+    }
+  } finally {
+    freshRawKey.fill(0)
+    freshRawRecovery.fill(0)
   }
 }

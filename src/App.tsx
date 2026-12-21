@@ -108,9 +108,15 @@ import {
   type Envelope,
   encryptVault,
   rekeyEnvelope,
+  rotateVaultKey,
   base64,
   MAX_DATA_BYTES
 } from "./core/crypto"
+import {
+  SEALED_PREFIX,
+  generateInboxKeyPair,
+  unsealInboxPayload
+} from "./core/inbox-crypto"
 
 import {
   loadHeader,
@@ -1369,17 +1375,43 @@ function Workspace({
       })
 
       for (const item of items) {
-        const raw = item.body || item.title
+        let title = item.title
+        let body = item.body
+        let itemFolder = item.folder
+        let tags = item.tags
+        let mode = item.mode
+
+        if (
+          body.startsWith(SEALED_PREFIX) &&
+          sessionRef.current.vault.inboxKey
+        ) {
+          try {
+            const opened = await unsealInboxPayload(
+              sessionRef.current.key,
+              sessionRef.current.vault.inboxKey,
+              body
+            )
+            title = opened.title ?? title
+            body = opened.body
+            itemFolder = opened.folder ?? itemFolder
+            tags = opened.tags ?? tags
+            mode = opened.kind ?? mode
+          } catch {
+            // Если конверт не расшифровался — оставим как есть с пометкой, не теряя запись
+          }
+        }
+
+        const raw = body || title
         const capture = buildCapture(
-          item.mode,
+          mode,
           raw,
           new Date(item.createdAt || Date.now()),
           folderPaths
         )
-        const n = newNote(capture?.body ?? item.body)
-        n.title = item.title || capture?.title || ""
-        n.folder = item.folder || capture?.folder || "Входящие"
-        n.tags = [...new Set([...item.tags])]
+        const n = newNote(capture?.body ?? body)
+        n.title = title || capture?.title || ""
+        n.folder = itemFolder || capture?.folder || "Входящие"
+        n.tags = [...new Set([...tags])]
         if (item.createdAt > 0) {
           n.created = item.createdAt
           n.updated = item.createdAt
@@ -1675,18 +1707,85 @@ function Workspace({
   async function performRekey(
     currentPass: string,
     nextPass: string,
-    rotateRecovery: boolean
+    rotateRecovery: boolean,
+    fullKeyRotation = false
   ): Promise<string | undefined> {
     const current = sessionRef.current
-    const { envelope: nextEnvelope, recovery } = await rekeyEnvelope(
+    if (!fullKeyRotation) {
+      const { envelope: nextEnvelope, recovery } = await rekeyEnvelope(
+        current.envelope,
+        currentPass,
+        nextPass,
+        rotateRecovery
+      )
+      await updateHeaderV2(nextEnvelope)
+      setLocalSession({ ...current, envelope: nextEnvelope })
+      return recovery
+    }
+
+    // Полная ротация 256-битного ключа хранилища: загружаем все оригиналы,
+    // генерируем новый vaultKey + Argon2id-обёртку и перешифровываем все объекты.
+    const hydrated = await hydrateVault(current, current.vault, {
+      includeDeleted: true
+    })
+    const strippedVault: Vault = {
+      ...hydrated,
+      notes: hydrated.notes.map(n => ({
+        ...n,
+        images: n.images.map(img => ({
+          ...img,
+          objectId: undefined,
+          hash: undefined,
+          thumbObjectId: undefined,
+          thumbHash: undefined
+        })),
+        files: n.files?.map(f => ({
+          ...f,
+          objectId: undefined,
+          hash: undefined
+        }))
+      }))
+    }
+    const { session: rotated, recovery } = await rotateVaultKey(
       current.envelope,
       currentPass,
       nextPass,
-      rotateRecovery
+      strippedVault
     )
-    await updateHeaderV2(nextEnvelope)
-    setLocalSession({ ...current, envelope: nextEnvelope })
+    await updateHeaderV2(rotated.envelope)
+    const persisted = await persistV2(
+      {
+        ...rotated,
+        v2: {
+          manifestId: current.v2?.manifestId ?? null,
+          generation: current.v2?.generation ?? 0,
+          noteObjects: {},
+          attachments: {}
+        }
+      },
+      strippedVault,
+      deviceRef.current.id
+    )
+    setLocalSession(persisted)
+    await clearFastSnapshot()
+    if (trusted) {
+      await rememberDevice(persisted)
+      if (persisted.v2) {
+        void saveFastSnapshot(persisted.key, {
+          header: persisted.envelope,
+          vault: persisted.vault,
+          v2: persisted.v2,
+          savedAt: Date.now()
+        })
+      }
+    }
     return recovery
+  }
+
+  async function enableSealedInbox(): Promise<string> {
+    const pair = await generateInboxKeyPair(sessionRef.current.key)
+    await change(v => ({ ...v, inboxKey: pair }))
+    return pair.publicPem
   }
 
   function deleteForever(id: string) {
@@ -3712,6 +3811,9 @@ function Workspace({
                   cleanupMessage={cleanupMessage}
                   syncInfo={syncInfo}
                   revision={session.envelope.revision}
+                  kdf={session.envelope.kdf}
+                  inboxPublicPem={vault.inboxKey?.publicPem}
+                  onEnableSealedInbox={enableSealedInbox}
                   pullInbox={pullInbox}
                   onRekey={performRekey}
                 />

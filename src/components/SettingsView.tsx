@@ -64,11 +64,15 @@ export interface SettingsViewProps {
   cleanupMessage: string
   syncInfo: SyncInfo
   revision: number
+  kdf: "PBKDF2-SHA256" | "Argon2id"
+  inboxPublicPem?: string
+  onEnableSealedInbox: () => Promise<string>
   pullInbox: () => Promise<number>
   onRekey: (
     oldPass: string,
     newPass: string,
-    rotateRecovery: boolean
+    rotateRecovery: boolean,
+    fullKeyRotation?: boolean
   ) => Promise<string | undefined>
 }
 
@@ -85,6 +89,7 @@ export default function SettingsView(props: SettingsViewProps) {
   const [newPass, setNewPass] = useState("")
   const [newPass2, setNewPass2] = useState("")
   const [rotateRec, setRotateRec] = useState(false)
+  const [fullRotate, setFullRotate] = useState(false)
   const [rekeyBusy, setRekeyBusy] = useState(false)
   const [rekeyMsg, setRekeyMsg] = useState("")
   const [freshRecovery, setFreshRecovery] = useState("")
@@ -103,12 +108,17 @@ export default function SettingsView(props: SettingsViewProps) {
     }
     setRekeyBusy(true)
     try {
-      const recovery = await props.onRekey(oldPass, newPass, rotateRec)
+      const recovery = await props.onRekey(oldPass, newPass, rotateRec, fullRotate)
       setOldPass("")
       setNewPass("")
       setNewPass2("")
       setRotateRec(false)
-      setRekeyMsg("Мастер-пароль обновлён в облаке.")
+      setFullRotate(false)
+      setRekeyMsg(
+        fullRotate
+          ? "Хранилище полностью перешифровано новым ключом (Argon2id)."
+          : "Мастер-пароль обновлён в облаке (Argon2id)."
+      )
       if (recovery) setFreshRecovery(recovery)
     } catch (err) {
       setRekeyMsg(
@@ -123,7 +133,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.24-alpha</p>
+        <p className="muted">Muninn 0.6.25-alpha</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -376,7 +386,12 @@ export default function SettingsView(props: SettingsViewProps) {
         <div className="settings-stack">
           <section className="panel">
             <h3>Внешний API (быстрое добавление)</h3>
-            <ApiAccessPanel disabled={props.busy} onPullNow={props.pullInbox} />
+            <ApiAccessPanel
+              disabled={props.busy}
+              onPullNow={props.pullInbox}
+              inboxPublicPem={props.inboxPublicPem}
+              onEnableSealedInbox={props.onEnableSealedInbox}
+            />
           </section>
 
           <section className="panel">
@@ -395,7 +410,11 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.24-alpha · AES-256-GCM · PBKDF2-SHA256 (600 000 итераций) · Zero-knowledge облако.
+              Muninn 0.6.25-alpha · AES-256-GCM ·{" "}
+              {props.kdf === "Argon2id"
+                ? "Argon2id (32 МиБ, memory-hard)"
+                : "PBKDF2-SHA256 (600 000 итераций — при смене пароля обновится до Argon2id)"}
+              {" "}· Zero-knowledge облако.
             </p>
 
             {!props.trusted && (
@@ -476,12 +495,26 @@ export default function SettingsView(props: SettingsViewProps) {
                   <input
                     type="checkbox"
                     checked={rotateRec}
+                    disabled={fullRotate}
                     onChange={e => setRotateRec(e.target.checked)}
                   />
                   Перевыпустить ключ восстановления
                 </label>
+                <label className="import-inline">
+                  <input
+                    type="checkbox"
+                    checked={fullRotate}
+                    onChange={e => {
+                      setFullRotate(e.target.checked)
+                      if (e.target.checked) setRotateRec(true)
+                    }}
+                  />
+                  Полная ротация ключа хранилища (перешифровать все заметки и вложения новым ключом)
+                </label>
                 <button type="submit" className="primary" disabled={rekeyBusy}>
-                  {rekeyBusy ? "Обновление…" : "Сохранить новый пароль"}
+                  {rekeyBusy
+                    ? (fullRotate ? "Перешифровка хранилища…" : "Обновление…")
+                    : (fullRotate ? "Перешифровать новым ключом" : "Сохранить новый пароль")}
                 </button>
                 {rekeyMsg && <p className="muted">{rekeyMsg}</p>}
                 {freshRecovery && (

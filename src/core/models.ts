@@ -84,11 +84,20 @@ export const folderMetaSchema = z.object({
   order: z.number().int().nonnegative().max(100000).optional()
 })
 
+export const inboxKeySchema = z.object({
+  publicPem: z.string().max(4096),
+  wrappedPrivate: z.object({
+    iv: z.string().max(32),
+    cipher: z.string().max(8192)
+  })
+})
+
 export const vaultSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().uuid(),
   notes: z.array(noteSchema).max(20000),
-  folders: z.array(folderMetaSchema).max(3000).default([])
+  folders: z.array(folderMetaSchema).max(3000).default([]),
+  inboxKey: inboxKeySchema.optional()
 })
 
 export type FolderEntry = z.infer<typeof folderMetaSchema>
