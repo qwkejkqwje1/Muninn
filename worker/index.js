@@ -549,7 +549,13 @@ async function saveVault(request, env) {
 }
 
 
+let storageStatsCache = null
 async function getStorageStats(env) {
+  // Статистика сканирует все объекты; без кэша частые вызовы
+  // съедают бесплатный лимит чтений D1 (5 млн строк/сутки).
+  if (storageStatsCache && Date.now() - storageStatsCache.at < 300000) {
+    return json(storageStatsCache.body)
+  }
   const row = await env.DB.prepare(`
     SELECT COUNT(*) AS object_count,
       COALESCE(SUM(encrypted_size),0) AS accounted_bytes,
@@ -587,7 +593,7 @@ async function getStorageStats(env) {
   }
 
   const budget = Number(env.MUNINN_STORAGE_BUDGET_BYTES)
-  return json({ ok: true, stats: {
+  const body = { ok: true, stats: {
     provider: env.MUNINN_STORAGE_PROVIDER === "r2" ? "r2" : "kv",
     activeBytes: v1Active > 0 ? v1Active : notesBytes + attachmentsBytes,
     historyBytes: Math.max(0, v1Accounted - v1Active),
@@ -599,7 +605,9 @@ async function getStorageStats(env) {
     attachmentsCount,
     appBudgetBytes: Number.isSafeInteger(budget) && budget > 0 ? budget : null,
     measuredAt: Date.now()
-  }})
+  }}
+  storageStatsCache = { at: Date.now(), body }
+  return json(body)
 }
 
 // История v1: текущий снимок + два предыдущих. Старые объекты
