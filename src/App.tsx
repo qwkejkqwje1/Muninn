@@ -3512,7 +3512,7 @@ function Workspace({
               <section className="panel">
                 <h3>Muninn</h3>
 
-                <p>Версия 0.6.9-alpha · Storage &amp; History</p>
+                <p>Версия 0.6.11-alpha · Storage &amp; History</p>
                 <p>Формат данных: Muninn v2 (пообъектный)</p>
                 <p>Ревизия: {session.envelope.revision}</p>
 
