@@ -12,6 +12,12 @@
 //             точка восстановления на другом провайдере.
 //
 // Выбор: переменные BLOB_BULK и BLOB_MIRROR = "s3" | "webdav".
+// BLOB_PRIMARY = "s3" | "webdav" уводит и мелкие объекты (заметки,
+// манифест, заголовок) во внешнее хранилище мимо биндинга VAULT:
+// бесплатный Workers KV даёт лишь 1 000 записей/сутки, импорт тысяч
+// заметок его пробивает, а WebDAV/S3 такого дневного лимита не имеют.
+// Старые объекты из KV при этом по-прежнему находятся чтением по
+// очереди; новая копия в KV не пишется.
 // Доступы — секреты окружения, в браузер не попадают никогда.
 //
 //   S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY,
@@ -330,20 +336,22 @@ export function createBlobStore(env, fetcher = fetch) {
   const primary = bindingStore(env.VAULT)
   const bulk = external(env, "BLOB_BULK", fetcher)
   const mirror = external(env, "BLOB_MIRROR", fetcher)
+  const externalPrimary = external(env, "BLOB_PRIMARY", fetcher)
+  const notesStore = externalPrimary || primary
 
   // Порядок чтения: где объект должен лежать по правилам, затем
   // всё остальное. Так старые объекты (до включения bulk) находятся.
   function readOrder(kind) {
     const order = isBulkKind(kind) && bulk
       ? [bulk, primary, mirror]
-      : [primary, bulk, mirror]
+      : [notesStore, primary, bulk, mirror]
     return [...new Set(order.filter(Boolean))]
   }
 
   return {
     describe() {
       return {
-        primary: "kv-or-r2",
+        primary: externalPrimary ? externalPrimary.name : "kv-or-r2",
         bulk: bulk ? bulk.name : null,
         mirror: mirror ? mirror.name : null
       }
@@ -378,7 +386,7 @@ export function createBlobStore(env, fetcher = fetch) {
     // хранилища по очереди. Копия в primary при этом отсутствует,
     // пока объект не перезапишут.
     async put(key, bytes, kind) {
-      const main = isBulkKind(kind) && bulk ? bulk : primary
+      const main = isBulkKind(kind) && bulk ? bulk : notesStore
       let wrote = null
       let mainError = null
       // Зеркало пишем параллельно с основным, а не после него:
@@ -391,7 +399,7 @@ export function createBlobStore(env, fetcher = fetch) {
         wrote = main
       } catch (error) {
         mainError = error
-        for (const fallback of [bulk, mirror, primary]) {
+        for (const fallback of [bulk, mirror, notesStore, primary]) {
           if (!fallback || fallback === main) continue
           if (wrote && fallback.name === wrote.name) continue
           try {

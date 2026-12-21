@@ -300,6 +300,30 @@ describe("раскладка и зеркало", () => {
     expect(result.firstError).toMatch(/401/)
   })
 
+  it("BLOB_PRIMARY=webdav: заметки мимо KV, старые из KV читаются", async () => {
+    const VAULT = memoryBinding({ "objects/old": new Uint8Array([7]) })
+    VAULT.put = async () => {
+      throw new Error("KV put() limit exceeded for the day.")
+    }
+    const remote = fakeRemote()
+    const blobs = createBlobStore(
+      { VAULT, BLOB_BULK: "webdav", BLOB_MIRROR: "webdav",
+        BLOB_PRIMARY: "webdav", ...dav }, remote.fetcher)
+    const result = await blobs.put(
+      "objects/note", new Uint8Array([2]), "note")
+    expect(result).toMatchObject({ wrote: "webdav", spilled: false })
+    expect(remote.files.has("/root/muninn/objects/note")).toBe(true)
+    // bulk = зеркало = primary одного провайдера: одна запись, не три
+    const puts = remote.log.filter(
+      line => line === "PUT /root/muninn/objects/note")
+    expect(puts).toHaveLength(1)
+    expect(blobs.describe().primary).toBe("webdav")
+    const fresh = await blobs.get("objects/note", "note")
+    expect([...new Uint8Array(fresh.bytes)]).toEqual([2])
+    const old = await blobs.get("objects/old", "note")
+    expect([...new Uint8Array(old.bytes)]).toEqual([7])
+  })
+
   it("неизвестный провайдер — понятная ошибка", () => {
     expect(() => createBlobStore({ VAULT: memoryBinding(), BLOB_MIRROR: "ftp" }))
       .toThrow(/ftp/)
