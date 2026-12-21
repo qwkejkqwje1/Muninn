@@ -12,7 +12,9 @@ import {
   type Envelope
 } from "../core/crypto"
 
-import { openV2, publishNew, importV1ToV2 } from "../core/vault-v2"
+import { openV2, persistV2, publishNew, importV1ToV2 } from "../core/vault-v2"
+import { restoreChunkedZip } from "../core/portable"
+import { getHead2 } from "../core/cloud-client"
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
 import RavenLogo from "./RavenLogo"
 
@@ -33,6 +35,8 @@ export default function Unlock({
   const [error, setError] = useState("")
   const [imported, setImported] =
     useState<Envelope | null>(null)
+  const [importedZip, setImportedZip] =
+    useState<Uint8Array | null>(null)
 
   const [pending, setPending] =
     useState<{
@@ -44,7 +48,9 @@ export default function Unlock({
   // Запомнить устройство: следующий вход без пароля и ключа.
   const [remember, setRemember] = useState(true)
 
+  const hasBackup = Boolean(imported || importedZip)
   const source = imported ?? existing
+  const isUnlocking = Boolean(source || importedZip)
 
   const [localVault, setLocalVault] =
     useState<Envelope | null>(null)
@@ -104,7 +110,39 @@ export default function Unlock({
         }
 
         let opened: Session
-        if (imported) {
+        if (importedZip) {
+          if (existing && !confirm(
+            "Резервная копия .muninn.zip заменит текущее облачное хранилище. Продолжить?"
+          )) {
+            setError("Импорт отменён.")
+            return
+          }
+          const restored = await restoreChunkedZip(
+            importedZip,
+            password,
+            recover,
+            nextPass
+          )
+          const head = await getHead2().catch(() => ({
+            exists: false,
+            manifestId: null,
+            generation: 0
+          }))
+          opened = head.exists && head.manifestId
+            ? await persistV2(
+                {
+                  ...restored,
+                  v2: {
+                    manifestId: head.manifestId,
+                    generation: head.generation ?? 0,
+                    noteObjects: {},
+                    attachments: {}
+                  }
+                },
+                restored.vault
+              )
+            : await publishNew(restored)
+        } else if (imported) {
           if (existing && !confirm(
             "Резервная копия заменит текущее облачное хранилище. Продолжить?"
           )) {
@@ -156,6 +194,18 @@ export default function Unlock({
 
   async function readBackup(file: File) {
     try {
+      if (file.name.toLowerCase().endsWith(".zip")) {
+        if (file.size > 512 * 1024 * 1024) {
+          throw new Error("Архив слишком большой (макс. 512 МиБ).")
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        setImportedZip(bytes)
+        setImported(null)
+        setError("")
+        setPassword("")
+        return
+      }
+
       if (file.size > 26 * 1024 * 1024) {
         throw new Error()
       }
@@ -163,10 +213,11 @@ export default function Unlock({
       const data = JSON.parse(await file.text())
 
       setImported(envelopeSchema.parse(data))
+      setImportedZip(null)
       setError("")
       setPassword("")
     } catch {
-      setError("Некорректный архив Muninn v1.")
+      setError("Некорректный архив .muninn или .muninn.zip.")
     }
   }
 
@@ -349,13 +400,13 @@ export default function Unlock({
         {(
           <label className="file-button">
             <Upload size={16} />
-            Восстановить из файла .muninn
+            Восстановить из .muninn / .muninn.zip
 
             <input
               hidden
               disabled={busy}
               type="file"
-              accept=".muninn"
+              accept=".muninn,.zip"
               onChange={e => {
                 const f = e.target.files?.[0]
                 if (f) void readBackup(f)
@@ -365,7 +416,7 @@ export default function Unlock({
           </label>
         )}
 
-        {imported && existing && (
+        {(imported || importedZip) && existing && (
           <small>
             После проверки пароля копия заменит текущее
             хранилище в облаке.
@@ -387,7 +438,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.6.23-alpha · Облачное хранилище
+          Muninn 0.6.24-alpha · Облачное хранилище
         </small>
       </form>
     </main>

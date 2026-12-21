@@ -1,8 +1,15 @@
 import { markersToObsidian } from "./editor/inline-images"
-import { zipSync, strToU8 } from "fflate"
-import { bytes64, type Envelope, type Session } from "./crypto"
-import { noteTitle, type Vault } from "./models"
-import { encryptObject } from "./vault-v2"
+import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate"
+import {
+  base64,
+  bytes64,
+  envelopeSchema,
+  unlockVault,
+  type Envelope,
+  type Session
+} from "./crypto"
+import { noteSchema, noteTitle, vaultSchema, type Note, type Vault } from "./models"
+import { decryptObject, encryptObject } from "./vault-v2"
 
 export function downloadBlob(
   data: Blob,
@@ -41,10 +48,10 @@ export function backup(envelope: Envelope) {
  * каждая заметка и каждое вложение шифруются тем же ключом хранилища
  * (AES-256-GCM) и упаковываются в один .muninn.zip архив.
  */
-export async function backupChunkedZip(
+export async function buildChunkedZipBytes(
   session: Session,
   hydratedVault: Vault
-) {
+): Promise<Uint8Array> {
   const enc = new TextEncoder()
   const files: Record<string, Uint8Array> = {
     "header.json": strToU8(JSON.stringify(session.envelope, null, 2)),
@@ -87,13 +94,103 @@ export async function backupChunkedZip(
         raw
       )
     }
+    for (const file of note.files ?? []) {
+      if (!file.data) continue
+      const raw = bytes64(file.data)
+      files[`attachments/${file.id}.bin`] = await encryptObject(
+        session.key,
+        file.id,
+        "attachment",
+        raw
+      )
+    }
   }
 
-  const archive = zipSync(files, { level: 0 })
+  return zipSync(files, { level: 0 })
+}
+
+export async function backupChunkedZip(
+  session: Session,
+  hydratedVault: Vault
+) {
+  const archive = await buildChunkedZipBytes(session, hydratedVault)
   downloadBlob(
     new Blob([archive.slice().buffer], { type: "application/zip" }),
     "Muninn-" + dateName() + ".muninn.zip"
   )
+}
+
+/**
+ * Восстановление зашифрованного пообъектного архива .muninn.zip
+ * с проверкой мастер-пароля или ключа восстановления.
+ */
+export async function restoreChunkedZip(
+  zipBytes: Uint8Array,
+  secret: string,
+  recoveryMode = false,
+  newPassword?: string
+): Promise<Session> {
+  const dec = new TextDecoder("utf-8", { fatal: true })
+  const entries = unzipSync(zipBytes)
+  const headerRaw = entries["header.json"]
+  const manifestRaw = entries["manifest.json"]
+  if (!headerRaw || !manifestRaw) {
+    throw new Error("Некорректный архив .muninn.zip (нет header.json или manifest.json).")
+  }
+  const header = envelopeSchema.parse(JSON.parse(strFromU8(headerRaw)))
+  const meta = JSON.parse(strFromU8(manifestRaw)) as {
+    format?: string
+    vaultId?: string
+    folders?: Vault["folders"]
+  }
+  if (meta.format !== "muninn-backup-v2-zip") {
+    throw new Error("Неподдерживаемый формат резервного архива.")
+  }
+
+  const unlocked = await unlockVault(header, secret, recoveryMode, newPassword)
+  const notes: Note[] = []
+
+  for (const [path, bytes] of Object.entries(entries)) {
+    if (!path.startsWith("notes/") || !path.endsWith(".bin")) continue
+    const noteId = path.slice(6, -4)
+    const plain = await decryptObject(unlocked.key, noteId, "note", bytes)
+    const rawNote = JSON.parse(dec.decode(plain)) as Note
+
+    for (const img of rawNote.images ?? []) {
+      const attBytes = entries[`attachments/${img.id}.bin`]
+      if (attBytes) {
+        const raw = await decryptObject(unlocked.key, img.id, "attachment", attBytes)
+        img.data = base64(raw)
+        img.size = raw.byteLength
+        img.objectId = undefined
+        img.hash = undefined
+      }
+    }
+    for (const f of rawNote.files ?? []) {
+      const attBytes = entries[`attachments/${f.id}.bin`]
+      if (attBytes) {
+        const raw = await decryptObject(unlocked.key, f.id, "attachment", attBytes)
+        f.data = base64(raw)
+        f.size = raw.byteLength
+        f.objectId = undefined
+        f.hash = undefined
+      }
+    }
+    notes.push(noteSchema.parse(rawNote))
+  }
+
+  const vault = vaultSchema.parse({
+    schemaVersion: 1,
+    id: meta.vaultId || header.vaultId,
+    notes,
+    folders: meta.folders ?? []
+  })
+
+  return {
+    key: unlocked.key,
+    envelope: unlocked.envelope,
+    vault
+  }
 }
 
 function safeFolderPath(path: string) {

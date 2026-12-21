@@ -1,3 +1,4 @@
+import { gzipSync, gunzipSync } from "fflate"
 import {
   base64, bytes64, createVault, unlockVault,
   type Envelope, type Session, type V2State
@@ -10,6 +11,7 @@ import {
   checkObjectsExist, getHead2, getObject, putObject, publishHead
 } from "./cloud-client"
 import { putCachedObject } from "./object-cache"
+import { assertNoRollback, recordGeneration } from "./rollback-guard"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
 import type { FolderMeta } from "./organization/folder-ops"
@@ -21,6 +23,51 @@ import {
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 const HEADER_ID = "header"
+const MGZ_MAGIC = new Uint8Array([0x4d, 0x47, 0x5a, 0x31]) // "MGZ1"
+const NOTE_PAD_BLOCK = 256
+
+/**
+ * Сжимает JSON манифеста через gzip с префиксом "MGZ1" перед шифрованием.
+ * На больших базах уменьшает размер манифеста в 5–8 раз.
+ */
+export function encodeManifestBytes(manifest: unknown): Uint8Array {
+  const raw = enc.encode(JSON.stringify(manifest))
+  const gz = gzipSync(raw, { level: 6 })
+  const out = new Uint8Array(MGZ_MAGIC.length + gz.byteLength)
+  out.set(MGZ_MAGIC, 0)
+  out.set(gz, MGZ_MAGIC.length)
+  return out
+}
+
+/**
+ * Декодирует манифест: поддерживает как сжатый "MGZ1", так и
+ * старый несжатый JSON (100% обратная совместимость).
+ */
+export function decodeManifestBytes(bytes: Uint8Array): unknown {
+  const isGzip =
+    bytes.byteLength > 4 &&
+    bytes[0] === MGZ_MAGIC[0] &&
+    bytes[1] === MGZ_MAGIC[1] &&
+    bytes[2] === MGZ_MAGIC[2] &&
+    bytes[3] === MGZ_MAGIC[3]
+  const plain = isGzip ? gunzipSync(bytes.subarray(4)) : bytes
+  return JSON.parse(dec.decode(plain))
+}
+
+/**
+ * Выравнивает JSON заметки пробелами до кратности 256 байт перед
+ * шифрованием AES-GCM, чтобы скрыть точную длину коротких заметок.
+ * JSON.parse игнорирует хвостовые пробелы, поэтому старые клиенты
+ * читают такие заметки без каких-либо изменений.
+ */
+export function padNoteJsonBytes(raw: Uint8Array): Uint8Array {
+  const rem = raw.byteLength % NOTE_PAD_BLOCK
+  if (rem === 0) return raw
+  const padded = new Uint8Array(raw.byteLength + (NOTE_PAD_BLOCK - rem))
+  padded.set(raw, 0)
+  padded.fill(0x20, raw.byteLength)
+  return padded
+}
 
 interface Manifest {
   schemaVersion: 2
@@ -259,6 +306,34 @@ export async function persistV2(
   const history: Record<string, VersionEntry[]> = {}
   const historyNow = Date.now()
 
+  // Пакетная предпроверка Keyed-CAS ID для вложений (картинки, миниатюры, файлы),
+  // когда загружается >= 4 новых вложений (например, импорт Keep или повтор после обрыва).
+  const attachCandidates: string[] = []
+  for (const note of vault.notes) {
+    for (const image of note.images) {
+      if (image.data) {
+        attachCandidates.push(
+          await deriveObjectId(session.key, "attachment", bytes64(image.data))
+        )
+      }
+      if (image.thumb) {
+        attachCandidates.push(
+          await deriveObjectId(session.key, "thumb", bytes64(image.thumb))
+        )
+      }
+    }
+    for (const file of note.files ?? []) {
+      if (file.data) {
+        attachCandidates.push(
+          await deriveObjectId(session.key, "attachment", bytes64(file.data))
+        )
+      }
+    }
+  }
+  const presentAttachments = attachCandidates.length >= 4
+    ? await checkObjectsExist(attachCandidates)
+    : undefined
+
   for (const note of vault.notes) {
     for (const image of note.images) {
       const previous = previousImages.get(image.id)
@@ -269,7 +344,9 @@ export async function persistV2(
         state.attachments[image.id] ??
           refOf(image.objectId, image.hash) ??
           refOf(previous?.objectId, previous?.hash),
-        image.objectId ?? previous?.objectId
+        image.objectId ?? previous?.objectId,
+        "attachment",
+        presentAttachments
       )
       const previousObjectId = image.objectId ?? previous?.objectId
       const attachmentChanged = Boolean(
@@ -314,7 +391,8 @@ export async function persistV2(
           refOf(image.thumbObjectId, image.thumbHash) ??
             refOf(previous?.thumbObjectId, previous?.thumbHash),
           image.thumbObjectId ?? previous?.thumbObjectId,
-          "thumb"
+          "thumb",
+          presentAttachments
         )
         thumbs[image.id] = thumb.ref
         image.thumbObjectId = thumb.objectId
@@ -328,7 +406,9 @@ export async function persistV2(
         session,
         file.data,
         state.attachments[file.id] ?? refOf(file.objectId, file.hash),
-        file.objectId
+        file.objectId,
+        "attachment",
+        presentAttachments
       )
       attachments[file.id] = attachment.ref
       file.objectId = attachment.objectId
@@ -386,7 +466,7 @@ export async function persistV2(
       const { note, payloadBytes, hash, objectId } = pendingNotes[nextNote++]
       if (!alreadyInCloud.has(objectId)) {
         const cipher = await encryptObject(
-          session.key, objectId, "note", payloadBytes)
+          session.key, objectId, "note", padNoteJsonBytes(payloadBytes))
         await putObject(objectId, "note", cipher, true)
         void putCachedObject(objectId, cipher)
       }
@@ -425,8 +505,9 @@ export async function persistV2(
   const manifestId = crypto.randomUUID()
   await putObject(manifestId, "manifest", await encryptObject(
     session.key, manifestId, "manifest",
-    enc.encode(JSON.stringify(manifest))))
+    encodeManifestBytes(manifest)))
   await publishHead(state.manifestId, manifestId, generation)
+  recordGeneration(vault.id, generation)
   return {
     key: session.key, vault,
     envelope: { ...session.envelope, revision: generation },
@@ -477,9 +558,9 @@ export async function loadRemoteState(
   const head = await getHead2()
   if (!head.exists || !head.manifestId)
     throw new Error("Облачное хранилище не найдено.")
-  const manifest = JSON.parse(dec.decode(await decryptObject(
+  const manifest = decodeManifestBytes(await decryptObject(
     key, head.manifestId, "manifest",
-    await getObject(head.manifestId)))) as Manifest
+    await getObject(head.manifestId))) as Manifest
   if (
     manifest.schemaVersion !== 2 ||
     !Array.isArray(manifest.notes) ||
@@ -488,6 +569,7 @@ export async function loadRemoteState(
   ) {
     throw new Error("Некорректный манифест облачного хранилища.")
   }
+  assertNoRollback(manifest.vaultId, manifest.generation)
 
   const notes: Note[] = await Promise.all(
     manifest.notes.map(async entry => {
