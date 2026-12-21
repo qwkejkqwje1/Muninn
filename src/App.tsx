@@ -57,6 +57,7 @@ import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
 import SettingsView from "./components/SettingsView"
 import NoteRow from "./components/NoteRow"
 import NoteCard from "./components/NoteCard"
+import QuickComposer from "./components/QuickComposer"
 import MasonryGrid from "./components/MasonryGrid"
 import SectionList from "./components/SectionList"
 import {
@@ -399,6 +400,7 @@ function Workspace({
   const sessionRef = useRef(initial)
 
   const writing = useRef(false)
+  const localMutationSeqRef = useRef(0)
 
   const [page, setPage] = useState<Page>(readStartPage)
   const [start, setStart] = useState<StartPage>(readStartPage)
@@ -1014,8 +1016,19 @@ function Workspace({
       .catch(() => {})
   }
 
-  async function syncSucceeded(next: Session) {
-    setLocalSession(next)
+  async function syncSucceeded(next: Session, seqAtStart?: number) {
+    // Если пока шла долгая загрузка в облако, пользователь успел
+    // переключить ещё задачи или добавить новую — НЕ откатываем
+    // локальный vault назад, обновляем только метаданные v2/ревизию.
+    const hasNewerLocal =
+      seqAtStart !== undefined && localMutationSeqRef.current !== seqAtStart
+    const mergedSession: Session = hasNewerLocal
+      ? {
+          ...next,
+          vault: sessionRef.current.vault
+        }
+      : next
+    setLocalSession(mergedSession)
     pendingRef.current = false
     awaitingOfferRef.current = false
     setPendingOffer(0)
@@ -1026,11 +1039,11 @@ function Workspace({
       generation: next.v2?.generation,
       at: Date.now()
     })
-    await clearPending(next.vault.id).catch(() => {})
+    await clearPending(mergedSession.vault.id).catch(() => {})
     if (trusted && next.v2) {
-      void saveFastSnapshot(next.key, {
-        header: next.envelope,
-        vault: next.vault,
+      void saveFastSnapshot(mergedSession.key, {
+        header: mergedSession.envelope,
+        vault: mergedSession.vault,
         v2: next.v2,
         savedAt: Date.now()
       })
@@ -1043,7 +1056,8 @@ function Workspace({
   // владельца сохраняются по подписи пары версий.
   async function attemptSync(
     localVault: Vault,
-    choices: ConflictChoices = {}
+    choices: ConflictChoices = {},
+    seqAtStart?: number
   ): Promise<void> {
     let vaultToSave = localVault
     let base = sessionRef.current
@@ -1055,7 +1069,7 @@ function Workspace({
           vaultToSave,
           deviceRef.current.id
         )
-        await syncSucceeded(next)
+        await syncSucceeded(next, seqAtStart)
         return
       } catch (error) {
         const status = error instanceof CloudError
@@ -1190,14 +1204,20 @@ function Workspace({
       )
     }
 
+    const mySeq = ++localMutationSeqRef.current
     awaitingOfferRef.current = false
     setPendingOffer(0)
     setLocalSession({ ...before, vault: nextVault })
 
     await withWriting(async () => {
-      // Синхронизируем самое свежее локальное состояние (схлопывая
-      // серию быстрых кликов по чекбоксам в одну чистую отправку).
-      await attemptSync(sessionRef.current.vault, conflictRef.current?.choices)
+      // Если уже есть более свежая локальная мутация — её синхронизирует
+      // последний элемент очереди, не тратим лишний PUT.
+      if (localMutationSeqRef.current !== mySeq) return
+      await attemptSync(
+        sessionRef.current.vault,
+        conflictRef.current?.choices,
+        mySeq
+      )
     })
   }
 
@@ -1677,8 +1697,11 @@ function Workspace({
     if (editor?.id === id) setEditor(null)
   }
 
+  const activeFolder =
+    folder && folder !== "__inbox__" ? folder : "Входящие"
+
   async function addQuick(mode: "note" | "task" | "checklist" = "note") {
-    if (!quick.trim() || busy) return
+    if (!quick.trim()) return
 
     // Срок, приоритет и @папка разбираются прямо из текста:
     // «Купить молоко завтра @Дом !!».
@@ -1692,10 +1715,10 @@ function Workspace({
 
     const n = newNote(capture.body)
     n.title = capture.title
-    n.folder = capture.folder || folder || "Входящие"
+    n.folder = capture.folder || activeFolder
 
-    await put(n)
     setQuick("")
+    await put(n)
   }
 
   async function addQuickImages(files: FileList | File[]) {
@@ -3203,107 +3226,18 @@ function Workspace({
                   {bulkToolbar}
 
                   {page !== "links" && page !== "trash" && page !== "archive" && (
-                    <div
-                      className={
-                        "quick" +
-                        (quickExpanded || quick.trim() ? " is-expanded" : " is-compact")
+                    <QuickComposer
+                      defaultFolder={activeFolder}
+                      defaultTag={
+                        folder &&
+                        folder !== "__inbox__" &&
+                        !vault.folders.some(f => f.path === folder)
+                          ? folder
+                          : undefined
                       }
-                    >
-                      <div className="quick-input-row">
-                        <textarea
-                          disabled={busy}
-                          rows={quickExpanded || quick.trim() ? 3 : 1}
-                          value={quick}
-                          spellCheck={false}
-                          maxLength={100000}
-                          placeholder="Записать мысль, ссылку или задачу… (#тег @Папка)"
-                          onFocus={() => setQuickExpanded(true)}
-                          onChange={e => setQuick(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.ctrlKey && e.key === "Enter") {
-                              e.preventDefault()
-                              run(addQuick("note"))
-                            }
-                            if (e.key === "Escape" && !quick.trim()) {
-                              setQuickExpanded(false)
-                              ;(e.target as HTMLTextAreaElement).blur()
-                            }
-                          }}
-                        />
-                        {!(quickExpanded || quick.trim()) && (
-                          <div className="quick-inline-icons">
-                            <label className="file-button" title="Добавить фото">
-                              <ImagePlus size={16} />
-                              <input
-                                type="file"
-                                hidden
-                                multiple
-                                disabled={busy}
-                                accept="image/png,image/jpeg,image/webp"
-                                onChange={e => {
-                                  if (e.target.files?.length)
-                                    run(addQuickImages(e.target.files))
-                                  e.target.value = ""
-                                }}
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              onClick={openDaily}
-                              title="Заметка дня"
-                            >
-                              <CalendarDays size={16} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      {(quickExpanded || quick.trim()) && (
-                        <div className="row wrap quick-actions-row">
-                          <small className="muted">Ctrl + Enter</small>
-                          <div className="spacer" />
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => run(pasteFromClipboard())}
-                          >
-                            <ClipboardPaste size={15} /> Буфер
-                          </button>
-                          <label className="file-button">
-                            <ImagePlus size={15} /> Фото
-                            <input
-                              type="file"
-                              hidden
-                              multiple
-                              disabled={busy}
-                              accept="image/png,image/jpeg,image/webp"
-                              onChange={e => {
-                                if (e.target.files?.length)
-                                  run(addQuickImages(e.target.files))
-                                e.target.value = ""
-                              }}
-                            />
-                          </label>
-                          <button disabled={busy} onClick={() => run(addQuick("task"))}>
-                            <ListChecks size={15} /> Задача
-                          </button>
-                          <button
-                            className="primary"
-                            disabled={busy || !quick.trim()}
-                            onClick={() => run(addQuick("note"))}
-                          >
-                            Сохранить
-                          </button>
-                          {!quick.trim() && (
-                            <button
-                              type="button"
-                              onClick={() => setQuickExpanded(false)}
-                            >
-                              <X size={14} />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                      onSave={note => run(put(note))}
+                      onOpenFullEditor={create}
+                    />
                   )}
 
                   {page === "links" ? (
@@ -3440,16 +3374,15 @@ function Workspace({
 
                   <div className="quick is-expanded">
                     <textarea
-                      disabled={busy}
                       rows={2}
                       value={quick}
                       spellCheck={false}
-                      placeholder="Новая задача… например: Оплатить счёт завтра !! 🔁 monthly"
+                      placeholder="Новая задача… (Enter — добавить, Shift+Enter — перенос, например: Оплатить счёт завтра !! 🔁 monthly)"
                       onChange={e => setQuick(e.target.value)}
                       onKeyDown={e => {
-                        if (e.ctrlKey && e.key === "Enter") {
+                        if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault()
-                          run(addQuick("task"))
+                          if (quick.trim()) run(addQuick("task"))
                         }
                       }}
                     />
@@ -3468,7 +3401,6 @@ function Workspace({
                           key={label}
                           type="button"
                           className="quick-chip"
-                          disabled={busy}
                           onClick={() =>
                             setQuick(q =>
                               q.trim() ? q.trimEnd() + " " + token : token + " "
@@ -3480,17 +3412,19 @@ function Workspace({
                       ))}
                     </div>
                     <div className="row wrap quick-actions-row">
-                      <small className="muted">Ctrl + Enter</small>
+                      <small className="muted">Enter — добавить</small>
                       <div className="spacer" />
                       <button
-                        disabled={busy || !quick.trim()}
+                        type="button"
+                        disabled={!quick.trim()}
                         onClick={() => run(addQuick("checklist"))}
                       >
                         Чеклист
                       </button>
                       <button
+                        type="button"
                         className="primary"
-                        disabled={busy || !quick.trim()}
+                        disabled={!quick.trim()}
                         onClick={() => run(addQuick("task"))}
                       >
                         <Plus size={15} /> Добавить задачу

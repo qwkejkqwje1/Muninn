@@ -2595,6 +2595,189 @@ progress {
   padding: 0 8px;
 }
 
+/* ── Google Keep-style Expandable Quick Composer ────────────────────── */
+
+.keep-composer {
+  width: min(640px, 100%);
+  margin: 0 auto 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow .16s ease, border-color .16s ease;
+}
+
+.keep-composer.is-collapsed {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px 4px 14px;
+  gap: 8px;
+}
+.keep-composer.is-collapsed:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+}
+
+.keep-composer-trigger {
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 8px 0;
+  font-size: 15px;
+  color: var(--text);
+  cursor: text;
+}
+.keep-composer-trigger:focus { outline: none; box-shadow: none; }
+
+.keep-composer-collapsed-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.keep-composer-collapsed-actions button {
+  padding: 7px;
+  color: var(--muted);
+}
+.keep-composer-collapsed-actions button:hover { color: var(--text); }
+
+.keep-composer.is-expanded {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  box-shadow: var(--shadow-md);
+  animation: muninn-pop .14s ease-out;
+}
+
+.keep-composer-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.keep-composer-thumb {
+  position: relative;
+  width: 92px;
+  height: 72px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.keep-composer-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.keep-composer-thumb-del {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 99px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+}
+
+.keep-composer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.keep-composer-title {
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+.keep-composer-title:focus { outline: none; box-shadow: none; }
+
+.keep-composer-body {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 64px;
+}
+.keep-composer-body:focus { outline: none; box-shadow: none; }
+
+.keep-composer-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.keep-composer-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.keep-composer-check-row input[type="text"] {
+  flex: 1;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  padding: 4px 2px;
+  font-size: 14px;
+}
+.keep-composer-check-row input[type="text"]:focus {
+  outline: none;
+  box-shadow: none;
+  border-bottom-color: var(--accent);
+}
+.keep-composer-add-item {
+  align-self: flex-start;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 4px 6px;
+}
+
+.keep-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.keep-composer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.keep-composer-tools > button {
+  padding: 6px;
+  color: var(--muted);
+}
+.keep-composer-tools > button:hover,
+.keep-composer-tools > button.is-active {
+  color: var(--accent);
+}
+
+.keep-composer-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+}
+
+.keep-composer-tags {
+  width: 118px;
+  height: 28px;
+  font-size: 12.5px;
+  padding: 0 8px;
+}
+
 @media (max-width: 380px) {
   .grid { grid-template-columns: 1fr; }
 }
