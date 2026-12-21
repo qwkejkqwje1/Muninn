@@ -860,6 +860,99 @@ progress {
   padding: 20px clamp(14px, 2.5vw, 32px) 64px;
 }
 
+.page-body.page-body-wide {
+  max-width: none;
+  padding: 14px clamp(14px, 2vw, 28px) 64px;
+}
+
+.page-body-wide .quick {
+  max-width: 560px;
+  margin: 0 auto 14px;
+}
+
+.keep-section-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 16px 2px 8px;
+}
+
+.masonry-grid {
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+}
+
+.masonry-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.masonry-item .card {
+  position: relative;
+  border-radius: 10px;
+}
+
+.masonry-item .card-image-button .card-image {
+  height: auto;
+  max-height: 195px;
+}
+
+.masonry-item .card-main {
+  padding: 10px 12px 9px;
+  gap: 5px;
+}
+
+.masonry-item .card-title {
+  font-size: 13.5px;
+  line-height: 1.32;
+}
+
+.masonry-item .excerpt {
+  font-size: 12.5px;
+  line-height: 1.42;
+  -webkit-line-clamp: 7;
+}
+
+.masonry-item .card-meta {
+  padding-top: 2px;
+  font-size: 10.5px;
+  opacity: .78;
+}
+
+.masonry-item .card .actions {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+
+.masonry-item .card:hover .actions,
+.masonry-item .card:focus-within .actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .masonry-item .card .actions {
+    position: static;
+    border: none;
+    box-shadow: none;
+    background: transparent;
+    padding: 0 6px 5px;
+    pointer-events: auto;
+  }
+}
+
 .page-head {
   display: flex;
   align-items: center;

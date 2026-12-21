@@ -55,6 +55,7 @@ import CommandPalette, { type PaletteCommand } from "./components/CommandPalette
 import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
 import SettingsView from "./components/SettingsView"
 import NoteRow from "./components/NoteRow"
+import MasonryGrid from "./components/MasonryGrid"
 
 import {
   sortNotes,
@@ -381,7 +382,7 @@ function Workspace({
   >("general")
   const [notesLayout, setNotesLayout] = useState<"split" | "grid">(() => {
     const v = localStorage.getItem("muninn.notesLayout")
-    return v === "grid" ? "grid" : "split"
+    return v === "split" ? "split" : "grid"
   })
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined"
@@ -443,7 +444,7 @@ function Workspace({
   })
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [showDoneTasks, setShowDoneTasks] = useState(false)
-  const [visibleCount, setVisibleCount] = useState(60)
+  const [visibleCount, setVisibleCount] = useState(120)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")
   const [onlyWithImages, setOnlyWithImages] = useState(false)
@@ -471,7 +472,7 @@ function Workspace({
   }, [viewMode])
 
   useEffect(() => {
-    setVisibleCount(60)
+    setVisibleCount(120)
   }, [page, folder, deferredQuery, sortField, sortDir, colorFilter, onlyWithImages, onlyWithTasks])
 
   useEffect(() => {
@@ -1698,7 +1699,8 @@ function Workspace({
     const isList = viewMode === "list" && page !== "feed" && page !== "home"
     const excerpt = noteExcerpt(
       n.body,
-      page === "feed" ? 1200 : isList ? 140 : 240
+      page === "feed" ? 1200 : isList ? 140 : 220,
+      !n.title.trim()
     )
     const taskStats = noteTaskProgress(n)
     const isSelected = bulk.selected.has(n.id)
@@ -2756,7 +2758,7 @@ function Workspace({
               </button>
             </header>
 
-            <div className="page-body">
+            <div className={"page-body" + (isNotesSection && page !== "links" && page !== "feed" ? " page-body-wide" : "")}>
               {statusBanners}
 
               {isNotesSection && (
@@ -3031,9 +3033,9 @@ function Workspace({
                         <p className="muted">Ссылок пока нет.</p>
                       )}
                     </section>
-                  ) : (
+                  ) : page === "feed" ? (
                     <>
-                      <div className={page === "feed" ? "feed" : "grid"}>
+                      <div className="feed">
                         {selection.slice(0, visibleCount).map(renderCard)}
                         {!selection.length && (
                           <p className="muted">Здесь пока пусто.</p>
@@ -3043,7 +3045,58 @@ function Workspace({
                         <div className="load-more">
                           <button
                             className="outlined"
-                            onClick={() => setVisibleCount(c => c + 60)}
+                            onClick={() => setVisibleCount(c => c + 120)}
+                          >
+                            Показать ещё ({selection.length - visibleCount})
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {(() => {
+                        const visible = selection.slice(0, visibleCount)
+                        const splitPinned =
+                          activeScopeId === "cards" &&
+                          visible.some(n => n.pinned) &&
+                          visible.some(n => !n.pinned)
+
+                        if (splitPinned) {
+                          const pinnedList = visible.filter(n => n.pinned)
+                          const otherList = visible.filter(n => !n.pinned)
+                          return (
+                            <>
+                              <div className="keep-section-label">Закреплённые</div>
+                              <MasonryGrid
+                                items={pinnedList}
+                                getKey={n => n.id}
+                                renderItem={renderCard}
+                              />
+                              <div className="keep-section-label">Другие заметки</div>
+                              <MasonryGrid
+                                items={otherList}
+                                getKey={n => n.id}
+                                renderItem={renderCard}
+                              />
+                            </>
+                          )
+                        }
+
+                        return visible.length ? (
+                          <MasonryGrid
+                            items={visible}
+                            getKey={n => n.id}
+                            renderItem={renderCard}
+                          />
+                        ) : (
+                          <p className="muted">Здесь пока пусто.</p>
+                        )
+                      })()}
+                      {selection.length > visibleCount && (
+                        <div className="load-more">
+                          <button
+                            className="outlined"
+                            onClick={() => setVisibleCount(c => c + 120)}
                           >
                             Показать ещё ({selection.length - visibleCount})
                           </button>

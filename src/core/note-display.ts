@@ -85,10 +85,19 @@ export function formatNoteDateTime(
  * muninn-img:, решётки заголовков и служебные символы разметки,
  * превращая чекбоксы в аккуратные ☐ / ☑.
  */
-export function noteExcerpt(body: string, maxLength = 260): string {
+export function noteExcerpt(
+  body: string,
+  maxLength = 260,
+  skipFirstLine = false
+): string {
   if (!body) return ""
 
-  const cleaned = stripTaskMarkers(body)
+  const source = skipFirstLine
+    ? body.split("\n").slice(1).join("\n")
+    : body
+  if (!source.trim()) return ""
+
+  const cleaned = stripTaskMarkers(source)
     // Убрать встроенные изображения muninn-img
     .replace(/!\[[^\]]*\]\(muninn-img:[^)]+\)/gi, "")
     // Убрать обычные markdown-картинки
