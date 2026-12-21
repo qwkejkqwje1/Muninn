@@ -678,11 +678,26 @@ async function putObject(request, env, id, ctx) {
   try { bytes = await readLimitedBody(request) }
   catch { return failure(413, "TOO_LARGE", "Объект слишком большой.") }
   const checksum = await sha256(bytes)
+  const dedup = request.headers.get("X-Muninn-Dedup") === "1"
   const existing = await env.DB.prepare(
     "SELECT content_sha256 FROM cloud_objects WHERE object_id = ?"
   ).bind(id).first()
-  if (existing && existing.content_sha256 !== checksum && kind !== "header")
-    return failure(409, "OBJECT_CONFLICT", "Объект уже существует с другим содержимым.")
+  if (existing && kind !== "header") {
+    if (dedup) {
+      // Keyed-CAS: objectId детерминированно выведен из HMAC(dedupKey, plaintext).
+      // Повторная заливка того же контента с новым случайным IV идемпотентна —
+      // не перезаписываем Koofr и не отдаём ложный 409.
+      return json({
+        ok: true,
+        objectId: id,
+        size: bytes.byteLength,
+        deduplicated: true
+      }, 200)
+    }
+    if (existing.content_sha256 !== checksum) {
+      return failure(409, "OBJECT_CONFLICT", "Объект уже существует с другим содержимым.")
+    }
+  }
   if (!existing || kind === "header") {
     try {
       await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
@@ -757,6 +772,37 @@ async function getObject(request, env, id, ctx) {
     ...(immutable ? { ETag: etag, "X-Muninn-Cache": cacheState } : {}),
     "X-Content-Type-Options": "nosniff"
   }})
+}
+
+async function checkObjectsExist(request, env) {
+  let body
+  try { body = await request.json() } catch {
+    return failure(400, "INVALID_JSON", "Некорректные данные.")
+  }
+  const rawIds = Array.isArray(body?.ids) ? body.ids : null
+  if (!rawIds || rawIds.length > 500) {
+    return failure(400, "INVALID_IDS", "Ожидается массив ids (до 500 элементов).")
+  }
+  const valid = [...new Set(
+    rawIds.filter(id => typeof id === "string" && OBJECT_ID.test(id))
+  )]
+  if (!valid.length) return json({ present: [] })
+
+  // D1 ограничивает число bind-параметров на один запрос (~100),
+  // поэтому проверяем чанками по 80 ID за один round-trip.
+  const present = []
+  const CHUNK = 80
+  for (let i = 0; i < valid.length; i += CHUNK) {
+    const slice = valid.slice(i, i + CHUNK)
+    const placeholders = slice.map(() => "?").join(",")
+    const { results } = await env.DB.prepare(
+      `SELECT object_id FROM cloud_objects WHERE object_id IN (${placeholders})`
+    ).bind(...slice).all()
+    for (const row of results ?? []) {
+      if (row?.object_id) present.push(row.object_id)
+    }
+  }
+  return json({ present })
 }
 
 async function testBackendConnection(env) {
@@ -1298,6 +1344,8 @@ async function api(request, env, ctx) {
       request.method === "DELETE")
     return deleteDevice(
       env, decodeURIComponent(url.pathname.slice(16)))
+  if (url.pathname === "/api/v1/objects/exists" && request.method === "POST")
+    return checkObjectsExist(request, env)
   if (url.pathname === "/api/v1/backends/test" && request.method === "POST")
     return testBackendConnection(env)
   if (url.pathname.startsWith("/api/v1/objects/")) {

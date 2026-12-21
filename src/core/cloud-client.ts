@@ -380,14 +380,45 @@ async function rawRequest(path: string, init: RequestInit): Promise<Response> {
 }
 
 export async function putObject(
-  id: string, kind: string, bytes: Uint8Array
+  id: string, kind: string, bytes: Uint8Array, dedup = false
 ): Promise<void> {
   setCloudStatus("saving")
   await rawRequest("/api/v1/objects/" + encodeURIComponent(id), {
     method: "PUT",
-    headers: { "Content-Type": "application/octet-stream", "X-Muninn-Kind": kind },
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-Muninn-Kind": kind,
+      ...(dedup ? { "X-Muninn-Dedup": "1" } : {})
+    },
     body: bytes as BodyInit
   })
+}
+
+export async function checkObjectsExist(
+  ids: readonly string[]
+): Promise<Set<string>> {
+  const unique = [...new Set(ids.filter(Boolean))]
+  const present = new Set<string>()
+  if (!unique.length) return present
+  const BATCH = 500
+  for (let i = 0; i < unique.length; i += BATCH) {
+    const slice = unique.slice(i, i + BATCH)
+    try {
+      const res = await request<{ present: string[] }>(
+        "/api/v1/objects/exists",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: slice })
+        }
+      )
+      for (const id of res.present ?? []) present.add(id)
+    } catch {
+      // Старый воркер без /exists — безопасно продолжаем без предпроверки.
+      break
+    }
+  }
+  return present
 }
 
 export async function getObject(id: string): Promise<Uint8Array> {

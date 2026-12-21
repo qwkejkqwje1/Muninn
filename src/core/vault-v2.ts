@@ -7,8 +7,9 @@ import {
   type ImageData, type Note, type Vault
 } from "./models"
 import {
-  getHead2, getObject, putObject, publishHead
+  checkObjectsExist, getHead2, getObject, putObject, publishHead
 } from "./cloud-client"
+import { putCachedObject } from "./object-cache"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
 import type { FolderMeta } from "./organization/folder-ops"
@@ -69,6 +70,66 @@ export async function decryptObject(
   return new Uint8Array(plain)
 }
 
+// Keyed-CAS: детерминированный UUIDv4-совместимый objectId из
+// HMAC-SHA256(dedupKey, kind + ":" + plaintext). Подключ dedupKey
+// выводится через доменно-разделённый AES-GCM PRF, поэтому работает
+// даже с неизвлекаемым CryptoKey доверенного устройства (extractable=false).
+const dedupKeyCache = new WeakMap<CryptoKey, Promise<CryptoKey>>()
+const DEDUP_IV = new Uint8Array(12)
+const DEDUP_AAD = enc.encode("muninn-v2-dedup-key-v1")
+const DEDUP_SEED = enc.encode("muninn-v2-dedup-seed-v1")
+
+function getDedupKey(vaultKey: CryptoKey): Promise<CryptoKey> {
+  let cached = dedupKeyCache.get(vaultKey)
+  if (!cached) {
+    cached = (async () => {
+      const prf = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: DEDUP_IV, additionalData: DEDUP_AAD },
+        vaultKey,
+        DEDUP_SEED
+      )
+      const raw = await crypto.subtle.digest("SHA-256", prf)
+      return crypto.subtle.importKey(
+        "raw",
+        raw,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"]
+      )
+    })()
+    dedupKeyCache.set(vaultKey, cached)
+  }
+  return cached
+}
+
+function bytesToUuidV4(bytes: Uint8Array): string {
+  const b = bytes.slice(0, 16)
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const hex = Array.from(b, x => x.toString(16).padStart(2, "0")).join("")
+  return (
+    hex.slice(0, 8) + "-" +
+    hex.slice(8, 12) + "-" +
+    hex.slice(12, 16) + "-" +
+    hex.slice(16, 20) + "-" +
+    hex.slice(20, 32)
+  )
+}
+
+export async function deriveObjectId(
+  vaultKey: CryptoKey,
+  kind: "note" | "attachment" | "thumb",
+  plaintext: Uint8Array
+): Promise<string> {
+  const hmacKey = await getDedupKey(vaultKey)
+  const prefix = enc.encode(kind + ":")
+  const input = new Uint8Array(prefix.byteLength + plaintext.byteLength)
+  input.set(prefix, 0)
+  input.set(plaintext, prefix.byteLength)
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, input))
+  return bytesToUuidV4(sig)
+}
+
 async function hashText(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", enc.encode(text))
   return base64(new Uint8Array(digest))
@@ -88,7 +149,9 @@ async function uploadAttachment(
   session: Session,
   data: string | undefined,
   existing: string | undefined,
-  refId: string | undefined
+  refId: string | undefined,
+  domain: "attachment" | "thumb" = "attachment",
+  presentRemote?: ReadonlySet<string>
 ): Promise<{ ref: string; objectId: string; hash: string }> {
   if (!data) {
     if (existing && (!refId || existing.split(":")[0] === refId)) {
@@ -115,10 +178,15 @@ async function uploadAttachment(
     }
   }
 
-  const objectId = crypto.randomUUID()
+  const raw = bytes64(data)
+  const objectId = await deriveObjectId(session.key, domain, raw)
+  if (presentRemote?.has(objectId)) {
+    return { ref: objectId + ":" + hash, objectId, hash }
+  }
   const cipher = await encryptObject(
-    session.key, objectId, "attachment", bytes64(data))
-  await putObject(objectId, "attachment", cipher)
+    session.key, objectId, "attachment", raw)
+  await putObject(objectId, "attachment", cipher, true)
+  void putCachedObject(objectId, cipher)
   return { ref: objectId + ":" + hash, objectId, hash }
 }
 
@@ -245,7 +313,8 @@ export async function persistV2(
           image.thumb,
           refOf(image.thumbObjectId, image.thumbHash) ??
             refOf(previous?.thumbObjectId, previous?.thumbHash),
-          image.thumbObjectId ?? previous?.thumbObjectId
+          image.thumbObjectId ?? previous?.thumbObjectId,
+          "thumb"
         )
         thumbs[image.id] = thumb.ref
         image.thumbObjectId = thumb.objectId
@@ -268,13 +337,18 @@ export async function persistV2(
     }
   }
 
-  // Заметки заливаем пулом: строго по одной 1752 объекта после
-  // импорта Keep — это тысячи последовательных PUT в KV+Koofr.
-  let nextNote = 0
-  const uploadNote = async () => {
-    while (nextNote < vault.notes.length) {
-      const note = vault.notes[nextNote++]
-      const payload = JSON.stringify(notePayload(note))
+  // Подготавливаем детерминированные Keyed-CAS ID для изменённых заметок.
+  // При массовой заливке (>= 4 заметок) одним SQL-запросом /objects/exists
+  // отсекаем всё, что уже лежит в облаке — 0 дублей при обрывах и повторных попытках.
+  type PendingNote = {
+    note: Note
+    payloadBytes: Uint8Array
+    hash: string
+    objectId: string
+  }
+  const pendingNotes: PendingNote[] = []
+  for (const note of vault.notes) {
+    const payload = JSON.stringify(notePayload(note))
     const hash = await hashText(payload)
     const existing = state.noteObjects[note.id]
     if (state.history?.[note.id]) history[note.id] = state.history[note.id]
@@ -289,32 +363,48 @@ export async function persistV2(
       const list = nextHistory(history[note.id], {
         objectId: existing.objectId,
         hash: existing.hash,
-        // Манифесты до 0.5.0 времени не хранят: считаем версию
-        // устоявшейся, она точно старше текущей сессии.
         at: existing.at ?? historyNow - SETTLE_MS,
         refs: existing.refs ?? []
       }, historyNow, force)
       if (list.length) history[note.id] = list
     }
-    const objectId = crypto.randomUUID()
-    const cipher = await encryptObject(
-      session.key, objectId, "note", enc.encode(payload))
-    await putObject(objectId, "note", cipher)
-    noteObjects[note.id] = {
-      objectId, hash, at: note.updated,
-      refs: [
-        ...note.images.flatMap(image =>
-          [image.objectId, image.thumbObjectId]
-            .filter((id): id is string => Boolean(id))),
-        ...(note.files ?? [])
-          .map(f => f.objectId)
-          .filter((id): id is string => Boolean(id))
-      ]
-    }
+
+    const payloadBytes = enc.encode(payload)
+    const objectId = await deriveObjectId(session.key, "note", payloadBytes)
+    pendingNotes.push({ note, payloadBytes, hash, objectId })
+  }
+
+  const alreadyInCloud = pendingNotes.length >= 4
+    ? await checkObjectsExist(pendingNotes.map(p => p.objectId))
+    : new Set<string>()
+
+  // Заметки заливаем пулом: строго по одной 1752 объекта после
+  // импорта Keep — это тысячи последовательных PUT в KV+Koofr.
+  let nextNote = 0
+  const uploadNote = async () => {
+    while (nextNote < pendingNotes.length) {
+      const { note, payloadBytes, hash, objectId } = pendingNotes[nextNote++]
+      if (!alreadyInCloud.has(objectId)) {
+        const cipher = await encryptObject(
+          session.key, objectId, "note", payloadBytes)
+        await putObject(objectId, "note", cipher, true)
+        void putCachedObject(objectId, cipher)
+      }
+      noteObjects[note.id] = {
+        objectId, hash, at: note.updated,
+        refs: [
+          ...note.images.flatMap(image =>
+            [image.objectId, image.thumbObjectId]
+              .filter((id): id is string => Boolean(id))),
+          ...(note.files ?? [])
+            .map(f => f.objectId)
+            .filter((id): id is string => Boolean(id))
+        ]
+      }
     }
   }
   await Promise.all(Array.from(
-    { length: Math.min(8, vault.notes.length) }, uploadNote))
+    { length: Math.min(8, pendingNotes.length) }, uploadNote))
 
   const generation = state.generation + 1
   const manifest: Manifest = {
