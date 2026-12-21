@@ -2781,3 +2781,22 @@ progress {
 @media (max-width: 380px) {
   .grid { grid-template-columns: 1fr; }
 }
+
+/* Диагностический журнал и плавность на больших списках. */
+.diag-log {
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.masonry-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

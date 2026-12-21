@@ -20,6 +20,7 @@ import ImportPanel from "./ImportPanel"
 import ApiAccessPanel from "./ApiAccessPanel"
 import CloudIndicator, { type SyncInfo } from "./CloudIndicator"
 import DevicesPanel from "./DevicesPanel"
+import DiagLogPanel from "./DiagLogPanel"
 
 export type SettingsTab = "general" | "storage" | "sync" | "security"
 
@@ -133,7 +134,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.25-alpha</p>
+        <p className="muted">Muninn 0.6.26-alpha</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -402,6 +403,10 @@ export default function SettingsView(props: SettingsViewProps) {
             </p>
             <DevicesPanel disabled={props.busy} />
           </section>
+          <section className="panel">
+            <h3>Журнал диагностики</h3>
+            <DiagLogPanel />
+          </section>
         </div>
       )}
 
@@ -410,7 +415,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.25-alpha · AES-256-GCM ·{" "}
+              Muninn 0.6.26-alpha · AES-256-GCM ·{" "}
               {props.kdf === "Argon2id"
                 ? "Argon2id (32 МиБ, memory-hard)"
                 : "PBKDF2-SHA256 (600 000 итераций — при смене пароля обновится до Argon2id)"}

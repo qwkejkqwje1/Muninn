@@ -1,3 +1,4 @@
+import { logDiag } from "./diag-log"
 import {
   envelopeSchema,
   type Envelope
@@ -170,6 +171,10 @@ async function request<T>(
         setCloudStatus("error")
       }
 
+      logDiag("error",
+        (init.method || "GET") + " " + path + " -> " +
+        response.status + " " + (error.code || "UNKNOWN") +
+        ": " + (error.message || "Ошибка Cloud API."))
       throw new CloudError(
         error.message || "Ошибка Cloud API.",
         error.code || "UNKNOWN",
