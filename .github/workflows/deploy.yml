@@ -23,9 +23,14 @@ jobs:
 
       - run: npm ci
       - run: npm run check
+      - run: npm run lint
+
       - run: npm test
       - run: npm run build
       - run: npm run build:worker
+
+      # Миграции D1 применяются вручную ДО выкладки воркера:
+      # npx wrangler d1 migrations apply <база> --remote
 
       - name: Bundle worker into Pages output
         run: cp worker-dist/worker.js dist/_worker.js

@@ -126,6 +126,7 @@ import {
   notePayloadHash,
   openV2WithKey,
   persistV2,
+  reencryptHistory,
   updateHeaderV2,
   type RemoteState
 } from "./core/vault-v2"
@@ -1783,7 +1784,8 @@ function Workspace({
           manifestId: current.v2?.manifestId ?? null,
           generation: current.v2?.generation ?? 0,
           noteObjects: {},
-          attachments: {}
+          attachments: {},
+          history: await reencryptHistory(current, rotated.key)
         }
       },
       strippedVault,

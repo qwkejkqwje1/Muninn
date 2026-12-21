@@ -549,6 +549,64 @@ export async function loadNoteVersion(
   return note
 }
 
+// Перешифровать прежние версии заметок и их вложения новым ключом.
+export async function reencryptHistory(
+  old: Session, key: CryptoKey
+): Promise<Record<string, VersionEntry[]>> {
+  const moved = new Map<string, string>()
+  const open = async (id: string, kind: string) =>
+    decryptObject(old.key, id, kind, await getObject(id))
+  const store = async (
+    domain: "note" | "attachment" | "thumb", bytes: Uint8Array
+  ) => {
+    const kind = domain === "note" ? "note" : "attachment"
+    const id = await deriveObjectId(key, domain, bytes)
+    await putObject(id, kind, await encryptObject(
+      key, id, kind, domain === "note" ? padNoteJsonBytes(bytes) : bytes), true)
+    return id
+  }
+  const move = async (id: string, domain: "attachment" | "thumb") => {
+    const next = moved.get(id) ?? await store(domain, await open(id, "attachment"))
+    moved.set(id, next)
+    return next
+  }
+
+  const result: Record<string, VersionEntry[]> = {}
+  for (const [noteId, list] of Object.entries(old.v2?.history ?? {})) {
+    for (const entry of list) {
+      try {
+        const note = JSON.parse(dec.decode(await open(entry.objectId, "note")))
+        const refs: string[] = []
+        for (const image of note.images ?? []) {
+          if (image.objectId) {
+            refs.push(image.objectId = await move(image.objectId, "attachment"))
+          }
+          if (image.thumbObjectId) {
+            refs.push(image.thumbObjectId = await move(image.thumbObjectId, "thumb"))
+          }
+        }
+        for (const file of note.files ?? []) {
+          if (file.objectId) {
+            refs.push(file.objectId = await move(file.objectId, "attachment"))
+          }
+        }
+        const payload = JSON.stringify(note)
+        ;(result[noteId] ??= []).push({
+          ...entry, refs, hash: await hashText(payload),
+          objectId: await store("note", enc.encode(payload))
+        })
+      } catch (error) {
+        // Уже повреждённую версию пропускаем, сбой сети прерывает смену ключа.
+        if (error instanceof CloudError && error.status !== 404 &&
+            error.code !== "OBJECT_MISSING" && error.code !== "INTEGRITY_ERROR") {
+          throw error
+        }
+      }
+    }
+  }
+  return result
+}
+
 export async function createV2(password: string) {
   const created = await createVault(password)
   await putObject(HEADER_ID, "header",

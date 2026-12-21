@@ -1,27 +1,19 @@
-# Muninn Security Model — v1
+# Muninn: модель безопасности (хранилище v2)
 
-- Random 256-bit vault key.
-- AES-256-GCM with random 96-bit IV.
-- 128-bit authentication tag.
-- PBKDF2-SHA256 with 600,000 iterations.
-- Independent random 256-bit recovery secret.
-- Password and recovery keys wrap the vault key independently.
-- Additional authenticated data binds ciphertext to vault ID,
-  object purpose and data revision.
-- Encrypted IndexedDB snapshot.
-- Plaintext device preferences: theme, starting page and lock timeout.
+- Случайный 256-битный ключ хранилища, AES-256-GCM, случайный 96-битный IV.
+- Пароль оборачивает ключ через Argon2id (m=32 МиБ, t=3, p=1). Старые
+  хранилища с PBKDF2-SHA256 (600 000 итераций) открываются и переводятся
+  на Argon2id при смене пароля. Recovery key оборачивает ключ независимо.
+- Заметки, вложения, миниатюры и манифест шифруются отдельными объектами,
+  AAD привязывает шифротекст к типу и ID.
+- ID объектов выводятся из HMAC содержимого: сервер видит, что объект
+  повторился, но не его содержимое.
+- На устройстве в IndexedDB лежат зашифрованные кэш объектов и очередь
+  неотправленных изменений; кэш очищается при выходе и блокировке.
+- Защита от отката: устройство помнит максимальную виденную generation.
+- Полная смена ключа и восстановление копии переключают заголовок и
+  манифест одной операцией.
 
-Known limitations:
-
-- No protection against compromised browser or modified frontend.
-- No guarantee of JavaScript memory erasure.
-- No complete protection against rollback of encrypted snapshots.
-- No server-side synchronization.
-- No independent security audit.
-- Editor autosaves encrypted snapshots after a short pause.
-- Restoring a backup over an existing vault asks for explicit
-  confirmation after the backup password is verified.
-- 16 MiB serialized vault limit.
-- The entire vault is rewritten on every committed edit.
-- Cloudflare _headers rules require equivalent server configuration
-  when hosting outside Cloudflare Pages.
+Ограничения: нет защиты от скомпрометированного браузера или подменённого
+frontend; доверенное устройство открывает хранилище без пароля; память
+JavaScript не очищается гарантированно; независимого аудита не было.
