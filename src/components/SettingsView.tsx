@@ -119,7 +119,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.15-alpha</p>
+        <p className="muted">Muninn 0.6.16-alpha</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -355,7 +355,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.15-alpha · AES-256-GCM · PBKDF2-SHA256 (600 000 итераций) · Zero-knowledge облако.
+              Muninn 0.6.16-alpha · AES-256-GCM · PBKDF2-SHA256 (600 000 итераций) · Zero-knowledge облако.
             </p>
 
             {!props.trusted && (
