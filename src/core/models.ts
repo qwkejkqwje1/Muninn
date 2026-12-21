@@ -114,8 +114,13 @@ export function newNote(body = ""): Note {
 }
 
 export function noteTitle(n: Note): string {
-  return n.title.trim()
-    || n.body.split("\n")[0].slice(0, 70)
-    || "Без названия"
+  if (n.title.trim()) return n.title.trim()
+  const first = n.body
+    .split("\n")[0]
+    .replace(/[ \t]*<!--\s*muninn-task:[^>]*-->/gi, "")
+    .replace(/^\s*#{1,6}\s+/, "")
+    .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, "")
+    .trim()
+  return first.slice(0, 70) || "Без названия"
 }
 

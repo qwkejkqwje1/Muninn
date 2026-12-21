@@ -55,7 +55,7 @@ export default function SectionList({
         }
         onClick={() => onSelect("__inbox__")}
       >
-        <Inbox size={15} className="muted" />
+        <Inbox size={16} className="muted" />
         <span className="section-row-name">Входящие</span>
         {inboxCount > 0 && <span className="rail-count">{inboxCount}</span>}
       </button>
@@ -92,9 +92,9 @@ export default function SectionList({
               onClick={() => onSelect(node.path)}
             >
               {node.isFolder ? (
-                <Folder size={14} color={color} strokeWidth={1.9} />
+                <Folder size={16} color={color} strokeWidth={1.9} />
               ) : (
-                <Hash size={14} color={color} strokeWidth={2} />
+                <Hash size={16} color={color} strokeWidth={2} />
               )}
               <span className="section-row-name">{node.name}</span>
             </button>

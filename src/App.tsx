@@ -568,6 +568,34 @@ function Workspace({
   }, [page, folder, deferredQuery, sortField, sortDir, colorFilter, onlyWithImages, onlyWithTasks])
 
   useEffect(() => {
+    if (!colorMenuId && !templateMenu) return
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null
+      if (colorMenuId && !target?.closest?.(".card-color-wrap")) {
+        setColorMenuId(null)
+      }
+      if (
+        templateMenu &&
+        !target?.closest?.(".template-menu, .rail-add-btn")
+      ) {
+        setTemplateMenu(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setColorMenuId(null)
+        setTemplateMenu(false)
+      }
+    }
+    document.addEventListener("pointerdown", onDown)
+    window.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("pointerdown", onDown)
+      window.removeEventListener("keydown", onKey)
+    }
+  }, [colorMenuId, templateMenu])
+
+  useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(null), 7000)
     return () => window.clearTimeout(timer)
@@ -1319,11 +1347,19 @@ function Workspace({
       "title" in update ||
       "body" in update ||
       "images" in update
-    run(put({
+    const next: Note = {
       ...n,
       ...update,
       updated: contentChanged ? Date.now() : n.updated
-    }))
+    }
+    run(put(next))
+    if (editor?.id === n.id) {
+      if (next.deleted && page !== "trash") {
+        setEditor(null)
+      } else {
+        setEditor(next)
+      }
+    }
   }
 
   // Массовые действия: одна операция сохранения на все выбранные
@@ -1413,6 +1449,9 @@ function Workspace({
     if (editor?.id === id) setEditor(null)
   }
 
+  const activeFolder =
+    folder && folder !== "__inbox__" ? folder : "Входящие"
+
   async function addQuick(mode: "note" | "task" | "checklist" = "note") {
     if (!quick.trim() || busy) return
 
@@ -1428,7 +1467,7 @@ function Workspace({
 
     const n = newNote(capture.body)
     n.title = capture.title
-    n.folder = capture.folder || folder || "Входящие"
+    n.folder = capture.folder || activeFolder
 
     await put(n)
     setQuick("")
@@ -1472,7 +1511,7 @@ function Workspace({
       capture?.body ?? "",
       images.map(imageMarkdown).join("\n\n")
     ].filter(Boolean).join("\n\n"))
-    n.folder = capture?.folder || folder || "Входящие"
+    n.folder = capture?.folder || activeFolder
     n.images = images
     await put(n)
     setQuick("")
@@ -1510,9 +1549,9 @@ function Workspace({
     setTemplateMenu(false)
 
     const n = newNote()
-    n.folder = folder || "Входящие"
+    n.folder = activeFolder
 
-    setEditor(n)
+    openNote(n)
   }
 
   // Daily Notes: заметка дня в папке «Дневник». Существующая
@@ -1546,11 +1585,12 @@ function Workspace({
     const n = newNote(
       fillTemplate(template.body, "", new Date(), dailyFormat)
     )
-    n.folder = folder && folder !== TEMPLATES_FOLDER
-      ? folder
-      : "Входящие"
+    n.folder =
+      folder && folder !== TEMPLATES_FOLDER && folder !== "__inbox__"
+        ? folder
+        : "Входящие"
     n.tags = [...template.tags]
-    setEditor(n)
+    openNote(n)
   }
 
   // Новая заметка по несуществующей [[ссылке]]: заголовок уже
@@ -1558,8 +1598,8 @@ function Workspace({
   function createTitled(title: string) {
     const n = newNote()
     n.title = title
-    n.folder = folder || "Входящие"
-    setEditor(n)
+    n.folder = activeFolder
+    openNote(n)
   }
 
   const parsedQuery = useMemo(
@@ -1874,9 +1914,18 @@ function Workspace({
           </button>
         )}
 
-        <button
+        <div
+          role="button"
+          tabIndex={0}
           className="card-main"
           aria-pressed={selectMode ? isSelected : undefined}
+          onKeyDown={e => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault()
+              if (!selectMode) openNote(n)
+              else bulk.toggle(n.id)
+            }
+          }}
           onClick={e => {
             if (!selectMode) openNote(n)
             else if (e.shiftKey)
@@ -1942,7 +1991,7 @@ function Workspace({
               {createdLabel}
             </span>
           </div>
-        </button>
+        </div>
 
         <div className="actions">
           {n.deleted ? (

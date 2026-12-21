@@ -9,6 +9,11 @@ import {
 import {
   getHead2, getObject, putObject, publishHead
 } from "./cloud-client"
+import {
+  getCachedObject,
+  pruneObjectCache,
+  putCachedObject
+} from "./object-cache"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
 import type { FolderMeta } from "./organization/folder-ops"
@@ -352,6 +357,36 @@ export async function updateHeaderV2(envelope: Envelope): Promise<void> {
   await putObject(HEADER_ID, "header", enc.encode(JSON.stringify(envelope)))
 }
 
+const LOAD_CONCURRENCY = 12
+
+async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const runners = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (next < items.length) {
+        const i = next++
+        out[i] = await worker(items[i])
+      }
+    }
+  )
+  await Promise.all(runners)
+  return out
+}
+
+async function getObjectCached(objectId: string): Promise<Uint8Array> {
+  const cached = await getCachedObject(objectId)
+  if (cached) return cached
+  const bytes = await getObject(objectId)
+  void putCachedObject(objectId, bytes)
+  return bytes
+}
+
 export async function loadRemoteState(
   key: CryptoKey
 ): Promise<RemoteState> {
@@ -360,7 +395,7 @@ export async function loadRemoteState(
     throw new Error("Облачное хранилище не найдено.")
   const manifest = JSON.parse(dec.decode(await decryptObject(
     key, head.manifestId, "manifest",
-    await getObject(head.manifestId)))) as Manifest
+    await getObjectCached(head.manifestId)))) as Manifest
   if (
     manifest.schemaVersion !== 2 ||
     !Array.isArray(manifest.notes) ||
@@ -370,11 +405,20 @@ export async function loadRemoteState(
     throw new Error("Некорректный манифест облачного хранилища.")
   }
 
-  const notes: Note[] = await Promise.all(
-    manifest.notes.map(async entry => {
+  const liveObjectIds = new Set<string>([head.manifestId])
+  for (const entry of manifest.notes) liveObjectIds.add(entry.objectId)
+  for (const ref of Object.values(manifest.thumbs ?? {})) {
+    const id = ref.split(":")[0]
+    if (id) liveObjectIds.add(id)
+  }
+
+  const notes: Note[] = await mapLimit(
+    manifest.notes,
+    LOAD_CONCURRENCY,
+    async entry => {
       const payload = JSON.parse(dec.decode(await decryptObject(
         key, entry.objectId, "note",
-        await getObject(entry.objectId))))
+        await getObjectCached(entry.objectId))))
       const note = noteSchema.parse(payload)
 
       await Promise.all(note.images.map(async image => {
@@ -399,7 +443,7 @@ export async function loadRemoteState(
           try {
             const bytes = await decryptObject(
               key, image.thumbObjectId, "attachment",
-              await getObject(image.thumbObjectId))
+              await getObjectCached(image.thumbObjectId))
             image.thumb = base64(bytes)
             image.thumbType = "image/webp"
           } catch {
@@ -415,8 +459,11 @@ export async function loadRemoteState(
       }))
 
       return note
-    })
+    }
   )
+
+  // В фоне чистим устаревшие зашифрованные объекты из локального кэша.
+  void pruneObjectCache(liveObjectIds)
 
   return {
     manifestId: head.manifestId,
