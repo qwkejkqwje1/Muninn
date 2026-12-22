@@ -1,6 +1,14 @@
 import type { Note } from "./models"
 import { stripTaskMarkers, tasksFromNote } from "./tasks"
 import { noteTitle } from "./models"
+import {
+  linkHref,
+  linkifyText,
+  truncateSegments,
+  type PreviewSegment
+} from "./linkify"
+
+export type { PreviewSegment }
 
 export type SortField = "created" | "updated" | "title"
 export type SortDir = "desc" | "asc"
@@ -85,19 +93,8 @@ export function formatNoteDateTime(
  * muninn-img:, решётки заголовков и служебные символы разметки,
  * превращая чекбоксы в аккуратные ☐ / ☑.
  */
-export function noteExcerpt(
-  body: string,
-  maxLength = 260,
-  skipFirstLine = false
-): string {
-  if (!body) return ""
-
-  const source = skipFirstLine
-    ? body.split("\n").slice(1).join("\n")
-    : body
-  if (!source.trim()) return ""
-
-  const cleaned = stripTaskMarkers(source)
+function cleanPreviewText(source: string, keepLinks: boolean): string {
+  return stripTaskMarkers(source)
     // Убрать встроенные изображения muninn-img (с ! и без)
     .replace(/!?\[[^\]]*\]\(muninn-img:[^)]+\)/gi, "")
     // Markdown-картинки: осмысленный alt оставить, служебный убрать
@@ -108,8 +105,16 @@ export function noteExcerpt(
     // Wiki-ссылки [[Заголовок|Подпись]] -> Подпись, [[Заголовок]] -> Заголовок
     .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2")
     .replace(/\[\[([^\]]+)\]\]/g, "$1")
-    // Markdown-ссылки [текст](url) -> текст
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/gi, "$1")
+    // Автолинк <https://…> -> голый URL, его подхватит линкификация
+    .replace(/<(https?:\/\/[^>\s]+)>/gi, "$1")
+    // Markdown-ссылки: в сегментном превью сохраняем [текст](url),
+    // чтобы подпись осталась кликабельной; в обычном тексте — только текст.
+    // Относительные адреса ссылкой не делаем, показываем подпись.
+    .replace(
+      /\[([^\]]+)\]\(\s*([^\s)]+)(?:\s+"[^"]*")?\s*\)/g,
+      (_all, label: string, href: string) =>
+        keepLinks && linkHref(href) ? `[${label}](${href})` : label
+    )
     // Код-блоки (убираем тройные бэктики)
     .replace(/^\s*```[^\n]*$/gm, "")
     // Заголовки
@@ -130,9 +135,75 @@ export function noteExcerpt(
     // Схлопнуть лишние пустые строки
     .replace(/\n{3,}/g, "\n\n")
     .trim()
+}
 
+export function noteExcerpt(
+  body: string,
+  maxLength = 260,
+  skipFirstLine = false
+): string {
+  if (!body) return ""
+  const source = skipFirstLine
+    ? body.split("\n").slice(1).join("\n")
+    : body
+  if (!source.trim()) return ""
+  const cleaned = cleanPreviewText(source, false)
   if (cleaned.length <= maxLength) return cleaned
   return cleaned.slice(0, maxLength).trimEnd() + "…"
+}
+
+/**
+ * То же превью, но сегментами текст/ссылка: все URL кликабельны,
+ * markdown-подпись ведёт на свой адрес, href не теряется при обрезке.
+ */
+export function noteExcerptSegments(
+  body: string,
+  maxLength = 260,
+  skipFirstLine = false
+): PreviewSegment[] {
+  if (!body) return []
+  const source = skipFirstLine
+    ? body.split("\n").slice(1).join("\n")
+    : body
+  if (!source.trim()) return []
+  const cleaned = cleanPreviewText(source, true)
+  if (!cleaned) return []
+  return truncateSegments(linkifyText(cleaned), maxLength)
+}
+
+/**
+ * Заголовок карточки сегментами: ссылка в заголовке (в том числе
+ * заголовок-URL из первой строки тела) кликабельна целиком, даже
+ * если видимая подпись обрезана до 70 символов.
+ */
+export function noteTitleSegments(note: Note): PreviewSegment[] {
+  if (note.title.trim()) {
+    return truncateSegments(linkifyText(note.title.trim()), 70)
+  }
+  for (const line of note.body.split("\n")) {
+    const cleaned = line
+      .replace(/!?\[[^\]]*\]\(muninn-img:[^)]+\)/gi, "")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_all, alt: string) =>
+        /^(image|photo|picture|img|фото|картинка|изображение)$/i.test(alt.trim())
+          ? ""
+          : alt)
+      .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2")
+      .replace(/\[\[([^\]]+)\]\]/g, "$1")
+      .replace(/<(https?:\/\/[^>\s]+)>/gi, "$1")
+      .replace(
+        /\[([^\]]+)\]\(\s*([^\s)]+)(?:\s+"[^"]*")?\s*\)/g,
+        (_all, label: string, href: string) =>
+          linkHref(href) ? `[${label}](${href})` : label
+      )
+      .replace(/^\s{0,3}#{1,6}\s+/, "")
+      .trim()
+    if (!cleaned) continue
+    const segments = linkifyText(cleaned)
+    if (segments.some(s => s.text.trim())) {
+      return truncateSegments(segments, 70)
+    }
+  }
+  return [{ type: "text", text: "Без названия" }]
 }
 
 export function noteTaskProgress(note: Pick<Note, "id" | "body">): {

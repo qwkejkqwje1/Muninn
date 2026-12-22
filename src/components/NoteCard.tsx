@@ -10,36 +10,43 @@ import {
   RotateCcw,
   Trash2
 } from "lucide-react"
-import { noteTitle, tasksFromNote, type Note } from "../core/models"
+import { tasksFromNote, type Note } from "../core/models"
 import {
   formatNoteDateTime,
-  noteExcerpt
+  noteExcerptSegments,
+  noteTitleSegments,
+  type PreviewSegment
 } from "../core/note-display"
+import { linkifyText } from "../core/linkify"
 
-const URL_SPLIT = /(https?:\/\/[^\s<>"')]+)/gi
-
-function renderTextWithLinks(text: string) {
-  const parts = text.split(URL_SPLIT)
-  if (parts.length === 1) return text
-  return parts.map((part, i) => {
-    if (/^https?:\/\//i.test(part)) {
-      const label = part.replace(/^https?:\/\/(www\.)?/i, "").slice(0, 42)
-      return (
-        <a
-          key={i}
-          href={part}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="card-inline-link"
-          title={part}
-          onClick={e => e.stopPropagation()}
-        >
-          {label}
-          {part.length > 48 ? "…" : ""}
-        </a>
-      )
+/**
+ * Сегменты превью/заголовка: ссылки кликабельны, открываются в новой
+ * вкладке и не открывают редактор заметки. Голый URL показываем
+ * сокращённо, подпись markdown-ссылки — как написана.
+ */
+function renderSegments(segments: PreviewSegment[]) {
+  return segments.map((segment, i) => {
+    if (segment.type !== "link") {
+      return <span key={i}>{segment.text}</span>
     }
-    return <span key={i}>{part}</span>
+    const bareLabel = segment.text.replace(/^https?:\/\/(www\.)?/i, "")
+    const label = segment.bare
+      ? bareLabel.slice(0, 42) +
+        (bareLabel.length > 42 && segments[i + 1]?.text !== "…" ? "…" : "")
+      : segment.text
+    return (
+      <a
+        key={i}
+        href={segment.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="card-inline-link"
+        title={segment.href}
+        onClick={e => e.stopPropagation()}
+      >
+        {label}
+      </a>
+    )
   })
 }
 
@@ -91,7 +98,7 @@ const NoteCard = memo(function NoteCard({
 }: NoteCardProps) {
   const { title, excerpt, tasks, visibleTasks, hiddenTaskCount, createdLabel, dateTooltip } =
     useMemo(() => {
-      const t = noteTitle(note)
+      const t = noteTitleSegments(note)
       const allTasks = tasksFromNote(note)
       // Показываем до 6 пунктов чеклиста прямо на карточке (сначала открытые)
       const sortedTasks = [
@@ -101,8 +108,8 @@ const NoteCard = memo(function NoteCard({
       const vis = sortedTasks.slice(0, 6)
       const hidden = Math.max(0, sortedTasks.length - vis.length)
       const exc = allTasks.length
-        ? ""
-        : noteExcerpt(
+        ? []
+        : noteExcerptSegments(
             note.body,
             isList ? 180 : 210,
             !note.title.trim()
@@ -173,7 +180,7 @@ const NoteCard = memo(function NoteCard({
         )}
 
         <div className="card-head">
-          <strong className="card-title">{title}</strong>
+          <strong className="card-title">{renderSegments(title)}</strong>
           {note.pinned && <Pin size={13} className="pin-mark" />}
         </div>
 
@@ -192,7 +199,11 @@ const NoteCard = memo(function NoteCard({
                   checked={task.done}
                   onChange={() => onToggleTask(note.id, task.id)}
                 />
-                <span>{task.title || "Без текста"}</span>
+                <span>
+                  {task.title
+                    ? renderSegments(linkifyText(task.title))
+                    : "Без текста"}
+                </span>
               </label>
             ))}
             {hiddenTaskCount > 0 && (
@@ -202,7 +213,9 @@ const NoteCard = memo(function NoteCard({
             )}
           </div>
         ) : (
-          excerpt && <p className="excerpt">{renderTextWithLinks(excerpt)}</p>
+          excerpt.length > 0 && (
+            <p className="excerpt">{renderSegments(excerpt)}</p>
+          )
         )}
 
         {(note.tags.length > 0 || fileCount > 0 || tasks.length > 0) && (

@@ -3,7 +3,9 @@ import { newNote, noteTitle, type Note } from "./models"
 import {
   formatNoteDateTime,
   noteExcerpt,
+  noteExcerptSegments,
   noteTaskProgress,
+  noteTitleSegments,
   sortNotes
 } from "./note-display"
 
@@ -128,6 +130,56 @@ describe("noteExcerpt", () => {
       body: "[image](muninn-img:e7641731-2222-4222-8222-222222222222)"
     })
     expect(noteTitle(onlyImage)).toBe("Без названия")
+  })
+})
+
+describe("card preview link segments", () => {
+  it("title that is a bare URL is one clickable segment with full href", () => {
+    const url = "https://example.com/" + "segment/".repeat(12)
+    const note = makeNote({ title: "", body: url + "\nтекст" })
+    const segments = noteTitleSegments(note)
+    expect(segments[0].type).toBe("link")
+    if (segments[0].type === "link") {
+      expect(segments[0].href).toBe(url)
+      expect(segments[0].text.length).toBeLessThanOrEqual(70)
+    }
+  })
+
+  it("explicit title with a domain without scheme is clickable", () => {
+    const note = makeNote({ title: "Купить на example.ru/item/42", body: "" })
+    const found = noteTitleSegments(note).filter(s => s.type === "link")
+    expect(found).toEqual([
+      {
+        type: "link",
+        text: "example.ru/item/42",
+        href: "https://example.ru/item/42",
+        bare: true
+      }
+    ])
+  })
+
+  it("excerpt segments keep markdown label links and bare domains", () => {
+    const body = [
+      "Читать [статью](https://example.com/post)",
+      "зеркало www.example.org/page и example.net/about",
+      "![image](muninn-img:67921b8c-1111-4111-8111-111111111111)"
+    ].join("\n")
+    const segments = noteExcerptSegments(body, 300)
+    const found = segments.filter(s => s.type === "link")
+    expect(found.map(s => [s.text, s.href])).toEqual([
+      ["статью", "https://example.com/post"],
+      ["www.example.org/page", "https://www.example.org/page"],
+      ["example.net/about", "https://example.net/about"]
+    ])
+    expect(segments.map(s => s.text).join("")).not.toContain("muninn-img:")
+  })
+
+  it("excerpt truncation does not break a link href", () => {
+    const url = "https://example.com/" + "x".repeat(120)
+    const segments = noteExcerptSegments("Начало " + url, 40)
+    const found = segments.filter(s => s.type === "link")
+    expect(found).toHaveLength(1)
+    if (found[0].type === "link") expect(found[0].href).toBe(url)
   })
 })
 
