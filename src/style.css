@@ -1195,11 +1195,11 @@ progress {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-.color-amber { border-top: 3px solid #e8b042; }
-.color-green { border-top: 3px solid #3ec48c; }
-.color-blue { border-top: 3px solid #4d97f5; }
-.color-violet { border-top: 3px solid #9874f5; }
-.color-rose { border-top: 3px solid #e86c8f; }
+.color-amber { --note: #e8b042; }
+.color-green { --note: #3ec48c; }
+.color-blue { --note: #4d97f5; }
+.color-violet { --note: #9874f5; }
+.color-rose { --note: #e86c8f; }
 
 .card-image-button {
   position: relative;
@@ -2830,10 +2830,13 @@ progress {
 
 /* Окно заметки: блоки не сжимаются, мелкие картинки не растягиваются. */
 .editor-canvas > * { flex-shrink: 0; }
-.images .image-wrap.is-large .image-open { display: flex; justify-content: center; }
-.images .image-wrap.is-large .image-open img {
-  width: auto; height: auto; max-width: 100%; max-height: min(360px, 45dvh); object-fit: contain;
-}
+/* Крупная картинка как в Keep: во всю ширину окна, окно уже. */
+.editor:has(.image-wrap.is-large) { max-width: 620px; }
+.images:has(> .is-large) { margin: -20px calc(-1 * clamp(18px, 4vw, 48px)) 16px; }
+.images .image-wrap.is-large { max-height: none; height: auto; border-radius: 0; }
+.images .image-wrap.is-large .image-open { display: flex; justify-content: center; width: 100%; height: auto; max-height: none; }
+.images .image-wrap.is-large .image-open img { width: 100%; height: auto; max-height: none; object-fit: contain; border-radius: 0; }
+.images .image-wrap.is-large .image-open img.is-small { width: auto; max-width: 100%; }
 .image-size { opacity: 0; transition: opacity .15s; }
 .image-wrap:hover .image-size { opacity: 1; }
 .markdown-editor .cm-gutters { background: transparent; border: none; opacity: 0; }
@@ -2882,4 +2885,39 @@ progress {
 @media (min-width: 901px) {
   .rail.is-mini .rail-cloud-btn { display: none; }
   .rail.is-mini .rail-footer-row { flex-direction: column; }
+}
+
+.card { touch-action: pan-y; }
+@media (max-width: 640px) { .images:has(> .is-large) { margin: -14px -14px 14px; } }
+
+/* Заметка окрашивается целиком, в ленте и в редакторе. */
+.card:is(.color-amber, .color-green, .color-blue, .color-violet, .color-rose),
+.editor:is(.color-amber, .color-green, .color-blue, .color-violet, .color-rose) {
+  background-color: color-mix(in srgb, var(--note) 24%, var(--surface));
+  border-color: color-mix(in srgb, var(--note) 55%, transparent);
+}
+.editor:is([class*="color-"]):not(.color-default) .editor-topbar { background: transparent; }
+.card[class*="pattern-"], .editor[class*="pattern-"] { --ink: color-mix(in srgb, var(--text) 11%, transparent); }
+.card.pattern-dots, .editor.pattern-dots { background-image: radial-gradient(var(--ink) 1.5px, transparent 1.6px); background-size: 16px 16px; }
+.card.pattern-lines, .editor.pattern-lines { background-image: repeating-linear-gradient(transparent 0 23px, var(--ink) 23px 24px); }
+.card.pattern-grid, .editor.pattern-grid { background-image: linear-gradient(var(--ink) 1px, transparent 1px), linear-gradient(90deg, var(--ink) 1px, transparent 1px); background-size: 22px 22px; }
+.card.pattern-diagonal, .editor.pattern-diagonal { background-image: repeating-linear-gradient(45deg, transparent 0 11px, var(--ink) 11px 12px); }
+.card.pattern-waves, .editor.pattern-waves { background-image: repeating-radial-gradient(circle at 100% 0, transparent 0 22px, var(--ink) 22px 23px); }
+
+.section-row { position: relative; flex-wrap: wrap; }
+.section-icon { display: inline-flex; cursor: pointer; border-radius: 5px; padding: 2px; }
+.section-icon:hover { background: var(--active); }
+.section-sort { font-size: 11.5px; color: var(--muted); padding: 2px 8px; text-align: start; }
+.icon-picker { flex-basis: 100%; display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; padding: 6px 0; }
+.icon-picker button { padding: 5px 0; border-radius: 6px; }
+.icon-picker button:hover { background: var(--active); }
+@media (min-width: 901px) {
+  .rail.is-mini > .section-list { display: flex; }
+  .rail.is-mini .section-row { padding-inline-start: 0 !important; justify-content: center; }
+  .rail.is-mini .section-row-btn, .rail.is-mini .section-row > button:first-child { justify-content: center; }
+  .rail.is-mini .section-row-name, .rail.is-mini .section-row .rail-count, .rail.is-mini .section-pin-btn,
+  .rail.is-mini .section-sort, .rail.is-mini .icon-picker, .rail.is-mini .rail-footer-row,
+  .rail.is-mini .rail-search-btn kbd { display: none; }
+  .rail.is-mini .rail-search-btn { padding-inline: 0; }
+  .rail.is-mini .rail-search-btn span { font-size: 0; }
 }

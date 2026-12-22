@@ -17,6 +17,11 @@ export default defineConfig({
         id: "/",
         start_url: "/",
         scope: "/",
+        shortcuts: [
+          { name: "Новая заметка", url: "/?action=new" },
+          { name: "Заметка дня", url: "/?action=daily" },
+          { name: "Задачи", url: "/?action=tasks" }
+        ],
         share_target: {
           action: "/",
           method: "GET",

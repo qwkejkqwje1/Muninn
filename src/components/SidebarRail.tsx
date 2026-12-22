@@ -21,6 +21,8 @@ export function SidebarRail({
   folderTree,
   moveToFolder,
   dropFolder,
+  sectionPrefs,
+  setSectionPrefs,
   folder,
   foldersOpen,
   go,
@@ -191,6 +193,8 @@ export function SidebarRail({
             }}
             onTogglePin={togglePinSection}
             onDropNote={assignNoteToSection}
+            prefs={sectionPrefs}
+            onPrefs={setSectionPrefs}
           />
         )}
 

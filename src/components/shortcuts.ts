@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 
 type Toggle = (update: (v: boolean) => boolean) => void
 
@@ -55,5 +55,52 @@ export function useListKeys() {
     }
     addEventListener("keydown", key)
     return () => removeEventListener("keydown", key)
+  }, [])
+}
+
+// Свайп по карточке: вправо — в архив, влево — в корзину.
+export function useCardSwipe(act: (id: string, action: "archive" | "trash") => void) {
+  const latest = useRef(act)
+  latest.current = act
+  useEffect(() => {
+    let card: HTMLElement | null = null
+    let id = "", x = 0, y = 0, dx = 0
+    const reset = () => {
+      if (card) card.style.transform = card.style.opacity = ""
+      card = null
+    }
+    const down = (e: TouchEvent) => {
+      reset()
+      const main = (e.target as Element).closest?.<HTMLElement>("[data-card]")
+      const t = e.touches[0]
+      if (!main || e.touches.length > 1 || t.clientX < 28) return
+      card = main.parentElement
+      id = main.dataset.noteId!
+      x = t.clientX; y = t.clientY; dx = 0
+    }
+    const move = (e: TouchEvent) => {
+      if (!card) return
+      dx = e.touches[0].clientX - x
+      // Вертикальная прокрутка важнее свайпа.
+      if (Math.abs(e.touches[0].clientY - y) > 40) return reset()
+      if (Math.abs(dx) > 20) {
+        card.style.transform = `translateX(${dx}px)`
+        card.style.opacity = String(Math.max(0.3, 1 - Math.abs(dx) / 300))
+      }
+    }
+    const up = () => {
+      if (card && Math.abs(dx) > 110) latest.current(id, dx > 0 ? "archive" : "trash")
+      reset()
+    }
+    addEventListener("touchstart", down, { passive: true })
+    addEventListener("touchmove", move, { passive: true })
+    addEventListener("touchend", up)
+    addEventListener("touchcancel", reset)
+    return () => {
+      removeEventListener("touchstart", down)
+      removeEventListener("touchmove", move)
+      removeEventListener("touchend", up)
+      removeEventListener("touchcancel", reset)
+    }
   }, [])
 }

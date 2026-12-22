@@ -71,6 +71,8 @@ export const noteSchema = z.object({
   pinned: z.boolean(),
   archived: z.boolean(),
   deleted: z.boolean(),
+  pattern: z.enum(["dots", "lines", "grid", "diagonal", "waves"]).optional(),
+  remindAt: z.number().int().positive().optional(),
   created: z.number().int().nonnegative(),
   updated: z.number().int().nonnegative()
 })
@@ -99,7 +101,11 @@ export const vaultSchema = z.object({
   notes: z.array(noteSchema).max(20000),
   folders: z.array(folderMetaSchema).max(3000).default([]),
   inboxKey: inboxKeySchema.optional(),
-  searches: z.array(z.string().max(300)).max(30).optional()
+  searches: z.array(z.string().max(300)).max(30).optional(),
+  sectionPrefs: z.object({
+    order: z.array(z.string()).max(2000).optional(),
+    icons: z.record(z.string(), z.string().max(30)).optional()
+  }).optional()
 })
 
 export type FolderEntry = z.infer<typeof folderMetaSchema>

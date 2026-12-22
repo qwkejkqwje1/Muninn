@@ -145,6 +145,7 @@ const NoteCard = memo(function NoteCard({
       className={
         "card color-" +
         note.color +
+        (note.pattern ? " pattern-" + note.pattern : "") +
         (isList ? " card-list" : "") +
         (selectMode && selected ? " card-selected" : "")
       }
@@ -163,6 +164,7 @@ const NoteCard = memo(function NoteCard({
         tabIndex={0}
         className="card-main"
         data-card
+        data-note-id={note.id}
         aria-pressed={selectMode ? selected : undefined}
         onKeyDown={e => {
           if (e.key === "Enter" || e.key === " ") {

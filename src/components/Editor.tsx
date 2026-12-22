@@ -1,3 +1,4 @@
+import { ReminderField } from "./reminders"
 import { WikiHover } from "./WikiHover"
 import { hasMention, linkMention, remarkCallouts } from "../core/obsidian"
 import {
@@ -634,7 +635,8 @@ export default function Editor({
 
   const editorContent = (
     <section
-      className={"editor" + (inline ? " editor-inline" : "")}
+      className={"editor" + (inline ? " editor-inline" : "") +
+        " color-" + draft.color + (draft.pattern ? " pattern-" + draft.pattern : "")}
       onPaste={e => {
         const files = [...e.clipboardData.files]
           .filter(f => f.type.startsWith("image/"))
@@ -789,6 +791,7 @@ export default function Editor({
               Изм. {formatNoteDateTime(draft.updated, new Date(), true)}
             </span>
           )}
+          <ReminderField note={draft} onChange={remindAt => update({ remindAt })} />
           <label className="editor-prop editor-prop-input">
             <Folder size={13} />
             <input
@@ -1112,6 +1115,21 @@ export default function Editor({
               />
             ))}
           </div>
+          <select
+            aria-label="Рисунок фона"
+            title="Рисунок фона"
+            value={draft.pattern ?? ""}
+            onChange={e => update({
+              pattern: (e.target.value || undefined) as Note["pattern"]
+            })}
+          >
+            <option value="">Без рисунка</option>
+            <option value="dots">Точки</option>
+            <option value="lines">Линейка</option>
+            <option value="grid">Клетка</option>
+            <option value="diagonal">Штриховка</option>
+            <option value="waves">Круги</option>
+          </select>
           <details className="editor-more">
             <summary aria-label="Ещё действия" title="Ещё">⋯</summary>
             <div className="editor-more-menu">
@@ -1302,6 +1320,8 @@ function EditorImage({
       >
         {large && result.full?.data
           ? <img
+              onLoad={e => e.currentTarget.classList.toggle(
+                "is-small", e.currentTarget.naturalWidth < 400)}
               src={`data:${image.type};base64,${result.full.data}`}
               alt={image.name}
             />

@@ -1,4 +1,6 @@
-import { useListKeys, useRailGestures } from "./components/shortcuts"
+import { useHashRoute } from "./components/use-hash-route"
+import { useReminders } from "./components/reminders"
+import { useCardSwipe, useListKeys, useRailGestures } from "./components/shortcuts"
 import { SavedSearches } from "./components/SavedSearches"
 import { useOcrIndex } from "./core/use-ocr-index"
 import { TaskCalendar } from "./components/TaskCalendar"
@@ -906,6 +908,11 @@ function Workspace({
     )
   }, [editor])
 
+  useHashRoute(page, folder, (p, f) => {
+    go(p as Page)
+    setFolder(f)
+  })
+
   function go(p: Page) {
     setPage(p)
     setFolder("")
@@ -1487,23 +1494,6 @@ function Workspace({
   // Переименование заметки вместе с обновлением [[ссылок]] в
   // других заметках — одним change(), чтобы синхронизация
   // Huginn видела одно атомарное изменение.
-  async function saveWithRename(
-    n: Note,
-    renamed: { id: string; body: string }[]
-  ) {
-    const bodies = new Map(renamed.map(item => [item.id, item.body]))
-    await change(v => ({
-      ...v,
-      notes: v.notes.map(x => {
-        if (x.id === n.id) return n
-        const body = bodies.get(x.id)
-        return body === undefined
-          ? x
-          : { ...x, body, updated: Date.now() }
-      })
-    }))
-  }
-
   async function putNow(n: Note) {
     run(put(n))
   }
@@ -1527,6 +1517,23 @@ function Workspace({
     const target = parent + "/" + path.split("/").pop()!
     folderOp(v => moveFolderInto(v, path, parent))
     followFolder(path, target)
+  }
+
+  async function saveWithRename(
+    n: Note,
+    renamed: { id: string; body: string }[]
+  ) {
+    const bodies = new Map(renamed.map(item => [item.id, item.body]))
+    await change(v => ({
+      ...v,
+      notes: v.notes.map(x => {
+        if (x.id === n.id) return n
+        const body = bodies.get(x.id)
+        return body === undefined
+          ? x
+          : { ...x, body, updated: Date.now() }
+      })
+    }))
   }
 
   function patch(n: Note, update: Partial<Note>) {
@@ -2273,6 +2280,27 @@ function Workspace({
   // пробивали React.memo NoteCard, и каждое изменение (удаление
   // одной заметки) перерисовывало все ~120 видимых карточек.
   const cardHandlersRef = useRef<any>(null)
+  useCardSwipe((id, action) => {
+    const note = notesById.get(id)
+    if (!note || note.deleted) return
+    cardHandlersRef.current[action](note)
+    if (action === "archive") {
+      setToast({ text: note.archived ? "Возвращено из архива" : "Заметка в архиве",
+        undo: () => patch({ ...note, archived: !note.archived }, { archived: note.archived }) })
+    }
+  })
+  useReminders(vault.notes, note =>
+    setToast({ text: "⏰ " + (note.title || "Напоминание"), note }))
+
+  // Быстрые действия со значка приложения.
+  useEffect(() => {
+    const action = new URLSearchParams(location.search).get("action")
+    if (!action) return
+    history.replaceState(null, "", location.pathname + location.hash)
+    if (action === "new") create()
+    else if (action === "daily") openDaily()
+    else if (action === "tasks") go("tasks")
+  }, [])
   cardHandlersRef.current = {
     open: (note: Note, shiftKey: boolean) => {
       if (!selectMode) openNote(note)
@@ -2690,6 +2718,14 @@ function Workspace({
   create={create}
   createFromTemplate={createFromTemplate}
   drawer={drawer}
+  mini={railMini}
+  toggleMini={() => setRailMini(v => !v)}
+  folderTree={folderTree}
+  moveToFolder={moveToFolder}
+  dropFolder={dropFolder}
+  sectionPrefs={vault.sectionPrefs}
+  setSectionPrefs={(sectionPrefs: Vault["sectionPrefs"]) =>
+    void change(v => ({ ...v, sectionPrefs })).catch(() => {})}
   folder={folder}
   foldersOpen={foldersOpen}
   go={go}
@@ -2711,11 +2747,6 @@ function Workspace({
   templateMenu={templateMenu}
   togglePinSection={togglePinSection}
   vault={vault}
-  mini={railMini}
-  toggleMini={() => setRailMini(v => !v)}
-  folderTree={folderTree}
-  moveToFolder={moveToFolder}
-  dropFolder={dropFolder}
 />
 
       {/* ── Основная рабочая область ── */}
@@ -2801,7 +2832,7 @@ function Workspace({
                 <div className="pane-quick-add">
                   <span className="filter-chip">
                     <Folder size={12} />
-                    {folder}
+                    {folder === "__inbox__" ? "Входящие" : folder}
                     <button type="button" onClick={() => setFolder("")}>
                       <X size={12} />
                     </button>
@@ -3527,6 +3558,9 @@ function Workspace({
       {toast && (
         <div className="toast" role="status">
           <span>{toast.text}</span>
+          {toast.undo && (
+            <button onClick={() => { toast.undo!(); setToast(null) }}>Вернуть</button>
+          )}
           {toast.note && (
             <button
               onClick={() => {
@@ -3536,9 +3570,6 @@ function Workspace({
             >
               Открыть
             </button>
-          )}
-          {toast.undo && (
-            <button onClick={() => { toast.undo!(); setToast(null) }}>Вернуть</button>
           )}
           <button onClick={() => setToast(null)} aria-label="Закрыть">×</button>
         </div>
