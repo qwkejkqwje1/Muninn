@@ -22,6 +22,8 @@ export function TasksView({
   setInlineTaskDraft,
   setQuick,
   setShowDoneTasks,
+  setShowImportChecklists,
+  showImportChecklists,
   setTaskFilter,
   setTasksView,
   showDoneTasks,
@@ -124,6 +126,22 @@ export function TasksView({
                       </button>
                     </div>
                   </div>
+
+                  <label className="muted" style={{ display: "block", margin: "0 0 10px" }}>
+                    <input
+                      type="checkbox"
+                      checked={showImportChecklists}
+                      onChange={e => setShowImportChecklists(e.target.checked)}
+                    />{" "}
+                    Показывать чек-листы из импорта в задачах
+                    <span style={{ display: "block", fontSize: 12.5 }}>
+                      По умолчанию чекбоксы заметок из «Импорт» и «Шаблоны» —
+                      просто списки внутри заметок и в задачи не попадают.
+                      Перенос заметки в обычную папку возвращает её пункты
+                      сюда. В виджет Pogodel чек-листы импорта не попадают
+                      никогда, независимо от этого тумблера.
+                    </span>
+                  </label>
 
                   {tasksView !== "list" ? (
                     <section className="panel">

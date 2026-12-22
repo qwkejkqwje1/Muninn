@@ -330,6 +330,27 @@ export function stripTaskMarkers(body: string): string {
   return lines.join("\n")
 }
 
+// Задачи vs чек-листы (0.6.40): чекбоксы заметок из «Импорт»,
+// «Импорт/*» (чек-листы Google Keep и прочих импортов) и «Шаблоны»
+// не попадают в «Задачи» — это списки внутри заметок, а не дела.
+// Данные не трогаем: перенос заметки в обычную папку возвращает
+// её пункты в задачи, а тумблер в UI задач показывает их обратно.
+export function isChecklistFolder(folder: string): boolean {
+  const clean = (folder || "").trim().replace(/^\/+|\/+$/g, "")
+  return clean === "Импорт" ||
+    clean.startsWith("Импорт/") ||
+    clean === "Шаблоны"
+}
+
+export function notesForTasks<T extends { folder: string }>(
+  notes: T[],
+  includeChecklists: boolean
+): T[] {
+  return includeChecklists
+    ? notes
+    : notes.filter(note => !isChecklistFolder(note.folder))
+}
+
 export interface TaskGroups {
   overdue: Task[]
   today: Task[]

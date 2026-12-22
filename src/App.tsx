@@ -59,6 +59,7 @@ import { type Session, type Envelope, encryptVault, rekeyEnvelope, rotateVaultKe
 import {
   SEALED_PREFIX,
   generateInboxKeyPair,
+  rewrapInboxKeyPair,
   unsealInboxPayload
 } from "./core/inbox-crypto"
 
@@ -94,7 +95,7 @@ import {
   markDeviceRegistered,
   shouldRegisterDevice
 } from "./core/devices"
-import { appendTaskToBody, deleteTask as deleteTaskBody, formatRepeatLabel, groupTasks, markTasks, rescheduleOverdueInNote, toggleTask as toggleTaskBody, updateTask as updateTaskBody, type TaskPatch } from "./core/tasks"
+import { appendTaskToBody, deleteTask as deleteTaskBody, formatRepeatLabel, groupTasks, isChecklistFolder, markTasks, notesForTasks, rescheduleOverdueInNote, toggleTask as toggleTaskBody, updateTask as updateTaskBody, type TaskPatch } from "./core/tasks"
 
 import BackendsPanel from "./components/BackendsPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
@@ -148,6 +149,7 @@ import { useNoteSelection, updateSelectedNotes } from "./core/organization/selec
 import {
   backup,
   backupChunkedZip,
+  downloadBlob,
   exportObsidian
 } from "./core/portable"
 
@@ -472,6 +474,14 @@ function Workspace({
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [inlineTaskDraft, setInlineTaskDraft] = useState<Record<string, string>>({})
   const [showDoneTasks, setShowDoneTasks] = useState(false)
+  // Чек-листы импорта/шаблонов в задачах: по умолчанию скрыты.
+  const [showImportChecklists, setShowImportChecklists] = useState(
+    () => localStorage.getItem("muninn.showImportChecklists") === "1"
+  )
+  useEffect(() => {
+    localStorage.setItem(
+      "muninn.showImportChecklists", showImportChecklists ? "1" : "0")
+  }, [showImportChecklists])
   const [visibleCount, setVisibleCount] = useState(120)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")
@@ -678,13 +688,14 @@ function Workspace({
   const tasks = useMemo(() => {
     // Сортируем заметки по дате создания (сначала новые), сохраняя
     // точный порядок строк внутри каждого чеклиста (например, из Keep).
-    const ordered = sortNotes(active, {
-      field: "created",
-      dir: "desc",
-      pinnedFirst: true
-    })
+    const ordered = sortNotes(
+      notesForTasks(active, showImportChecklists), {
+        field: "created",
+        dir: "desc",
+        pinnedFirst: true
+      })
     return ordered.flatMap(tasksFromNote)
-  }, [active])
+  }, [active, showImportChecklists])
 
   const openTasks = useMemo(
     () => tasks.filter(t => !t.done),

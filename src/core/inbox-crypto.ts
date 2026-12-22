@@ -80,6 +80,44 @@ export async function generateInboxKeyPair(
   }
 }
 
+// Переобёртка приватного ключа Inbox при полной ротации vaultKey
+// (0.6.40): раньше wrappedPrivate оставался зашифрован старым
+// ключом и после ротации sealed-записи переставали открываться.
+export async function rewrapInboxKeyPair(
+  oldVaultKey: CryptoKey,
+  newVaultKey: CryptoKey,
+  pair: InboxKeyPair
+): Promise<InboxKeyPair> {
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: bytes64(pair.wrappedPrivate.iv),
+        additionalData: PRIV_AAD,
+        tagLength: 128
+      },
+      oldVaultKey,
+      bytes64(pair.wrappedPrivate.cipher)
+    )
+  )
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const cipher = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: PRIV_AAD, tagLength: 128 },
+        newVaultKey,
+        pkcs8
+      )
+    )
+    return {
+      publicPem: pair.publicPem,
+      wrappedPrivate: { iv: base64(iv), cipher: base64(cipher) }
+    }
+  } finally {
+    pkcs8.fill(0)
+  }
+}
+
 export async function sealInboxPayload(
   publicPem: string,
   payload: SealedInboxData
