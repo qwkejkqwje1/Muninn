@@ -75,6 +75,7 @@ interface Manifest {
   vaultId: string
   generation: number
   inboxKey?: Vault["inboxKey"]
+  searches?: string[]
   notes: {
     id: string
     objectId: string
@@ -523,6 +524,7 @@ export async function persistV2(
     ...(Object.keys(history).length ? { history } : {}),
     ...(vault.folders.length ? { folders: vault.folders } : {}),
     ...(vault.inboxKey ? { inboxKey: vault.inboxKey } : {}),
+    ...(vault.searches?.length ? { searches: vault.searches } : {}),
     ...(deviceId ? { deviceId } : {})
   }
   const manifestId = crypto.randomUUID()
@@ -743,7 +745,8 @@ export async function loadRemoteState(
     vault: vaultSchema.parse({
       schemaVersion: 1, id: manifest.vaultId, notes,
       folders: manifest.folders ?? [],
-      ...(manifest.inboxKey ? { inboxKey: manifest.inboxKey } : {})
+      ...(manifest.inboxKey ? { inboxKey: manifest.inboxKey } : {}),
+      ...(manifest.searches ? { searches: manifest.searches } : {})
     }),
     state: {
       manifestId: head.manifestId,

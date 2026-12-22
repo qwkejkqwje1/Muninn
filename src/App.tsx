@@ -1,3 +1,4 @@
+import { SavedSearches } from "./components/SavedSearches"
 import { useOcrIndex } from "./core/use-ocr-index"
 import { TaskCalendar } from "./components/TaskCalendar"
 import { TasksView } from "./components/TasksView"
@@ -1109,7 +1110,11 @@ function Workspace({
               ...vaultToSave,
               notes: result.merged,
               folders: mergeFolderMeta(
-                vaultToSave.folders, remote.vault.folders)
+                vaultToSave.folders, remote.vault.folders),
+              searches: [...new Set([
+                ...(vaultToSave.searches ?? []),
+                ...(remote.vault.searches ?? [])
+              ])].slice(0, 30)
             }
             base = {
               ...base,
@@ -2580,6 +2585,13 @@ function Workspace({
           <span>Не открылись заметки: {session.v2.damaged.length}. Ссылки на них сохранены, в экспорт и копию они не попадут.</span>
         </div>
       )}
+      <SavedSearches
+        searches={vault.searches ?? []}
+        query={query}
+        onPick={setQuery}
+        onChange={searches => void change(v => ({ ...v, searches })).catch(() => {})}
+      />
+
       {pendingOffer > 0 && (
         <div className="sync-banner">
           <span>Неотправленные изменения с прошлого запуска: {pendingOffer}.</span>

@@ -79,7 +79,7 @@ describe(".muninn.zip chunked E2EE backup round-trip", () => {
         size: 8
       }
     ]
-    const hydrated = { ...session.vault, notes: [note] }
+    const hydrated = { ...session.vault, notes: [note], searches: ["#работа чек"] }
 
     const zipBytes = await buildChunkedZipBytes(session, hydrated)
     const restored = await restoreChunkedZip(zipBytes, password)
@@ -89,5 +89,6 @@ describe(".muninn.zip chunked E2EE backup round-trip", () => {
     expect(restored.vault.notes[0].title).toBe("Тест бэкапа")
     expect(restored.vault.notes[0].body).toBe("Секретный текст заметки")
     expect(restored.vault.notes[0].images[0].data).toBe(note.images[0].data)
+    expect(restored.vault.searches).toEqual(["#работа чек"])
   })
 })

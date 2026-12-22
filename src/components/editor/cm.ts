@@ -232,6 +232,11 @@ export function mount(
         syntax(0, heading.prefix)
       }
 
+      const callout = /^>\s*\[!(\w+)\]/.exec(text)
+      if (callout) {
+        lineClass("cm-callout cm-callout-" + callout[1].toLowerCase())
+      }
+
       if (text.startsWith("> ")) {
         lineClass("cm-quote")
         syntax(0, 2)

@@ -71,6 +71,11 @@ export async function buildChunkedZipBytes(
 
   files["folders.bin"] = await encryptObject(
     session.key, "folders", "backup", enc.encode(JSON.stringify(hydratedVault.folders)))
+  if (hydratedVault.searches?.length) {
+    files["searches.bin"] = await encryptObject(
+      session.key, "searches", "backup",
+      enc.encode(JSON.stringify(hydratedVault.searches)))
+  }
 
   for (const note of hydratedVault.notes) {
     const cleanNote = {
@@ -190,11 +195,18 @@ export async function restoreChunkedZip(
         unlocked.key, "folders", "backup", entries["folders.bin"])))
     : meta.folders
 
+  const searches = entries["searches.bin"]
+    ? JSON.parse(dec.decode(await decryptObject(
+        unlocked.key, "searches", "backup", entries["searches.bin"])))
+    : undefined
+
   const vault = vaultSchema.parse({
     schemaVersion: 1,
     id: meta.vaultId || header.vaultId,
     notes,
-    folders: folders ?? []
+    folders: folders ?? [],
+    ...(Array.isArray(searches) && searches.length
+      ? { searches: searches.slice(0, 30) } : {})
   })
 
   return {

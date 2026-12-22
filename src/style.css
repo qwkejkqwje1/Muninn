@@ -2841,3 +2841,13 @@ progress {
 .gallery-text { position: absolute; z-index: 3; left: 16px; right: 16px; bottom: 16px; max-width: 700px; margin: auto; display: flex; flex-wrap: wrap; gap: 8px; }
 .gallery-text textarea { width: 100%; height: 30dvh; padding: 10px; border-radius: 8px; background: var(--surface); color: var(--text); }
 .gallery-text button { color: #fff; background: rgba(255, 255, 255, .18); }
+
+.wiki-hover { position: fixed; z-index: 150; width: 320px; max-height: 200px; overflow: hidden; padding: 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border-strong); pointer-events: none; white-space: pre-wrap; font-size: 13px; }
+.markdown blockquote.callout, .cm-callout { --c: #4c8dd6; border-left: 3px solid var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); padding-left: 12px; }
+.markdown blockquote.callout { color: var(--text); border-radius: 6px; padding: 4px 12px; }
+.callout-warning, .cm-callout-warning { --c: #d99a2b !important; }
+.callout-danger, .cm-callout-danger { --c: #d6544c !important; }
+.callout-tip, .cm-callout-tip { --c: #3fa66a !important; }
+.saved-searches { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.saved-searches span { display: inline-flex; border: 1px solid var(--border); border-radius: 14px; }
+.saved-searches button { padding: 3px 9px; font-size: 12.5px; }

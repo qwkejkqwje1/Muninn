@@ -1,3 +1,5 @@
+import { WikiHover } from "./WikiHover"
+import { hasMention, linkMention, remarkCallouts } from "../core/obsidian"
 import {
   useCallback,
   useEffect,
@@ -463,6 +465,11 @@ export default function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notes, draft.id, draft.title])
 
+  const mentions = useMemo(
+    () => notes.filter(n => n.id !== draft.id && !n.deleted &&
+      hasMention(n.body, draft.title)),
+    [notes, draft.id, draft.title])
+
   const backlinks = useMemo(() => {
     const entries = linkIndex.backlinks.get(draft.id)
     if (!entries) return []
@@ -852,7 +859,8 @@ export default function Editor({
               remarkPlugins={[
                 remarkGfm,
                 remarkHighlight,
-                remarkWikiLinks
+                remarkWikiLinks,
+                remarkCallouts
               ]}
               skipHtml
               urlTransform={muninnUrlTransform}
@@ -979,6 +987,28 @@ export default function Editor({
             onOpenImage={idx => setGalleryIndex(idx)}
           />
           </>
+        )}
+
+        <WikiHover notes={notes} />
+
+        {mentions.length > 0 && (
+          <section className="backlinks">
+            <strong>Упоминания без ссылки: {mentions.length}</strong>
+            {mentions.slice(0, 10).map(other => (
+              <div className="row wrap" key={other.id}>
+                <button type="button" onClick={() => onOpenNote(other)}>
+                  {other.title || "Без названия"}
+                </button>
+                <button type="button" onClick={() => void save({
+                  ...other,
+                  body: linkMention(other.body, draft.title.trim()),
+                  updated: Date.now()
+                })}>
+                  Связать
+                </button>
+              </div>
+            ))}
+          </section>
         )}
 
         {(backlinks.length > 0 || outgoingCount > 0 ||
