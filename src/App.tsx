@@ -1,3 +1,4 @@
+import { useListKeys, useRailGestures } from "./components/shortcuts"
 import { SavedSearches } from "./components/SavedSearches"
 import { useOcrIndex } from "./core/use-ocr-index"
 import { TaskCalendar } from "./components/TaskCalendar"
@@ -390,6 +391,12 @@ function Workspace({
   const [templateMenu, setTemplateMenu] = useState(false)
 
   const [drawer, setDrawer] = useState(false)
+  const [railMini, setRailMini] = useState(() => localStorage.getItem("muninn.railMini") === "1")
+  useEffect(() => {
+    localStorage.setItem("muninn.railMini", railMini ? "1" : "0")
+  }, [railMini])
+  useRailGestures(setRailMini, setDrawer)
+  useListKeys()
   const [foldersOpen, setFoldersOpen] = useState(true)
   const [tagsOpen, setTagsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<
@@ -437,7 +444,7 @@ function Workspace({
   const [folderDialog, setFolderDialog] =
     useState<FolderDialogState | null>(null)
   const [toast, setToast] =
-    useState<{ text: string; note?: Note } | null>(null)
+    useState<{ text: string; note?: Note; undo?: () => void } | null>(null)
 
   const [sortField, setSortField] = useState<SortField>(() => {
     const v = localStorage.getItem("muninn.sortField")
@@ -1497,6 +1504,31 @@ function Workspace({
     }))
   }
 
+  async function putNow(n: Note) {
+    run(put(n))
+  }
+
+  async function renameNow(n: Note, renamed: { id: string; body: string }[]) {
+    run(saveWithRename(n, renamed))
+  }
+
+  function moveToFolder(ids: string[], target: string) {
+    // Тянем выбранную заметку: переезжает всё выделение.
+    const all = new Set(ids.some(id => bulk.selected.has(id)) ? [...bulk.selected] : ids)
+    run(change(v => ({
+      ...v,
+      notes: v.notes.map(n => all.has(n.id)
+        ? { ...n, folder: target, updated: Date.now() } : n)
+    })))
+    setToast({ text: `Перемещено в «${target}»: ${all.size}` })
+  }
+
+  function dropFolder(path: string, parent: string) {
+    const target = parent + "/" + path.split("/").pop()!
+    folderOp(v => moveFolderInto(v, path, parent))
+    followFolder(path, target)
+  }
+
   function patch(n: Note, update: Partial<Note>) {
     const contentChanged =
       "title" in update ||
@@ -2252,7 +2284,10 @@ function Workspace({
     setColor: (note: Note, color: Note["color"]) => patch(note, { color }),
     pin: (note: Note) => patch(note, { pinned: !note.pinned }),
     archive: (note: Note) => patch(note, { archived: !note.archived }),
-    trash: (note: Note) => patch(note, { deleted: true }),
+    trash: (note: Note) => {
+      patch(note, { deleted: true })
+      setToast({ text: "Заметка в корзине", undo: () => patch({ ...note, deleted: true }, { deleted: false }) })
+    },
     restore: (note: Note) => patch(note, { deleted: false }),
     deleteForever: (id: string) => {
       if (confirm("Удалить безвозвратно?")) deleteForever(id)
@@ -2676,6 +2711,11 @@ function Workspace({
   templateMenu={templateMenu}
   togglePinSection={togglePinSection}
   vault={vault}
+  mini={railMini}
+  toggleMini={() => setRailMini(v => !v)}
+  folderTree={folderTree}
+  moveToFolder={moveToFolder}
+  dropFolder={dropFolder}
 />
 
       {/* ── Основная рабочая область ── */}
@@ -2886,11 +2926,11 @@ function Workspace({
                   note={editor}
                   exists={notesById.has(editor.id)}
                   close={() => setEditor(null)}
-                  save={put}
+                  save={putNow}
                   notes={vault.notes}
                   onOpenNote={openNote}
                   onCreateNote={createTitled}
-                  saveWithRename={saveWithRename}
+                  saveWithRename={renameNow}
                   onDeleteForever={deleteForever}
                   canBack={navHistory.index > 0}
                   canForward={navHistory.index >= 0 && navHistory.index < navHistory.ids.length - 1}
@@ -3497,6 +3537,9 @@ function Workspace({
               Открыть
             </button>
           )}
+          {toast.undo && (
+            <button onClick={() => { toast.undo!(); setToast(null) }}>Вернуть</button>
+          )}
           <button onClick={() => setToast(null)} aria-label="Закрыть">×</button>
         </div>
       )}
@@ -3585,11 +3628,11 @@ function Workspace({
           note={editor}
           exists={notesById.has(editor.id)}
           close={() => setEditor(null)}
-          save={put}
+          save={putNow}
           notes={vault.notes}
           onOpenNote={openNote}
           onCreateNote={createTitled}
-          saveWithRename={saveWithRename}
+          saveWithRename={renameNow}
           onDeleteForever={deleteForever}
           canBack={navHistory.index > 0}
           canForward={navHistory.index >= 0 && navHistory.index < navHistory.ids.length - 1}

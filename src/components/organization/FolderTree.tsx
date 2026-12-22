@@ -21,6 +21,7 @@ interface FolderTreeProps {
   // Действия над папкой: подпапка, переименование, перенос, цвет,
   // удаление. Без обработчика список остаётся только для просмотра.
   onAction?: (action: FolderAction, node: FolderTreeNode) => void
+  onMoveFolder?: (path: string, parent: string) => void
 }
 
 const ACTIONS: [FolderAction, string][] = [
@@ -62,10 +63,13 @@ export function FolderTree({
   selected,
   onSelect,
   onMoveNotes,
-  onAction
+  onAction,
+  onMoveFolder
 }: FolderTreeProps) {
   const [menu, setMenu] = useState<string | null>(null)
-  const flat = flatten(nodes)
+  const [closed, setClosed] = useState<string[]>([])
+  const flat = flatten(nodes).filter(({ node }) =>
+    !closed.some(path => node.path.startsWith(path + "/")))
 
   function renderRow({ node, depth }: FlatFolder, index: number) {
     const color =
@@ -80,7 +84,20 @@ export function FolderTree({
           data-selected={selected === node.path}
           data-empty={node.empty}
           style={{ paddingInlineStart: 13 + depth * 16 }}
+          title={node.path}
+          draggable={Boolean(onMoveFolder)}
+          onDragStart={event =>
+            event.dataTransfer.setData("application/x-muninn-folder", node.path)}
+          onContextMenu={event => {
+            if (!onAction) return
+            event.preventDefault()
+            setMenu(node.path)
+          }}
           onDragOver={event => {
+            if (onMoveFolder &&
+                event.dataTransfer.types.includes("application/x-muninn-folder")) {
+              event.preventDefault()
+            }
             if (
               onMoveNotes &&
               event.dataTransfer.types.includes("application/x-muninn-notes")
@@ -89,6 +106,15 @@ export function FolderTree({
             }
           }}
           onDrop={event => {
+            const moved = event.dataTransfer.getData("application/x-muninn-folder")
+            if (moved) {
+              event.preventDefault()
+              // Нельзя переносить папку в саму себя или в свою подпапку.
+              if (moved !== node.path && !node.path.startsWith(moved + "/")) {
+                onMoveFolder?.(moved, node.path)
+              }
+              return
+            }
             if (!onMoveNotes) return
             const raw = event.dataTransfer.getData("application/x-muninn-notes")
             if (!raw) return
@@ -108,6 +134,18 @@ export function FolderTree({
             }
           }}
         >
+          {node.children.length > 0 && (
+            <button
+              type="button"
+              className="folder-twist"
+              aria-label={"Свернуть или развернуть " + node.name}
+              aria-expanded={!closed.includes(node.path)}
+              onClick={() => setClosed(list => list.includes(node.path)
+                ? list.filter(p => p !== node.path) : [...list, node.path])}
+            >
+              {closed.includes(node.path) ? "▸" : "▾"}
+            </button>
+          )}
           <button
             type="button"
             className="folder-name"

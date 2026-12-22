@@ -2862,3 +2862,24 @@ progress {
 .saved-searches { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .saved-searches span { display: inline-flex; border: 1px solid var(--border); border-radius: 14px; }
 .saved-searches button { padding: 3px 9px; font-size: 12.5px; }
+
+/* Свёрнутая панель: только значки. */
+.rail { transition: width .18s ease; }
+.rail-collapse { padding: 2px 8px; }
+.folder-twist { padding: 0 3px; }
+[data-card]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (min-width: 901px) {
+  .rail.is-mini { width: 62px; min-width: 62px; overflow-x: hidden; }
+  .rail.is-mini .rail-top { flex-direction: column; gap: 6px; }
+  .rail.is-mini .rail-brand strong, .rail.is-mini .rail-section, .rail.is-mini .rail-count,
+  .rail.is-mini .folder-count, .rail.is-mini .folder-more, .rail.is-mini .folder-twist,
+  .rail.is-mini .folder-name span, .rail.is-mini .rail-icon-bar + * { display: none; }
+  .rail.is-mini .rail-nav button, .rail.is-mini .rail-search-btn { font-size: 0; justify-content: center; }
+  .rail.is-mini .folder-row { padding-inline-start: 0 !important; justify-content: center; }
+  .rail.is-mini .rail-footer, .rail.is-mini .rail-icon-bar { flex-direction: column; }
+  .rail.is-mini > :not(.rail-top, .rail-nav, .rail-search-btn, .rail-folders, .rail-footer) { display: none; }
+}
+@media (min-width: 901px) {
+  .rail.is-mini .rail-cloud-btn { display: none; }
+  .rail.is-mini .rail-footer-row { flex-direction: column; }
+}

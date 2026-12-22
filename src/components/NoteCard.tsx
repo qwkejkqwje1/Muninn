@@ -139,6 +139,7 @@ const NoteCard = memo(function NoteCard({
       draggable
       onDragStart={e => {
         e.dataTransfer.setData("application/x-muninn-note", note.id)
+        e.dataTransfer.setData("application/x-muninn-notes", JSON.stringify([note.id]))
         e.dataTransfer.effectAllowed = "move"
       }}
       className={
@@ -161,6 +162,7 @@ const NoteCard = memo(function NoteCard({
         role="button"
         tabIndex={0}
         className="card-main"
+        data-card
         aria-pressed={selectMode ? selected : undefined}
         onKeyDown={e => {
           if (e.key === "Enter" || e.key === " ") {

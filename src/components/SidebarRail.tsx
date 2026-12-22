@@ -1,3 +1,4 @@
+import { FolderTree } from "./organization/FolderTree"
 import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText } from "lucide-react"
 import SectionList from "./SectionList"
 import { templateNotes } from "../core/templates"
@@ -15,6 +16,11 @@ export function SidebarRail({
   create,
   createFromTemplate,
   drawer,
+  mini,
+  toggleMini,
+  folderTree,
+  moveToFolder,
+  dropFolder,
   folder,
   foldersOpen,
   go,
@@ -38,12 +44,22 @@ export function SidebarRail({
   vault
 }: any) {
   return (
-    <aside className={"rail" + (drawer ? " is-open" : "")}>
+    <aside className={"rail" + (drawer ? " is-open" : "") + (mini ? " is-mini" : "")}>
         <div className="rail-top">
           <div className="rail-brand">
             <RavenLogo size={30} />
             <strong>Muninn</strong>
           </div>
+          <button
+            type="button"
+            className="rail-collapse"
+            title={mini ? "Развернуть панель (Ctrl+\\)" : "Свернуть панель (Ctrl+\\)"}
+            aria-label={mini ? "Развернуть панель" : "Свернуть панель"}
+            aria-expanded={!mini}
+            onClick={toggleMini}
+          >
+            {mini ? "»" : "«"}
+          </button>
           <button
             type="button"
             className="rail-new-btn"
@@ -118,6 +134,20 @@ export function SidebarRail({
           </nav>
         )}
 
+        {folderTree.length > 0 && (
+          <div className="rail-folders">
+            <div className="rail-section"><span>Папки</span></div>
+            <FolderTree
+              nodes={folderTree}
+              selected={folder || null}
+              onSelect={(path: string) => { go("cards"); setFolder(path) }}
+              onMoveNotes={moveToFolder}
+              onMoveFolder={dropFolder}
+              onAction={(mode: string, node: unknown) => setFolderDialog({ mode, node })}
+            />
+          </div>
+        )}
+
         <div className="rail-section">
           <button
             className="rail-section-toggle"
@@ -152,7 +182,7 @@ export function SidebarRail({
 
         {foldersOpen && (
           <SectionList
-            sections={sectionList}
+            sections={sectionList.filter((s: any) => !findNode(folderTree, s.path))}
             inboxCount={inboxCount}
             selected={folder || null}
             onSelect={(path: any) => {
@@ -244,4 +274,12 @@ export function SidebarRail({
         </div>
       </aside>
   )
+}
+
+function findNode(nodes: any[], path: string): any {
+  for (const node of nodes) {
+    const hit = node.path === path ? node : findNode(node.children, path)
+    if (hit) return hit
+  }
+  return null
 }

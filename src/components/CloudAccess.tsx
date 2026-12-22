@@ -219,7 +219,7 @@ export default function CloudAccess({
         </div>
 
         <small>
-          Muninn Cloud · 0.6.39-alpha
+          Muninn Cloud · 0.6.40-alpha
         </small>
       </form>
     </main>
