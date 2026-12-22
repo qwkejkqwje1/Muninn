@@ -1,3 +1,5 @@
+import { TasksView } from "./components/TasksView"
+import { SidebarRail } from "./components/SidebarRail"
 import { backgroundPaused } from "./core/quota"
 import { setThumbKey } from "./core/lazy-thumb"
 import { publishRekey } from "./core/cloud-client"
@@ -10,51 +12,7 @@ import {
   useDeferredValue
 } from "react"
 
-import {
-  Home,
-  LayoutGrid,
-  LayoutList,
-  MessageSquare,
-  ListChecks,
-  Star,
-  Archive,
-  Trash2,
-  Settings,
-  LockKeyhole,
-  Plus,
-  Search,
-  Pin,
-  RotateCcw,
-  Folder,
-  Menu,
-  X,
-  ShieldCheck,
-  Download,
-  Link2,
-  ImagePlus,
-  ClipboardPaste,
-  Waypoints,
-  CalendarDays,
-  LayoutTemplate,
-  Check,
-  CheckSquare,
-  ChevronDown,
-  Clock,
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
-  Image as ImageIcon,
-  Pencil,
-  Repeat,
-  Kanban,
-  Calendar,
-  Palette,
-  Command,
-  KeyRound,
-  SlidersHorizontal,
-  Columns2,
-  FileText,
-  ChevronRight
-} from "lucide-react"
+import { Home, LayoutGrid, MessageSquare, ListChecks, Star, Archive, Trash2, Settings, Plus, Search, Pin, RotateCcw, Folder, Menu, X, Link2, Waypoints, CalendarDays, CheckSquare, Clock, ArrowDownWideNarrow, ArrowUpNarrowWide, Image as ImageIcon, Pencil, Repeat, Command, SlidersHorizontal, Columns2, FileText, ChevronRight } from "lucide-react"
 
 import CommandPalette, { type PaletteCommand } from "./components/CommandPalette"
 import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
@@ -73,28 +31,11 @@ import {
   parseSearchQuery
 } from "./core/navigation"
 
-import {
-  sortNotes,
-  formatNoteDateTime,
-  noteExcerpt,
-  noteTaskProgress,
-  type SortField,
-  type SortDir,
-  type ViewMode
-} from "./core/note-display"
+import { sortNotes, noteTaskProgress, type SortField, type SortDir, type ViewMode } from "./core/note-display"
 
 import Unlock from "./components/Unlock"
 import Editor from "./components/Editor"
-import {
-  DAILY_FOLDER,
-  TEMPLATES_FOLDER,
-  dailyName,
-  dailyTemplate,
-  fillTemplate,
-  findDaily,
-  isTemplate,
-  templateNotes
-} from "./core/templates"
+import { DAILY_FOLDER, TEMPLATES_FOLDER, dailyName, dailyTemplate, fillTemplate, findDaily, isTemplate } from "./core/templates"
 
 import {
   type Note,
@@ -107,15 +48,7 @@ import {
   pageSchema
 } from "./core/models"
 
-import {
-  type Session,
-  type Envelope,
-  encryptVault,
-  rekeyEnvelope,
-  rotateVaultKey,
-  base64,
-  MAX_DATA_BYTES
-} from "./core/crypto"
+import { type Session, type Envelope, encryptVault, rekeyEnvelope, rotateVaultKey, base64 } from "./core/crypto"
 import {
   SEALED_PREFIX,
   generateInboxKeyPair,
@@ -154,19 +87,8 @@ import {
   markDeviceRegistered,
   shouldRegisterDevice
 } from "./core/devices"
-import {
-  appendTaskToBody,
-  deleteTask as deleteTaskBody,
-  formatRepeatLabel,
-  groupTasks,
-  markTasks,
-  rescheduleOverdueInNote,
-  stripTaskMarkers,
-  toggleTask as toggleTaskBody,
-  updateTask as updateTaskBody,
-  type TaskPatch
-} from "./core/tasks"
-import { StorageMeter } from "./components/StorageMeter"
+import { appendTaskToBody, deleteTask as deleteTaskBody, formatRepeatLabel, groupTasks, markTasks, rescheduleOverdueInNote, toggleTask as toggleTaskBody, updateTask as updateTaskBody, type TaskPatch } from "./core/tasks"
+
 import BackendsPanel from "./components/BackendsPanel"
 import { formatBytes, base64PayloadBytes } from "./core/storage-usage"
 import {
@@ -182,7 +104,7 @@ import {
   registerDevice,
   type CloudStorageStats
 } from "./core/cloud-client"
-import Gallery, { Thumb } from "./components/Gallery"
+import Gallery from "./components/Gallery"
 import RavenLogo from "./components/RavenLogo"
 import { hydrateVault } from "./core/attachment-cache"
 import { createThumbnailSafe } from "./core/thumbnails"
@@ -199,7 +121,7 @@ import { imageMarkdown } from "./core/editor/inline-images"
 import { allFolderPaths } from "./core/organization/folder-ops"
 import { deviceIdentity as thisDevice } from "./core/devices"
 import { processImage } from "./core/image-processing"
-import { FolderTree } from "./components/organization/FolderTree"
+
 import {
   buildFullTree,
   createFolder,
@@ -1013,6 +935,58 @@ function Workspace({
     return changed
   }
 
+  const outboxRef = useRef<Promise<void>>(Promise.resolve())
+  const openEditorRef = useRef(false)
+  openEditorRef.current = Boolean(editor)
+
+  // Подтянуть чужие правки. Только когда нечего терять: нет
+  // неотправленного, конфликта и открытого редактора.
+  async function pullRemote() {
+    const busyNow = () => writing.current || pendingRef.current ||
+      Boolean(conflictRef.current) || openEditorRef.current
+    if (busyNow() || backgroundPaused()) return
+    const seq = localMutationSeqRef.current
+    const head = await getHead2()
+    const cur = sessionRef.current
+    if (busyNow() || !head.exists || !head.generation ||
+        head.generation <= (cur.v2?.generation ?? 0)) return
+    const remote = await loadRemoteState(cur.key)
+    if (busyNow() || seq !== localMutationSeqRef.current) return
+    const next: Session = {
+      ...cur,
+      vault: remote.vault,
+      v2: remote.state,
+      envelope: { ...cur.envelope, revision: remote.generation }
+    }
+    setLocalSession(next)
+    setSyncInfo({
+      kind: "synced", generation: remote.generation, at: Date.now()
+    })
+    if (trusted) {
+      void saveFastSnapshot(next.key, {
+        header: next.envelope, vault: next.vault,
+        v2: remote.state, savedAt: Date.now()
+      })
+    }
+  }
+
+  useEffect(() => {
+    const pull = () => {
+      if (document.visibilityState === "visible") {
+        void pullRemote().catch(() => {})
+      }
+    }
+    window.addEventListener("online", pull)
+    document.addEventListener("visibilitychange", pull)
+    const timer = window.setInterval(pull, 30000)
+    return () => {
+      window.removeEventListener("online", pull)
+      document.removeEventListener("visibilitychange", pull)
+      clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   async function queueSnapshot(localVault: Vault) {
     const current = sessionRef.current
     if (!current.v2) return
@@ -1059,7 +1033,12 @@ function Workspace({
       generation: next.v2?.generation,
       at: Date.now()
     })
-    await clearPending(mergedSession.vault.id).catch(() => {})
+    // Если есть более новая неотправленная правка, копию не стираем.
+    if (!hasNewerLocal) {
+      await (outboxRef.current = outboxRef.current
+        .then(() => clearPending(mergedSession.vault.id))
+        .catch(() => {}))
+    }
     if (trusted && next.v2) {
       void saveFastSnapshot(mergedSession.key, {
         header: mergedSession.envelope,
@@ -1230,7 +1209,14 @@ function Workspace({
     setPendingOffer(0)
     setLocalSession({ ...before, vault: nextVault })
 
+    // Сначала копия на устройстве, потом сеть: закрытая вкладка
+    // или обрыв не должны уносить правку с собой.
+    const stored = outboxRef.current = outboxRef.current
+      .then(() => queueSnapshot(nextVault))
+      .then(() => {}, () => {})
+
     await withWriting(async () => {
+      await stored
       // Если уже есть более свежая локальная мутация — её синхронизирует
       // последний элемент очереди, не тратим лишний PUT.
       if (localMutationSeqRef.current !== mySeq) return
@@ -1302,8 +1288,6 @@ function Workspace({
         if (snapshot.vault.id !== initial.vault.id) return
 
         pendingRef.current = true
-        awaitingOfferRef.current = true
-        setPendingOffer(snapshot.changed)
         setSyncInfo({
           kind: "pending",
           changed: snapshot.changed
@@ -1317,53 +1301,13 @@ function Workspace({
             revision: snapshot.base.generation
           }
         })
+        void retryPending()
       })
+      .catch(() => {})
+      .then(() => pullRemote())
       .catch(() => {})
 
     registerThisDevice()
-
-    // Фоновая сверка с облаком после мгновенного старта из локального
-    // снимка: если на другом устройстве появились правки, тихо подтянем.
-    void (async () => {
-      try {
-        const head = await getHead2()
-        const cur = sessionRef.current
-        if (
-          cancelled ||
-          writing.current ||
-          pendingRef.current ||
-          !head.exists ||
-          !head.generation ||
-          head.generation <= (cur.v2?.generation ?? 0)
-        ) {
-          return
-        }
-        const remote = await loadRemoteState(cur.key)
-        if (cancelled || writing.current || pendingRef.current) return
-        const next: Session = {
-          ...cur,
-          vault: remote.vault,
-          v2: remote.state,
-          envelope: { ...cur.envelope, revision: remote.generation }
-        }
-        setLocalSession(next)
-        setSyncInfo({
-          kind: "synced",
-          generation: remote.generation,
-          at: Date.now()
-        })
-        if (trusted) {
-          void saveFastSnapshot(next.key, {
-            header: next.envelope,
-            vault: next.vault,
-            v2: remote.state,
-            savedAt: Date.now()
-          })
-        }
-      } catch {
-        // Офлайн или временный сбой — продолжаем работать с локальным снимком.
-      }
-    })()
 
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2657,220 +2601,38 @@ function Workspace({
       )}
 
       {/* ── Левая навигационная панель (4 раздела + папки + теги) ── */}
-      <aside className={"rail" + (drawer ? " is-open" : "")}>
-        <div className="rail-top">
-          <div className="rail-brand">
-            <RavenLogo size={30} />
-            <strong>Muninn</strong>
-          </div>
-          <button
-            type="button"
-            className="rail-new-btn"
-            title="Новая заметка"
-            aria-label="Новая заметка"
-            onClick={create}
-          >
-            <Plus size={17} />
-          </button>
-        </div>
-
-        <button
-          type="button"
-          className="rail-search-btn"
-          onClick={() => {
-            setDrawer(false)
-            setPaletteOpen(true)
-          }}
-        >
-          <span>
-            <Search size={14} />
-            Быстрый переход…
-          </span>
-          <kbd>Ctrl K</kbd>
-        </button>
-
-        <nav className="rail-nav" aria-label="Основная навигация">
-          <button
-            className={
-              isNotesSection &&
-              !folder &&
-              page !== "archive" &&
-              page !== "trash"
-                ? "is-active"
-                : ""
-            }
-            onClick={() => go("cards")}
-          >
-            <FileText size={16} />
-            Заметки
-            <span className="rail-count">{active.length}</span>
-          </button>
-          <button
-            className={page === "tasks" ? "is-active" : ""}
-            onClick={() => go("tasks")}
-          >
-            <ListChecks size={16} />
-            Задачи
-            <span className="rail-count">{openTasks.length}</span>
-          </button>
-          <button onClick={openDaily}>
-            <CalendarDays size={16} />
-            Сегодня
-          </button>
-        </nav>
-
-        {templateMenu && (
-          <nav className="template-menu">
-            {templateNotes(vault.notes).map(template => (
-              <button
-                key={template.id}
-                onClick={() => createFromTemplate(template)}
-              >
-                {noteTitle(template)}
-              </button>
-            ))}
-            {!templateNotes(vault.notes).length && (
-              <small className="muted">
-                Создайте заметку в папке «Шаблоны» ({"{{date}} {{time}} {{title}}"}).
-              </small>
-            )}
-          </nav>
-        )}
-
-        <div className="rail-section">
-          <button
-            className="rail-section-toggle"
-            onClick={() => setFoldersOpen(!foldersOpen)}
-          >
-            <span>Разделы</span>
-            <ChevronDown
-              size={13}
-              style={{ transform: foldersOpen ? "" : "rotate(-90deg)" }}
-            />
-          </button>
-          <div className="row" style={{ gap: 2 }}>
-            <button
-              className="rail-add-btn"
-              title="Из шаблона"
-              aria-label="Создать из шаблона"
-              onClick={() => setTemplateMenu(!templateMenu)}
-            >
-              <LayoutTemplate size={14} />
-            </button>
-            <button
-              className="rail-add-btn"
-              title="Новый раздел"
-              aria-label="Создать раздел"
-              disabled={busy}
-              onClick={() => setFolderDialog({ mode: "create", node: null })}
-            >
-              <Plus size={15} />
-            </button>
-          </div>
-        </div>
-
-        {foldersOpen && (
-          <SectionList
-            sections={sectionList}
-            inboxCount={inboxCount}
-            selected={folder || null}
-            onSelect={path => {
-              go("cards")
-              setFolder(path)
-            }}
-            onTogglePin={togglePinSection}
-            onDropNote={assignNoteToSection}
-          />
-        )}
-
-        <div className="rail-footer">
-          <div className="rail-icon-bar" role="navigation" aria-label="Служебные разделы">
-            <button
-              type="button"
-              className={page === "graph" ? "is-active" : ""}
-              title="Граф знаний"
-              aria-label="Граф знаний"
-              onClick={() => go("graph")}
-            >
-              <Waypoints size={15} />
-            </button>
-            <button
-              type="button"
-              className={page === "archive" ? "is-active" : ""}
-              title="Архив"
-              aria-label="Архив"
-              onClick={() => go("archive")}
-            >
-              <Archive size={15} />
-            </button>
-            <button
-              type="button"
-              className={page === "trash" ? "is-active" : ""}
-              title="Корзина"
-              aria-label="Корзина"
-              onClick={() => go("trash")}
-            >
-              <Trash2 size={15} />
-            </button>
-            <button
-              type="button"
-              className={page === "settings" ? "is-active" : ""}
-              title="Настройки"
-              aria-label="Настройки"
-              onClick={() => go("settings")}
-            >
-              <Settings size={15} />
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
-              aria-label={trusted ? "Выйти с этого устройства" : "Заблокировать"}
-              onClick={() => void lock()}
-            >
-              <LockKeyhole size={15} />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className="rail-cloud-btn"
-            title="Облачное хранилище — открыть настройки данных"
-            onClick={() => {
-              setSettingsTab("storage")
-              go("settings")
-            }}
-          >
-            <div className="rail-cloud-row">
-              <span>{(cloudStats?.provider ?? "kv").toUpperCase()}</span>
-              <span>
-                {formatBytes(cloudStats?.accountedBytes ?? size)} /{" "}
-                {formatBytes(cloudStats?.appBudgetBytes ?? 800_000_000)}
-              </span>
-            </div>
-            <div className="rail-cloud-track">
-              <div
-                className="rail-cloud-fill"
-                style={{
-                  width:
-                    Math.min(
-                      100,
-                      Math.max(
-                        2,
-                        ((cloudStats?.accountedBytes ?? size) /
-                          (cloudStats?.appBudgetBytes ?? 800_000_000)) * 100
-                      )
-                    ) + "%"
-                }}
-              />
-            </div>
-          </button>
-
-          <div className="rail-footer-row">
-            <CloudIndicator sync={syncInfo} />
-          </div>
-        </div>
-      </aside>
+      <SidebarRail
+  active={active}
+  assignNoteToSection={assignNoteToSection}
+  busy={busy}
+  cloudStats={cloudStats}
+  create={create}
+  createFromTemplate={createFromTemplate}
+  drawer={drawer}
+  folder={folder}
+  foldersOpen={foldersOpen}
+  go={go}
+  inboxCount={inboxCount}
+  isNotesSection={isNotesSection}
+  lock={lock}
+  openDaily={openDaily}
+  openTasks={openTasks}
+  page={page}
+  sectionList={sectionList}
+  setDrawer={setDrawer}
+  setFolder={setFolder}
+  setFolderDialog={setFolderDialog}
+  setFoldersOpen={setFoldersOpen}
+  setPaletteOpen={setPaletteOpen}
+  setSettingsTab={setSettingsTab}
+  setTemplateMenu={setTemplateMenu}
+  size={size}
+  syncInfo={syncInfo}
+  templateMenu={templateMenu}
+  togglePinSection={togglePinSection}
+  trusted={trusted}
+  vault={vault}
+/>
 
       {/* ── Основная рабочая область ── */}
       <main className="main-shell">
@@ -3501,309 +3263,34 @@ function Workspace({
                 </>
               )}
 
-              {page === "tasks" && (
-                <>
-                  <div className="page-head">
-                    <div className="page-head-title">
-                      <h1>Задачи</h1>
-                      <span className="page-count">{openTasks.length}</span>
-                    </div>
-                    <div className="view-toggle" role="group" aria-label="Вид задач">
-                      <button
-                        type="button"
-                        className={tasksView === "list" ? "is-active" : ""}
-                        onClick={() => setTasksView("list")}
-                      >
-                        <LayoutList size={15} /> Список
-                      </button>
-                      <button
-                        type="button"
-                        className={tasksView === "kanban" ? "is-active" : ""}
-                        onClick={() => setTasksView("kanban")}
-                      >
-                        <Kanban size={15} /> Kanban
-                      </button>
-                      <button
-                        type="button"
-                        className={tasksView === "calendar" ? "is-active" : ""}
-                        onClick={() => setTasksView("calendar")}
-                      >
-                        <Calendar size={15} /> Календарь
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="quick is-expanded">
-                    <textarea
-                      rows={2}
-                      value={quick}
-                      spellCheck={false}
-                      placeholder="Новая задача… (Enter — добавить, Shift+Enter — перенос, например: Оплатить счёт завтра !! 🔁 monthly)"
-                      onChange={e => setQuick(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault()
-                          if (quick.trim()) run(addQuick("task"))
-                        }
-                      }}
-                    />
-                    <div className="quick-chips">
-                      {[
-                        ["Сегодня", "сегодня"],
-                        ["Завтра", "завтра"],
-                        ["+7 дн.", "через 7 дней"],
-                        ["!", "!"],
-                        ["!!", "!!"],
-                        ["!!!", "!!!"],
-                        ["🔁 день", "🔁 daily"],
-                        ["🔁 нед.", "🔁 weekly"]
-                      ].map(([label, token]) => (
-                        <button
-                          key={label}
-                          type="button"
-                          className="quick-chip"
-                          onClick={() =>
-                            setQuick(q =>
-                              q.trim() ? q.trimEnd() + " " + token : token + " "
-                            )
-                          }
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="row wrap quick-actions-row">
-                      <small className="muted">Enter — добавить</small>
-                      <div className="spacer" />
-                      <button
-                        type="button"
-                        disabled={!quick.trim()}
-                        onClick={() => run(addQuick("checklist"))}
-                      >
-                        Чеклист
-                      </button>
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={!quick.trim()}
-                        onClick={() => run(addQuick("task"))}
-                      >
-                        <Plus size={15} /> Добавить задачу
-                      </button>
-                    </div>
-                  </div>
-
-                  {tasksView !== "list" ? (
-                    <section className="panel">
-                      <TasksBoard
-                        mode={tasksView}
-                        tasks={tasks}
-                        groups={taskGroups}
-                        doneTasks={doneTasks}
-                        notesById={notesById}
-                        todayStr={todayStr}
-                        busy={busy}
-                        onToggle={toggleTask}
-                        onUpdate={editTask}
-                        onOpenNote={setEditor}
-                      />
-                    </section>
-                  ) : (
-                    <section className="panel">
-                      <div className="task-stats">
-                        <button
-                          type="button"
-                          className={"task-stat" + (taskFilter === "all" ? " active" : "")}
-                          onClick={() => setTaskFilter("all")}
-                        >
-                          <strong>{openTasks.length}</strong>
-                          <span>Открытые</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={
-                            "task-stat" +
-                            (taskFilter === "overdue" ? " active" : "") +
-                            (taskGroups.overdue.length ? " danger" : "")
-                          }
-                          onClick={() => setTaskFilter("overdue")}
-                        >
-                          <strong>{taskGroups.overdue.length}</strong>
-                          <span>Просрочено</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={"task-stat" + (taskFilter === "today" ? " active" : "")}
-                          onClick={() => setTaskFilter("today")}
-                        >
-                          <strong>{taskGroups.today.length}</strong>
-                          <span>Сегодня</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={"task-stat" + (taskFilter === "priority" ? " active" : "")}
-                          onClick={() => setTaskFilter("priority")}
-                        >
-                          <strong>{openTasks.filter(t => t.priority > 0).length}</strong>
-                          <span>Важные</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={"task-stat" + (taskFilter === "done" ? " active" : "")}
-                          onClick={() => setTaskFilter("done")}
-                        >
-                          <strong>{doneTasks.length}</strong>
-                          <span>Выполнено</span>
-                        </button>
-                      </div>
-
-                      {taskFilter === "all" && (
-                        <>
-                          {(
-                            [
-                              ["Просрочено", taskGroups.overdue],
-                              ["Сегодня", taskGroups.today],
-                              ["Ближайшие 7 дней", taskGroups.soon],
-                              ["Позже", taskGroups.later]
-                            ] as const
-                          ).map(
-                            ([label, list]) =>
-                              list.length > 0 && (
-                                <div key={label} className="task-group">
-                                  <div className="task-group-head">
-                                    <h4>{label} · {list.length}</h4>
-                                    {label === "Просрочено" && (
-                                      <button
-                                        type="button"
-                                        className="outlined"
-                                        style={{ fontSize: 12, padding: "4px 9px" }}
-                                        onClick={rescheduleAllOverdue}
-                                      >
-                                        Перенести все на сегодня
-                                      </button>
-                                    )}
-                                  </div>
-                                  {list.map(renderTask)}
-                                </div>
-                              )
-                          )}
-                          {taskGroups.none.length > 0 && (
-                            <div className="task-group">
-                              <h4>Без срока · {taskGroups.none.length}</h4>
-                              {(() => {
-                                // Группируем чеклисты (в т.ч. из Google Keep) по заметке-источнику,
-                                // сохраняя хронологию заметок и точный порядок пунктов внутри.
-                                const byNote: { note: Note; items: typeof taskGroups.none }[] = []
-                                const idxByNote = new Map<string, number>()
-                                for (const t of taskGroups.none) {
-                                  const note = notesById.get(t.noteId)
-                                  if (!note) continue
-                                  const existing = idxByNote.get(note.id)
-                                  if (existing === undefined) {
-                                    idxByNote.set(note.id, byNote.length)
-                                    byNote.push({ note, items: [t] })
-                                  } else {
-                                    byNote[existing].items.push(t)
-                                  }
-                                }
-                                return byNote.map(({ note, items }) => (
-                                  <div key={note.id} className="task-note-group">
-                                    <button
-                                      type="button"
-                                      className="task-note-group-head"
-                                      onClick={() => openNote(note)}
-                                    >
-                                      <strong>{noteTitle(note)}</strong>
-                                      <small className="muted">
-                                        {formatNoteDateTime(note.created)} · {items.length}
-                                      </small>
-                                    </button>
-                                    {items.map(renderTask)}
-                                    <form
-                                      className="task-inline-add"
-                                      onSubmit={e => {
-                                        e.preventDefault()
-                                        addTaskToNote(note.id, inlineTaskDraft[note.id] ?? "")
-                                      }}
-                                    >
-                                      <input
-                                        placeholder="Добавить пункт в этот список…"
-                                        value={inlineTaskDraft[note.id] ?? ""}
-                                        onChange={e =>
-                                          setInlineTaskDraft(prev => ({
-                                            ...prev,
-                                            [note.id]: e.target.value
-                                          }))
-                                        }
-                                      />
-                                      <button
-                                        type="submit"
-                                        title="Добавить пункт"
-                                        disabled={!(inlineTaskDraft[note.id] ?? "").trim()}
-                                      >
-                                        <Plus size={14} />
-                                      </button>
-                                    </form>
-                                  </div>
-                                ))
-                              })()}
-                            </div>
-                          )}
-                          {!openTasks.length && (
-                            <p className="muted">Открытых задач нет.</p>
-                          )}
-                          {doneTasks.length > 0 && (
-                            <div className="task-done-section">
-                              <button
-                                type="button"
-                                className="task-done-toggle"
-                                onClick={() => setShowDoneTasks(!showDoneTasks)}
-                              >
-                                <ChevronDown
-                                  size={14}
-                                  style={{
-                                    transform: showDoneTasks ? "" : "rotate(-90deg)"
-                                  }}
-                                />
-                                Выполненные · {doneTasks.length}
-                              </button>
-                              {showDoneTasks && doneTasks.map(renderTask)}
-                            </div>
-                          )}
-                        </>
-                      )}
-
-                      {taskFilter === "overdue" &&
-                        (taskGroups.overdue.length ? (
-                          taskGroups.overdue.map(renderTask)
-                        ) : (
-                          <p className="muted">Просроченных задач нет.</p>
-                        ))}
-                      {taskFilter === "today" &&
-                        (taskGroups.today.length ? (
-                          taskGroups.today.map(renderTask)
-                        ) : (
-                          <p className="muted">На сегодня задач нет.</p>
-                        ))}
-                      {taskFilter === "priority" &&
-                        (openTasks.filter(t => t.priority > 0).length ? (
-                          openTasks
-                            .filter(t => t.priority > 0)
-                            .sort((a, b) => b.priority - a.priority)
-                            .map(renderTask)
-                        ) : (
-                          <p className="muted">Задач с приоритетом пока нет.</p>
-                        ))}
-                      {taskFilter === "done" &&
-                        (doneTasks.length ? (
-                          doneTasks.map(renderTask)
-                        ) : (
-                          <p className="muted">Выполненных задач пока нет.</p>
-                        ))}
-                    </section>
-                  )}
-                </>
-              )}
+              {page === "tasks" && <TasksView
+  addQuick={addQuick}
+  addTaskToNote={addTaskToNote}
+  busy={busy}
+  doneTasks={doneTasks}
+  editTask={editTask}
+  inlineTaskDraft={inlineTaskDraft}
+  notesById={notesById}
+  openNote={openNote}
+  openTasks={openTasks}
+  quick={quick}
+  renderTask={renderTask}
+  rescheduleAllOverdue={rescheduleAllOverdue}
+  run={run}
+  setEditor={setEditor}
+  setInlineTaskDraft={setInlineTaskDraft}
+  setQuick={setQuick}
+  setShowDoneTasks={setShowDoneTasks}
+  setTaskFilter={setTaskFilter}
+  setTasksView={setTasksView}
+  showDoneTasks={showDoneTasks}
+  taskFilter={taskFilter}
+  taskGroups={taskGroups}
+  tasks={tasks}
+  tasksView={tasksView}
+  todayStr={todayStr}
+  toggleTask={toggleTask}
+/>}
 
               {page === "graph" && (
                 <>

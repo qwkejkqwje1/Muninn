@@ -57,7 +57,12 @@ export default function QuickComposer({
     images.length > 0 ||
     (checklistMode && items.some(it => it.text.trim()))
 
+  // Постоянный id черновика: фоновое сохранение и закрытие
+  // обновляют одну и ту же заметку, а не плодят копии.
+  const draftId = useRef<string | null>(null)
+
   function reset() {
+    draftId.current = null
     setTitle("")
     setBody("")
     setChecklistMode(false)
@@ -70,7 +75,7 @@ export default function QuickComposer({
     setExpanded(false)
   }
 
-  function submit() {
+  function submit(close = true) {
     if (!hasContent) {
       setExpanded(false)
       return
@@ -89,6 +94,7 @@ export default function QuickComposer({
     n.color = color
     n.pinned = pinned
     n.images = images
+    n.id = draftId.current ??= n.id
 
     const parsedTags = tagsText
       .split(/[,\s]+/)
@@ -104,7 +110,7 @@ export default function QuickComposer({
     n.tags = [...new Set(parsedTags)].slice(0, 50)
 
     onSave(n)
-    reset()
+    if (close) reset()
   }
 
   async function attachFiles(files: File[]) {
@@ -174,6 +180,16 @@ export default function QuickComposer({
     return () => document.removeEventListener("pointerdown", onPointerDown)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, title, body, checklistMode, items, color, pinned, tagsText, images])
+
+  // Свернули или закрывают приложение: сохраняем, не закрывая форму.
+  useEffect(() => {
+    if (!expanded) return
+    const flush = () => {
+      if (document.visibilityState === "hidden" && hasContent) submit(false)
+    }
+    document.addEventListener("visibilitychange", flush)
+    return () => document.removeEventListener("visibilitychange", flush)
+  })
 
   if (!expanded) {
     return (
@@ -421,9 +437,9 @@ export default function QuickComposer({
             type="button"
             className="primary"
             disabled={!hasContent || imgBusy}
-            onClick={submit}
+            onClick={() => submit()}
           >
-            Сохранить
+            Готово
           </button>
         </div>
       </div>

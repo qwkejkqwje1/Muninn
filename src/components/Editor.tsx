@@ -373,10 +373,19 @@ export default function Editor({
 
     const timer = window.setTimeout(() => {
       void persist()
-    }, 700)
+    }, 3000)
 
     return () => window.clearTimeout(timer)
   }, [draft, tags, persist])
+
+  // Свернули приложение — сохраняем сразу, не дожидаясь паузы.
+  useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState === "hidden") void persist()
+    }
+    document.addEventListener("visibilitychange", flush)
+    return () => document.removeEventListener("visibilitychange", flush)
+  }, [persist])
 
   const finish = useCallback(async () => {
     const ok = await persist()
@@ -666,111 +675,20 @@ export default function Editor({
             <Pin size={16} />
           </button>
 
-          {!preview && (
-            <button
-              onClick={() => setShowOutline(!showOutline)}
-              title="Оглавление"
-              aria-label="Оглавление"
-              className={showOutline ? "is-active" : ""}
-            >
-              <ListTree size={16} />
-            </button>
-          )}
+          
 
-          {exists && (
-            <button
-              onClick={() => setShowHistory(true)}
-              title="История версий"
-              aria-label="История версий"
-            >
-              <History size={16} />
-            </button>
-          )}
+          
 
-          <button
-            onClick={() => setShowGraph(!showGraph)}
-            title="Локальный граф связей"
-            aria-label="Локальный граф связей"
-            className={showGraph ? "is-active" : ""}
-          >
-            <Waypoints size={16} />
-          </button>
+          
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            title="Прикрепить файл (PDF, документ, архив до 10 МиБ)"
-            aria-label="Прикрепить файл"
-          >
-            <Paperclip size={16} />
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            hidden
-            multiple
-            onChange={e => {
-              void addFiles(e.target.files)
-              e.target.value = ""
-            }}
-          />
+          
+          
 
-          <button
-            onClick={() => setPreview(!preview)}
-            title={preview ? "Режим редактирования" : "Предпросмотр Markdown"}
-            aria-label={preview ? "Редактировать" : "Предпросмотр"}
-            className={preview ? "is-active" : ""}
-          >
-            {preview ? <Pencil size={16} /> : <Eye size={16} />}
-          </button>
+          
 
-          {exists && !draft.deleted && (
-            <button
-              onClick={() => update({ archived: !draft.archived })}
-              title={draft.archived ? "Вернуть из архива" : "В архив"}
-              aria-label={draft.archived ? "Вернуть из архива" : "В архив"}
-              className={draft.archived ? "is-active" : ""}
-            >
-              {draft.archived ? <RotateCcw size={16} /> : <Archive size={16} />}
-            </button>
-          )}
+          
 
-          {exists && (
-            draft.deleted ? (
-              <>
-                <button
-                  onClick={() => update({ deleted: false })}
-                  title="Восстановить из корзины"
-                >
-                  <RotateCcw size={16} />
-                </button>
-                {onDeleteForever && (
-                  <button
-                    className="danger"
-                    title="Удалить навсегда"
-                    onClick={() => {
-                      if (confirm("Удалить заметку безвозвратно?")) {
-                        onDeleteForever(draft.id)
-                      }
-                    }}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                )}
-              </>
-            ) : (
-              <button
-                onClick={() => {
-                  update({ deleted: true })
-                  if (!inline) void finish()
-                }}
-                title="В корзину"
-                aria-label="В корзину"
-              >
-                <Trash2 size={16} />
-              </button>
-            )
-          )}
+          
 
           {!inline && (
             <button
@@ -785,6 +703,47 @@ export default function Editor({
       </div>
 
       <div className="editor-canvas">
+        <div className="images">
+          {draft.images.map((image, index) => (
+            <EditorImage
+              large={index === 0}
+              key={image.id}
+              session={session}
+              image={image}
+              onOpen={() => setGalleryIndex(index)}
+              onDraw={async () => {
+                try {
+                  const full = await loadAttachment(session, image)
+                  if (!full.data) {
+                    throw new Error("Изображение не загружено.")
+                  }
+                  const blob = new Blob(
+                    [Uint8Array.from(
+                      atob(full.data),
+                      c => c.charCodeAt(0)
+                    ) as BlobPart],
+                    { type: image.type }
+                  )
+                  setInkBase(await createImageBitmap(blob))
+                  setInk(true)
+                } catch (e) {
+                  setError(
+                    e instanceof Error
+                      ? e.message
+                      : "Не удалось загрузить изображение для разметки."
+                  )
+                }
+              }}
+              onDelete={() => setDraft(old => ({
+                ...old,
+                images: old.images.filter(
+                  i => i.id !== image.id
+                )
+              }))}
+            />
+          ))}
+        </div>
+
         <input
           className="editor-title"
           placeholder="Без названия"
@@ -818,29 +777,7 @@ export default function Editor({
               <option key={f} value={f} />
             ))}
           </datalist>
-          <div className="editor-color-dots" role="group" aria-label="Цвет заметки">
-            {(
-              [
-                ["default", "Без цвета"],
-                ["amber", "Янтарный"],
-                ["green", "Зелёный"],
-                ["blue", "Синий"],
-                ["violet", "Фиолетовый"],
-                ["rose", "Розовый"]
-              ] as const
-            ).map(([c, label]) => (
-              <button
-                key={c}
-                type="button"
-                title={label}
-                aria-label={label}
-                className={
-                  "color-dot-btn dot-" + c + (draft.color === c ? " active" : "")
-                }
-                onClick={() => update({ color: c })}
-              />
-            ))}
-          </div>
+          
         </div>
 
         {(draft.files?.length ?? 0) > 0 && (
@@ -1085,45 +1022,6 @@ export default function Editor({
           />
         )}
 
-        <div className="images">
-          {draft.images.map((image, index) => (
-            <EditorImage
-              key={image.id}
-              session={session}
-              image={image}
-              onOpen={() => setGalleryIndex(index)}
-              onDraw={async () => {
-                try {
-                  const full = await loadAttachment(session, image)
-                  if (!full.data) {
-                    throw new Error("Изображение не загружено.")
-                  }
-                  const blob = new Blob(
-                    [Uint8Array.from(
-                      atob(full.data),
-                      c => c.charCodeAt(0)
-                    ) as BlobPart],
-                    { type: image.type }
-                  )
-                  setInkBase(await createImageBitmap(blob))
-                  setInk(true)
-                } catch (e) {
-                  setError(
-                    e instanceof Error
-                      ? e.message
-                      : "Не удалось загрузить изображение для разметки."
-                  )
-                }
-              }}
-              onDelete={() => setDraft(old => ({
-                ...old,
-                images: old.images.filter(
-                  i => i.id !== image.id
-                )
-              }))}
-            />
-          ))}
-        </div>
 
         {error && <p className="error">{error}</p>}
 
@@ -1141,6 +1039,133 @@ export default function Editor({
           <small className="muted">
             {draft.body.length} симв. · Ctrl+S
           </small>
+          <div className="editor-color-dots" role="group" aria-label="Цвет заметки">
+            {(
+              [
+                ["default", "Без цвета"],
+                ["amber", "Янтарный"],
+                ["green", "Зелёный"],
+                ["blue", "Синий"],
+                ["violet", "Фиолетовый"],
+                ["rose", "Розовый"]
+              ] as const
+            ).map(([c, label]) => (
+              <button
+                key={c}
+                type="button"
+                title={label}
+                aria-label={label}
+                className={
+                  "color-dot-btn dot-" + c + (draft.color === c ? " active" : "")
+                }
+                onClick={() => update({ color: c })}
+              />
+            ))}
+          </div>
+          <details className="editor-more">
+            <summary aria-label="Ещё действия" title="Ещё">⋯</summary>
+            <div className="editor-more-menu">
+              {!preview && (
+            <button
+              onClick={() => setShowOutline(!showOutline)}
+              title="Оглавление"
+              aria-label="Оглавление"
+              className={showOutline ? "is-active" : ""}
+            >
+              <ListTree size={16} />
+            </button>
+          )}
+              {exists && (
+            <button
+              onClick={() => setShowHistory(true)}
+              title="История версий"
+              aria-label="История версий"
+            >
+              <History size={16} />
+            </button>
+          )}
+              <button
+            onClick={() => setShowGraph(!showGraph)}
+            title="Локальный граф связей"
+            aria-label="Локальный граф связей"
+            className={showGraph ? "is-active" : ""}
+          >
+            <Waypoints size={16} />
+          </button>
+              <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Прикрепить файл (PDF, документ, архив до 10 МиБ)"
+            aria-label="Прикрепить файл"
+          >
+            <Paperclip size={16} />
+          </button>
+              <input
+            ref={fileInputRef}
+            type="file"
+            hidden
+            multiple
+            onChange={e => {
+              void addFiles(e.target.files)
+              e.target.value = ""
+            }}
+          />
+              <button
+            onClick={() => setPreview(!preview)}
+            title={preview ? "Режим редактирования" : "Предпросмотр Markdown"}
+            aria-label={preview ? "Редактировать" : "Предпросмотр"}
+            className={preview ? "is-active" : ""}
+          >
+            {preview ? <Pencil size={16} /> : <Eye size={16} />}
+          </button>
+              {exists && !draft.deleted && (
+            <button
+              onClick={() => update({ archived: !draft.archived })}
+              title={draft.archived ? "Вернуть из архива" : "В архив"}
+              aria-label={draft.archived ? "Вернуть из архива" : "В архив"}
+              className={draft.archived ? "is-active" : ""}
+            >
+              {draft.archived ? <RotateCcw size={16} /> : <Archive size={16} />}
+            </button>
+          )}
+              {exists && (
+            draft.deleted ? (
+              <>
+                <button
+                  onClick={() => update({ deleted: false })}
+                  title="Восстановить из корзины"
+                >
+                  <RotateCcw size={16} />
+                </button>
+                {onDeleteForever && (
+                  <button
+                    className="danger"
+                    title="Удалить навсегда"
+                    onClick={() => {
+                      if (confirm("Удалить заметку безвозвратно?")) {
+                        onDeleteForever(draft.id)
+                      }
+                    }}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                onClick={() => {
+                  update({ deleted: true })
+                  if (!inline) void finish()
+                }}
+                title="В корзину"
+                aria-label="В корзину"
+              >
+                <Trash2 size={16} />
+              </button>
+            )
+          )}
+            </div>
+          </details>
         </div>
       </div>
 
@@ -1188,8 +1213,10 @@ function EditorImage({
   image,
   onOpen,
   onDraw,
-  onDelete
+  onDelete,
+  large
 }: {
+  large: boolean
   session: Session
   image: ImageData
   onOpen: () => void
@@ -1204,14 +1231,19 @@ function EditorImage({
     ?? (image.data ? base64PayloadBytes(image.data) : 0)
 
   return (
-    <div className="image-wrap">
+    <div className={large ? "image-wrap is-large" : "image-wrap"}>
       <button
         type="button"
         className="image-open"
         title="Открыть изображение"
         onClick={onOpen}
       >
-        <Thumb image={image} />
+        {large && result.full?.data
+          ? <img
+              src={`data:${image.type};base64,${result.full.data}`}
+              alt={image.name}
+            />
+          : <Thumb image={image} />}
       </button>
 
       <LoadProgress result={result} />

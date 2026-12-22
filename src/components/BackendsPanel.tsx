@@ -263,8 +263,10 @@ export default function BackendsPanel() {
       {error && <p className="error">{error}</p>}
       {info && (
         <ul className="muted">
-          <li>Основное: Cloudflare ({
-            info.primary === "kv-or-r2" ? "KV или R2" : info.primary})</li>
+          <li>Основное (заметки и манифесты): {
+            info.primary === "kv-or-r2" ? "Cloudflare KV или R2"
+              : info.primary === "d1" ? "Cloudflare D1"
+              : NAMES[info.primary] ?? info.primary}</li>
           <li>
             Тяжёлые вложения: {info.bulk
               ? NAMES[info.bulk] ?? info.bulk

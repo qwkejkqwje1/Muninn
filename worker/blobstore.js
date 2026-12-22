@@ -432,26 +432,65 @@ export function isBulkKind(kind) {
   return kind === "attachment"
 }
 
+// Заметки и манифесты в D1: 100 000 записей строк в сутки против
+// 1 000 записей KV. Предел строки 2 МБ: крупнее уйдёт в запасное место.
+function d1Store(db) {
+  let ready
+  const table = () => ready ??= db.prepare(
+    "CREATE TABLE IF NOT EXISTS blobs (key TEXT PRIMARY KEY, data BLOB NOT NULL)"
+  ).run().catch(error => { ready = undefined; throw error })
+  const query = async (sql, ...args) => {
+    await table()
+    return db.prepare(sql).bind(...args)
+  }
+  return {
+    name: "d1",
+    async get(key) {
+      const row = await (await query(
+        "SELECT data FROM blobs WHERE key = ?", key)).first()
+      return row ? new Uint8Array(row.data) : null
+    },
+    async has(key) {
+      const row = await (await query(
+        "SELECT 1 AS present FROM blobs WHERE key = ?", key)).first()
+      return Boolean(row)
+    },
+    async put(key, bytes) {
+      if (bytes.byteLength > 1_900_000) throw new Error("Объект велик для D1.")
+      await (await query(
+        "INSERT OR REPLACE INTO blobs (key, data) VALUES (?, ?)",
+        key, bytes.slice().buffer)).run()
+    },
+    async delete(key) {
+      await (await query("DELETE FROM blobs WHERE key = ?", key)).run()
+    }
+  }
+}
+
 export function createBlobStore(env, fetcher = fetch) {
   const primary = bindingStore(env.VAULT)
   const bulk = external(env, "BLOB_BULK", fetcher)
   const mirror = external(env, "BLOB_MIRROR", fetcher)
   const externalPrimary = external(env, "BLOB_PRIMARY", fetcher)
+  const d1 = env.NOTES_DB === "d1" && env.DB ? d1Store(env.DB) : null
   const notesStore = externalPrimary || primary
+  const storeFor = kind =>
+    d1 && (kind === "note" || kind === "manifest") ? d1 : notesStore
 
   // Порядок чтения: где объект должен лежать по правилам, затем
   // всё остальное. Так старые объекты (до включения bulk) находятся.
   function readOrder(kind) {
     const order = isBulkKind(kind) && bulk
       ? [bulk, primary, mirror]
-      : [notesStore, primary, bulk, mirror]
+      : [storeFor(kind), d1, notesStore, primary, bulk, mirror]
     return [...new Set(order.filter(Boolean))]
   }
 
   return {
     describe() {
       return {
-        primary: externalPrimary ? externalPrimary.name : "kv-or-r2",
+        primary: d1 ? "d1"
+          : externalPrimary ? externalPrimary.name : "kv-or-r2",
         bulk: bulk ? bulk.name : null,
         mirror: mirror ? mirror.name : null
       }
@@ -486,7 +525,7 @@ export function createBlobStore(env, fetcher = fetch) {
     // хранилища по очереди. Копия в primary при этом отсутствует,
     // пока объект не перезапишут.
     async put(key, bytes, kind) {
-      const main = isBulkKind(kind) && bulk ? bulk : notesStore
+      const main = isBulkKind(kind) && bulk ? bulk : storeFor(kind)
       let wrote = null
       let mainError = null
       // Зеркало пишем параллельно с основным, а не после него:
@@ -525,7 +564,7 @@ export function createBlobStore(env, fetcher = fetch) {
       // сборка мусора тысяч объектов идёт по два DELETE в Koofr
       // на каждый объект строго последовательно.
       const stores = [...new Map(
-        [primary, bulk, mirror, externalPrimary]
+        [d1, primary, bulk, mirror, externalPrimary]
           .filter(Boolean)
           .map(store => [store.name, store])
       ).values()]
@@ -551,7 +590,8 @@ export function createBlobStore(env, fetcher = fetch) {
             }
             // BLOB_PRIMARY=тот же провайдер, что зеркало: заметки уже
             // пишутся прямо туда, HEAD по каждой — лишние запросы.
-            if (externalPrimary && externalPrimary.name === mirror.name) {
+            if (externalPrimary && storeFor(kind) === externalPrimary &&
+                externalPrimary.name === mirror.name) {
               present++; continue
             }
             if (await mirror.has(key)) { present++; continue }

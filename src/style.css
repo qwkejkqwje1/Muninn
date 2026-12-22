@@ -2800,3 +2800,19 @@ progress {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Первая картинка заметки крупно, как в Keep */
+.images .image-wrap.is-large { width: 100%; }
+.images .image-wrap.is-large .image-open { width: 100%; }
+.images .image-wrap.is-large .image-open img,
+.images .image-wrap.is-large .image-open .image-placeholder {
+  width: 100%; height: auto; min-height: 180px; max-height: 65dvh; object-fit: contain;
+}
+
+/* Нижняя панель редактора и меню «⋯» */
+.editor-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.editor-more { position: relative; margin-left: auto; }
+.editor-more summary { list-style: none; cursor: pointer; font-size: 22px; padding: 4px 12px; }
+.editor-more-menu { position: absolute; right: 0; bottom: 100%; z-index: 20; display: flex; flex-direction: column; min-width: 240px; max-height: 50dvh; overflow-y: auto; padding: 6px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
+.editor-more-menu button { display: flex; align-items: center; gap: 10px; width: 100%; justify-content: flex-start; }
+.editor-more-menu button[title]::after { content: attr(title); }

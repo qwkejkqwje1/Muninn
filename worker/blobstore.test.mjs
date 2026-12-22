@@ -371,3 +371,91 @@ describe("раскладка и зеркало", () => {
       .toThrow(/ftp/)
   })
 })
+
+describe("заметки и манифесты в D1 (NOTES_DB=d1)", () => {
+  function fakeD1({ failPut = false } = {}) {
+    const blobs = new Map()
+    return {
+      blobs,
+      prepare(sql) {
+        return {
+          bind(...args) {
+            return {
+              async run() {
+                if (sql.startsWith("INSERT OR REPLACE INTO blobs")) {
+                  if (failPut) throw new Error("D1 недоступна")
+                  blobs.set(args[0], new Uint8Array(args[1]))
+                } else if (sql.startsWith("DELETE FROM blobs")) {
+                  blobs.delete(args[0])
+                }
+                return { meta: { changes: 1 } }
+              },
+              async first() {
+                if (sql.startsWith("SELECT data FROM blobs")) {
+                  const v = blobs.get(args[0])
+                  return v ? { data: v.slice(0).buffer } : null
+                }
+                if (sql.startsWith("SELECT 1")) {
+                  return blobs.has(args[0]) ? { present: 1 } : null
+                }
+                return null
+              }
+            }
+          },
+          async run() { return { meta: { changes: 0 } } }
+        }
+      }
+    }
+  }
+
+  it("note и manifest пишутся в D1, attachment и header — нет", async () => {
+    const VAULT = memoryBinding()
+    const DB = fakeD1()
+    const blobs = createBlobStore({ VAULT, DB, NOTES_DB: "d1" })
+    expect((await blobs.put("objects/n", new Uint8Array([1]), "note")).wrote)
+      .toBe("d1")
+    expect((await blobs.put("objects/m", new Uint8Array([2]), "manifest")).wrote)
+      .toBe("d1")
+    await blobs.put("objects/img", new Uint8Array([3]), "attachment")
+    await blobs.put("objects/header", new Uint8Array([4]), "header")
+    expect(DB.blobs.has("objects/n")).toBe(true)
+    expect(DB.blobs.has("objects/m")).toBe(true)
+    expect(DB.blobs.has("objects/img")).toBe(false)
+    expect(DB.blobs.has("objects/header")).toBe(false)
+    expect(VAULT.data.has("objects/img")).toBe(true)
+    expect(blobs.describe().primary).toBe("d1")
+    const found = await blobs.get("objects/n", "note")
+    expect(found.from).toBe("d1")
+    expect([...new Uint8Array(found.bytes)]).toEqual([1])
+  })
+
+  it("старый объект из KV читается после включения D1", async () => {
+    const VAULT = memoryBinding({ "objects/old": new Uint8Array([7]) })
+    const blobs = createBlobStore(
+      { VAULT, DB: fakeD1(), NOTES_DB: "d1" })
+    const found = await blobs.get("objects/old", "note")
+    expect([...new Uint8Array(found.bytes)]).toEqual([7])
+  })
+
+  it("отказ D1 не валит запись: объект уходит в запасное хранилище", async () => {
+    const VAULT = memoryBinding()
+    const blobs = createBlobStore(
+      { VAULT, DB: fakeD1({ failPut: true }), NOTES_DB: "d1" })
+    const result = await blobs.put("objects/n", new Uint8Array([5]), "note")
+    expect(result.spilled).toBe(true)
+    expect(VAULT.data.has("objects/n")).toBe(true)
+    const found = await blobs.get("objects/n", "note")
+    expect([...new Uint8Array(found.bytes)]).toEqual([5])
+  })
+
+  it("объект крупнее предела строки D1 уходит в запасное хранилище", async () => {
+    const VAULT = memoryBinding()
+    const DB = fakeD1()
+    const blobs = createBlobStore({ VAULT, DB, NOTES_DB: "d1" })
+    const big = new Uint8Array(1_900_001)
+    const result = await blobs.put("objects/big", big, "note")
+    expect(result.spilled).toBe(true)
+    expect(DB.blobs.has("objects/big")).toBe(false)
+    expect(VAULT.data.get("objects/big").byteLength).toBe(1_900_001)
+  })
+})

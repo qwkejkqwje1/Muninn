@@ -724,3 +724,10 @@ export async function requestTrust(
 export function getObjectFresh(id: string): Promise<Uint8Array> {
   return limited(() => download("/api/v1/objects/" + encodeURIComponent(id)))
 }
+
+export async function getUsage(): Promise<{ store: string; writes: number }[]> {
+  const data = await request<{ usage: { store: string; writes: number }[] }>(
+    "/api/v1/usage"
+  )
+  return data.usage ?? []
+}

@@ -225,7 +225,31 @@ async function vaultGet(env, key, kind, verify) {
 }
 
 async function vaultPut(env, key, bytes, kind) {
-  return store(env).put(key, bytes, kind)
+  const result = await store(env).put(key, bytes, kind)
+  await countUsage(env, result?.wrote || "other")
+  return result
+}
+
+// Общий для всех устройств счётчик записей по хранилищам за сутки UTC.
+const USAGE_TABLE = "CREATE TABLE IF NOT EXISTS usage_daily " +
+  "(day TEXT, store TEXT, writes INTEGER, PRIMARY KEY (day, store))"
+
+async function countUsage(env, name) {
+  try {
+    await env.DB.prepare(USAGE_TABLE).run()
+    await env.DB.prepare(
+      "INSERT INTO usage_daily VALUES (?, ?, 1) " +
+      "ON CONFLICT(day, store) DO UPDATE SET writes = writes + 1"
+    ).bind(new Date().toISOString().slice(0, 10), name).run()
+  } catch { /* счётчик не должен ломать запись */ }
+}
+
+async function getUsage(env) {
+  await env.DB.prepare(USAGE_TABLE).run()
+  const { results } = await env.DB.prepare(
+    "SELECT store, writes FROM usage_daily WHERE day = ?"
+  ).bind(new Date().toISOString().slice(0, 10)).all()
+  return json({ ok: true, usage: results ?? [] })
 }
 
 async function vaultDelete(env, key) {
@@ -861,6 +885,24 @@ async function testBackendConnection(env) {
   }
 }
 
+// Старые манифесты быстро заполнили бы 500 МБ D1: оставляем
+// несколько последних. По 3 за раз из-за лимита подзапросов.
+async function pruneManifests(env, currentId) {
+  if (env.NOTES_DB !== "d1") return
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT object_id FROM cloud_objects WHERE kind = 'manifest' " +
+      "AND object_id != ? AND created_at < ? " +
+      "ORDER BY created_at DESC LIMIT 3 OFFSET 5"
+    ).bind(currentId, Date.now() - 600000).all()
+    for (const { object_id } of results ?? []) {
+      await vaultDelete(env, "objects/" + object_id)
+      await env.DB.prepare("DELETE FROM cloud_objects WHERE object_id = ?")
+        .bind(object_id).run()
+    }
+  } catch { /* уборка не должна ломать сохранение */ }
+}
+
 async function publishHead(request, env, rekey = false) {
   let body
   try { body = await request.json() } catch {
@@ -897,6 +939,7 @@ async function publishHead(request, env, rekey = false) {
   }
   if (result.meta.changes !== 1)
     return failure(409, "REVISION_CONFLICT", "Хранилище изменено на другом устройстве.")
+  if (!rekey) await pruneManifests(env, manifestId)
   return json({ ok: true, manifestId, generation, savedAt: now })
 }
 
@@ -1379,6 +1422,8 @@ async function api(request, env, ctx) {
     return getVault(env)
   }
 
+  if (url.pathname === "/api/v1/usage" && request.method === "GET")
+    return getUsage(env)
   if (url.pathname === "/api/v1/backends" && request.method === "GET")
     return backendsInfo(env)
   if (url.pathname === "/api/v1/mirror/sync" && request.method === "POST")

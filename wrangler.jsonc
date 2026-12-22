@@ -3,6 +3,7 @@
   "name": "muninn",
   "pages_build_output_dir": "./dist",
   "compatibility_date": "2025-06-01",
+  "vars": { "NOTES_DB": "d1" },
   "d1_databases": [
     {
       "binding": "DB",
