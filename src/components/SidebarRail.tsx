@@ -1,4 +1,4 @@
-import { ListChecks, Archive, Trash2, Settings, LockKeyhole, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText } from "lucide-react"
+import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText } from "lucide-react"
 import SectionList from "./SectionList"
 import { templateNotes } from "../core/templates"
 import { noteTitle } from "../core/models"
@@ -20,7 +20,6 @@ export function SidebarRail({
   go,
   inboxCount,
   isNotesSection,
-  lock,
   openDaily,
   openTasks,
   page,
@@ -36,7 +35,6 @@ export function SidebarRail({
   syncInfo,
   templateMenu,
   togglePinSection,
-  trusted,
   vault
 }: any) {
   return (
@@ -203,15 +201,6 @@ export function SidebarRail({
               onClick={() => go("settings")}
             >
               <Settings size={15} />
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              title={trusted ? "Выйти с этого устройства" : "Заблокировать"}
-              aria-label={trusted ? "Выйти с этого устройства" : "Заблокировать"}
-              onClick={() => void lock()}
-            >
-              <LockKeyhole size={15} />
             </button>
           </div>
 

@@ -216,13 +216,13 @@ const NoteCard = memo(function NoteCard({
               <span
                 key={t}
                 className="tag-pill is-clickable"
-                title={"Открыть раздел #" + t}
+                title={"Открыть тег " + t}
                 onClick={e => {
                   e.stopPropagation()
                   onSelectTag(t)
                 }}
               >
-                #{t}
+                {t}
               </span>
             ))}
             {note.tags.length > (isList ? 4 : 6) && (

@@ -433,7 +433,7 @@ export function Graph({
           >
             <option value="">Все теги</option>
             {tags.map(name => (
-              <option key={name} value={name}>#{name}</option>
+              <option key={name} value={name}>{name}</option>
             ))}
           </select>
           <label className="graph-connected">

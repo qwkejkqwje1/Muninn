@@ -98,10 +98,13 @@ export function noteExcerpt(
   if (!source.trim()) return ""
 
   const cleaned = stripTaskMarkers(source)
-    // Убрать встроенные изображения muninn-img
-    .replace(/!\[[^\]]*\]\(muninn-img:[^)]+\)/gi, "")
-    // Убрать обычные markdown-картинки
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    // Убрать встроенные изображения muninn-img (с ! и без)
+    .replace(/!?\[[^\]]*\]\(muninn-img:[^)]+\)/gi, "")
+    // Markdown-картинки: осмысленный alt оставить, служебный убрать
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_all, alt: string) =>
+      /^(image|photo|picture|img|фото|картинка|изображение)$/i.test(alt.trim())
+        ? ""
+        : alt)
     // Wiki-ссылки [[Заголовок|Подпись]] -> Подпись, [[Заголовок]] -> Заголовок
     .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2")
     .replace(/\[\[([^\]]+)\]\]/g, "$1")

@@ -2631,7 +2631,6 @@ function Workspace({
   go={go}
   inboxCount={inboxCount}
   isNotesSection={isNotesSection}
-  lock={lock}
   openDaily={openDaily}
   openTasks={openTasks}
   page={page}
@@ -2647,7 +2646,6 @@ function Workspace({
   syncInfo={syncInfo}
   templateMenu={templateMenu}
   togglePinSection={togglePinSection}
-  trusted={trusted}
   vault={vault}
 />
 

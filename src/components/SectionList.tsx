@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Folder, Hash, Inbox, Pin } from "lucide-react"
+import { Folder, Inbox, Pin, Tag } from "lucide-react"
 import type { SectionNode } from "../core/navigation"
 
 interface SectionListProps {
@@ -94,7 +94,7 @@ export default function SectionList({
               {node.isFolder ? (
                 <Folder size={14} color={color} strokeWidth={1.9} />
               ) : (
-                <Hash size={14} color={color} strokeWidth={2} />
+                <Tag size={14} color={color} strokeWidth={1.9} />
               )}
               <span className="section-row-name">{node.name}</span>
             </button>

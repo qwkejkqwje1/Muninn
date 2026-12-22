@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { newNote, type Note } from "./models"
+import { newNote, noteTitle, type Note } from "./models"
 import {
   formatNoteDateTime,
   noteExcerpt,
@@ -98,6 +98,36 @@ describe("noteExcerpt", () => {
     expect(text).not.toContain("muninn-task:")
     expect(text).not.toContain("**")
     expect(text).toContain("Важно и выделено")
+  })
+
+  it("strips muninn-img captions with and without ! and generic image alt", () => {
+    const body = [
+      "![image](muninn-img:67921b8c-1111-4111-8111-111111111111)",
+      "[image](muninn-img:e7641731-2222-4222-8222-222222222222)",
+      "![image](https://example.com/pic.png)",
+      "![схема сети](https://example.com/net.png)",
+      "Ссылка [статья](https://example.com/post) в тексте"
+    ].join("\n")
+    const text = noteExcerpt(body, 300)
+    expect(text).not.toContain("muninn-img:")
+    expect(text).not.toContain("67921b8c")
+    expect(text).not.toContain("image")
+    expect(text).toContain("схема сети")
+    expect(text).toContain("Ссылка статья в тексте")
+    expect(text).not.toContain("example.com")
+  })
+
+  it("noteTitle skips raw muninn-img first lines", () => {
+    const note = makeNote({
+      title: "",
+      body: "![image](muninn-img:67921b8c-1111-4111-8111-111111111111)\nНастоящий заголовок"
+    })
+    expect(noteTitle(note)).toBe("Настоящий заголовок")
+    const onlyImage = makeNote({
+      title: "",
+      body: "[image](muninn-img:e7641731-2222-4222-8222-222222222222)"
+    })
+    expect(noteTitle(onlyImage)).toBe("Без названия")
   })
 })
 

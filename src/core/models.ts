@@ -138,8 +138,21 @@ export function newNote(body = ""): Note {
 }
 
 export function noteTitle(n: Note): string {
-  return n.title.trim()
-    || n.body.split("\n")[0].slice(0, 70)
-    || "Без названия"
+  if (n.title.trim()) return n.title.trim()
+  for (const line of n.body.split("\n")) {
+    const cleaned = line
+      .replace(/!?\[[^\]]*\]\(muninn-img:[^)]+\)/gi, "")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_all, alt: string) =>
+        /^(image|photo|picture|img|фото|картинка|изображение)$/i.test(alt.trim())
+          ? ""
+          : alt)
+      .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2")
+      .replace(/\[\[([^\]]+)\]\]/g, "$1")
+      .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
+      .replace(/^\s{0,3}#{1,6}\s+/, "")
+      .trim()
+    if (cleaned) return cleaned.slice(0, 70)
+  }
+  return "Без названия"
 }
 

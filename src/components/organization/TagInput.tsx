@@ -17,14 +17,12 @@ interface TagInputProps {
     tags: string[],
   ) => void;
 
-  colors?: Record<string, string>;
 }
 
 export function TagInput({
   value,
   suggestions,
   onChange,
-  colors = {},
 }: TagInputProps) {
   const [query, setQuery] =
     useState("");
@@ -93,13 +91,9 @@ export function TagInput({
             type="button"
             className="tag-chip"
             onClick={() => remove(tag)}
-            style={{
-              borderColor:
-                colors[normalizeTag(tag)] ??
-                "#64748b",
-            }}
+            title={"Убрать тег " + tag}
           >
-            #{tag} ×
+            {tag} ×
           </button>
         ))}
 
@@ -146,7 +140,7 @@ export function TagInput({
               type="button"
               onClick={() => add(tag)}
             >
-              #{tag}
+              {tag}
             </button>
           ))}
 
@@ -158,7 +152,7 @@ export function TagInput({
                 type="button"
                 onClick={() => add(query)}
               >
-                + Создать #{normalized}
+                + Создать тег {normalized}
               </button>
             )}
         </div>
