@@ -12,6 +12,7 @@ import {
   useEffect,
   useRef,
   useMemo,
+  useCallback,
   useDeferredValue
 } from "react"
 
@@ -927,11 +928,17 @@ function Workspace({
     let changed = 0
     const localIds = new Set(localVault.notes.map(n => n.id))
 
+    let seen = 0
     for (const note of localVault.notes) {
       const before = base.noteObjects[note.id]
       if (!before || before.hash !== await notePayloadHash(note)) {
         changed++
       }
+      // Уступаем главный поток отрисовке: цепочка микрозадач на
+      // 1 769 заметок не давала браузеру нарисовать оптимистичное
+      // обновление (карточка «висела» после удаления).
+      if (++seen % 128 === 0)
+        await new Promise(r => setTimeout(r, 0))
     }
 
     for (const id of Object.keys(base.noteObjects)) {
@@ -2230,6 +2237,37 @@ function Workspace({
     }
   }
 
+  // Стабильные колбэки карточек: инлайн-стрелки в renderCard
+  // пробивали React.memo NoteCard, и каждое изменение (удаление
+  // одной заметки) перерисовывало все ~120 видимых карточек.
+  const cardHandlersRef = useRef<any>(null)
+  cardHandlersRef.current = {
+    open: (note: Note, shiftKey: boolean) => {
+      if (!selectMode) openNote(note)
+      else if (shiftKey) bulk.selectRange(selection.map(x => x.id), note.id)
+      else bulk.toggle(note.id)
+    },
+    toggleTask,
+    selectTag: (tag: string) => { go("cards"); setFolder(tag) },
+    setColor: (note: Note, color: Note["color"]) => patch(note, { color }),
+    pin: (note: Note) => patch(note, { pinned: !note.pinned }),
+    archive: (note: Note) => patch(note, { archived: !note.archived }),
+    trash: (note: Note) => patch(note, { deleted: true }),
+    restore: (note: Note) => patch(note, { deleted: false }),
+    deleteForever: (id: string) => {
+      if (confirm("Удалить безвозвратно?")) deleteForever(id)
+    }
+  }
+  const cardOnOpen = useCallback((n: Note, s: boolean) => cardHandlersRef.current.open(n, s), [])
+  const cardOnToggleTask = useCallback((a: string, b: string) => cardHandlersRef.current.toggleTask(a, b), [])
+  const cardOnSelectTag = useCallback((t: string) => cardHandlersRef.current.selectTag(t), [])
+  const cardOnSetColor = useCallback((n: Note, c: Note["color"]) => cardHandlersRef.current.setColor(n, c), [])
+  const cardOnTogglePin = useCallback((n: Note) => cardHandlersRef.current.pin(n), [])
+  const cardOnToggleArchive = useCallback((n: Note) => cardHandlersRef.current.archive(n), [])
+  const cardOnTrash = useCallback((n: Note) => cardHandlersRef.current.trash(n), [])
+  const cardOnRestore = useCallback((n: Note) => cardHandlersRef.current.restore(n), [])
+  const cardOnDeleteForever = useCallback((id: string) => cardHandlersRef.current.deleteForever(id), [])
+
   function renderCard(n: Note) {
     const isList = viewMode === "list" && page !== "feed" && page !== "home"
     return (
@@ -2241,25 +2279,16 @@ function Workspace({
         selectMode={selectMode}
         selected={bulk.selected.has(n.id)}
         colorMenuOpen={colorMenuId === n.id}
-        onOpen={(note, shiftKey) => {
-          if (!selectMode) openNote(note)
-          else if (shiftKey) bulk.selectRange(selection.map(x => x.id), note.id)
-          else bulk.toggle(note.id)
-        }}
-        onToggleTask={toggleTask}
-        onSelectTag={tag => {
-          go("cards")
-          setFolder(tag)
-        }}
+        onOpen={cardOnOpen}
+        onToggleTask={cardOnToggleTask}
+        onSelectTag={cardOnSelectTag}
         onToggleColorMenu={setColorMenuId}
-        onSetColor={(note, color) => patch(note, { color })}
-        onTogglePin={note => patch(note, { pinned: !note.pinned })}
-        onToggleArchive={note => patch(note, { archived: !note.archived })}
-        onTrash={note => patch(note, { deleted: true })}
-        onRestore={note => patch(note, { deleted: false })}
-        onDeleteForever={id => {
-          if (confirm("Удалить безвозвратно?")) deleteForever(id)
-        }}
+        onSetColor={cardOnSetColor}
+        onTogglePin={cardOnTogglePin}
+        onToggleArchive={cardOnToggleArchive}
+        onTrash={cardOnTrash}
+        onRestore={cardOnRestore}
+        onDeleteForever={cardOnDeleteForever}
       />
     )
   }

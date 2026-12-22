@@ -47,6 +47,8 @@ export async function saveFastSnapshot(
   snapshot: FastSnapshot
 ): Promise<void> {
   if (!hasIDB()) return
+  // Не блокируем отрисовку сериализацией всего хранилища.
+  await new Promise(r => setTimeout(r, 0))
   try {
     // Храним без полных оригиналов вложений (только миниатюры и тексты)
     const lean: FastSnapshot = {

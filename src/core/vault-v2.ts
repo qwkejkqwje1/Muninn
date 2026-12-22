@@ -283,8 +283,17 @@ async function payloadHash(id: string, payload: string): Promise<string> {
   return hash
 }
 
+// Заметки в приложении неизменяемы (patch создаёт новый объект),
+// поэтому хэш можно кэшировать по идентичности объекта: при
+// удалении одной заметки остальные 1 768 не сериализуются заново.
+const identityHash = new WeakMap<Note, string>()
+
 export async function notePayloadHash(note: Note): Promise<string> {
-  return payloadHash(note.id, JSON.stringify(notePayload(note)))
+  const known = identityHash.get(note)
+  if (known) return known
+  const hash = await payloadHash(note.id, JSON.stringify(notePayload(note)))
+  identityHash.set(note, hash)
+  return hash
 }
 
 export async function loadHeader(): Promise<Envelope | null> {

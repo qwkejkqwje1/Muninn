@@ -207,6 +207,25 @@ describe("офлайн-очередь", () => {
     ).rejects.toThrow()
   })
 
+  it("снимок очереди не хранит миниатюры, оригинал и ссылки целы", async () => {
+    const vaultKey = await key()
+    const snap = snapshot()
+    snap.vault.notes[0].images = [{
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "a.webp", type: "image/webp",
+      data: "AAAA", thumb: "BBBB",
+      objectId: "22222222-2222-4222-8222-222222222222",
+      thumbObjectId: "33333333-3333-4333-8333-333333333333"
+    } as never]
+    const restored = await unsealPending(
+      vaultKey, "vault-1", await sealPending(vaultKey, "vault-1", snap))
+    const image = restored.vault.notes[0].images[0]
+    expect(image.thumb).toBeUndefined()
+    expect(image.data).toBe("AAAA")
+    expect(image.thumbObjectId)
+      .toBe("33333333-3333-4333-8333-333333333333")
+  })
+
   it("очередь переживает перезапуск и очищается после отправки", async () => {
     const vaultKey = await key()
     const backing = new Map<string, Uint8Array>()

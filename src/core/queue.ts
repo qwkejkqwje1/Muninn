@@ -25,6 +25,18 @@ export async function sealPending(
   vaultId: string,
   snapshot: PendingSnapshot
 ): Promise<Uint8Array> {
+  // Миниатюры в снимок не кладём: они восстанавливаются из
+  // thumbObjectId, а снимок без них в разы меньше и быстрее
+  // сериализуется/шифруется на главном потоке.
+  const lean: PendingSnapshot = {
+    ...snapshot,
+    vault: {
+      ...snapshot.vault,
+      notes: snapshot.vault.notes.map(n => n.images.some(i => i.thumb)
+        ? { ...n, images: n.images.map(i => ({ ...i, thumb: undefined })) }
+        : n)
+    }
+  }
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const cipher = new Uint8Array(await crypto.subtle.encrypt(
     {
@@ -36,7 +48,7 @@ export async function sealPending(
       )
     },
     key,
-    encoder.encode(JSON.stringify(snapshot))
+    encoder.encode(JSON.stringify(lean))
   ))
 
   const out = new Uint8Array(12 + cipher.length)
