@@ -1,3 +1,4 @@
+import { ocrEnabled, setOcrEnabled } from "../core/ocr"
 import { useState } from "react"
 import {
   Download,
@@ -136,7 +137,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.34-alpha</p>
+        <p className="muted">Muninn 0.6.35-alpha</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -157,6 +158,17 @@ export default function SettingsView(props: SettingsViewProps) {
 
       {props.tab === "general" && (
         <div className="settings-grid">
+          <section className="panel">
+            <h3>Текст на картинках</h3>
+            <label>
+              <input
+                type="checkbox"
+                defaultChecked={ocrEnabled()}
+                onChange={e => setOcrEnabled(e.target.checked)}
+              />{" "}
+              Искать по тексту на картинках (распознаётся в фоне на этом устройстве)
+            </label>
+          </section>
           <section className="panel">
             <h3>Интерфейс</h3>
 
@@ -421,7 +433,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.34-alpha · AES-256-GCM ·{" "}
+              Muninn 0.6.35-alpha · AES-256-GCM ·{" "}
               {props.kdf === "Argon2id"
                 ? "Argon2id (32 МиБ, memory-hard)"
                 : "PBKDF2-SHA256 (600 000 итераций — при смене пароля обновится до Argon2id)"}

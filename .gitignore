@@ -23,3 +23,5 @@ exports/
 private/
 .wrangler/
 worker-dist/
+
+public/ocr/

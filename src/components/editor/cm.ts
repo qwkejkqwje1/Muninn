@@ -283,10 +283,13 @@ export function mount(
             : img.data
               ? `data:${img.type};base64,${img.data}`
               : ""
-          if (!src) continue
           const start = match.index ?? 0
           const end = start + match[0].length
-          syntax(start, end)
+          // Служебная разметка всегда скрыта и удаляется целиком.
+          const marker = Decoration.replace({}).range(from + start, from + end)
+          ranges.push(marker)
+          atomic.push(marker)
+          if (!src) continue
           ranges.push(
             Decoration.widget({
               widget: new InlineImageWidget(

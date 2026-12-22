@@ -88,7 +88,7 @@ export function matchesFilter(
 
   if (filter.query?.trim()) {
     const haystack =
-      `${note.title}\n${note.body}`
+      `${note.title}\n${note.body}\n${((note as { images?: { ocr?: string }[] }).images ?? []).map(i => i.ocr ?? "").join("\n")}`
         .normalize("NFC")
         .toLowerCase();
 

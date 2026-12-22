@@ -69,6 +69,7 @@ type Box = z.infer<typeof boxSchema>
 export type Envelope = z.infer<typeof envelopeSchema>
 
 export interface V2State {
+  chunks?: string[]
   // Заметки, которые не открылись: ссылки сохраняются в манифесте.
   damaged?: {
     entry: { id: string; objectId: string; hash: string; at?: number; refs?: string[] }

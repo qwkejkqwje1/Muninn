@@ -1,3 +1,4 @@
+import { chunking, joinManifest, splitManifest } from "./manifest-chunks"
 import { gzipSync, gunzipSync } from "fflate"
 import {
   base64, bytes64, createVault, unlockVault,
@@ -243,6 +244,7 @@ function notePayload(note: Note) {
     ...note,
     images: note.images.map(image => ({
       id: image.id,
+      ocr: image.ocr,
       name: image.name,
       type: image.type,
       objectId: image.objectId,
@@ -524,15 +526,32 @@ export async function persistV2(
     ...(deviceId ? { deviceId } : {})
   }
   const manifestId = crypto.randomUUID()
+  let stored: unknown = manifest
+  let chunks: string[] | undefined
+  if (state.chunks?.length || vault.notes.length >= chunking.minNotes) {
+    const { root, parts } = splitManifest(manifest)
+    chunks = []
+    for (const part of parts) {
+      const id = await deriveObjectId(
+        session.key, "note", enc.encode("chunk:" + JSON.stringify(part)))
+      if (!state.chunks?.includes(id)) {
+        // Тип "note": объекты типа "manifest" воркер вычищает как старые.
+        await putObject(id, "note", await encryptObject(
+          session.key, id, "manifest", encodeManifestBytes(part)), true)
+      }
+      chunks.push(id)
+    }
+    stored = { ...root, chunks }
+  }
   await putObject(manifestId, "manifest", await encryptObject(
     session.key, manifestId, "manifest",
-    encodeManifestBytes(manifest)))
+    encodeManifestBytes(stored)))
   await publish(state.manifestId, manifestId, generation)
   recordGeneration(vault.id, generation)
   return {
     key: session.key, vault,
     envelope: { ...session.envelope, revision: generation },
-    v2: { manifestId, generation, noteObjects, attachments, history, damaged }
+    v2: { manifestId, generation, noteObjects, attachments, history, damaged, chunks }
   }
 }
 
@@ -637,9 +656,13 @@ export async function loadRemoteState(
   const head = await getHead2()
   if (!head.exists || !head.manifestId)
     throw new Error("Облачное хранилище не найдено.")
-  const manifest = decodeManifestBytes(await decryptObject(
-    key, head.manifestId, "manifest",
-    await getObject(head.manifestId))) as Manifest
+  const read = async (id: string) => decodeManifestBytes(
+    await decryptObject(key, id, "manifest", await getObject(id))) as any
+  let manifest = await read(head.manifestId) as Manifest
+  const root = manifest as any
+  const chunks: string[] | undefined =
+    root.schemaVersion === 3 ? root.chunks : undefined
+  if (chunks) manifest = joinManifest(root, await Promise.all(chunks.map(read)))
   if (
     manifest.schemaVersion !== 2 ||
     !Array.isArray(manifest.notes) ||
@@ -710,6 +733,8 @@ export async function loadRemoteState(
     })
   )
   const notes = loaded.filter((n): n is Note => n !== null)
+  // Корзины перемешивают порядок: восстанавливаем «новые сверху».
+  if (chunks) notes.sort((a, b) => b.created - a.created)
 
   return {
     manifestId: head.manifestId,
@@ -730,6 +755,7 @@ export async function loadRemoteState(
         }])),
       attachments: manifest.attachments,
       damaged,
+      chunks,
       history: sanitizeHistory(
         manifest.history, new Set(manifest.notes.map(n => n.id)))
     },

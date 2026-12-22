@@ -236,6 +236,7 @@ export function noteMatchesQuery(note: Note, parsed: ParsedQuery): boolean {
     const hay = [
       note.title,
       note.body,
+      ...note.images.map(i => (i.ocr ?? "").replace(/\s+/g, " ")),
       note.folder,
       ...note.tags.map(t => "#" + t)
     ]

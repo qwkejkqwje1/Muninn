@@ -35,6 +35,7 @@ export function findOrphans(
   const live = new Set<string>([
     "header",
     state.manifestId,
+    ...(state.chunks ?? []),
     ...Object.values(state.noteObjects).map(note => note.objectId),
     // Версии заметок и их вложения — не мусор.
     ...historyObjectIds(state.history)

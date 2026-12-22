@@ -10,6 +10,17 @@ export function setThumbKey(next: CryptoKey) {
   key = next
 }
 
+export async function loadThumb(image: ImageData): Promise<void> {
+  const id = image.thumbObjectId
+  if (!key || !id || image.thumb || image.data) return
+  try {
+    image.thumb = base64(await decryptObject(
+      key, id, "attachment", await getObject(id)))
+  } catch {
+    // остаётся плейсхолдер
+  }
+}
+
 export function useLazyThumb(image: ImageData) {
   const [element, setElement] = useState<Element | null>(null)
   const [, redraw] = useState(0)

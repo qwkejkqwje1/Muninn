@@ -71,11 +71,13 @@ import { remarkHighlight } from "../core/editor/remark-highlight"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { loadAttachment } from "../core/attachment-cache"
 import HistoryPanel from "./HistoryPanel"
+import { loadThumb } from "../core/lazy-thumb"
 import { installImagePaste } from "../core/paste"
 import { markCheckpoint } from "../core/history"
 import {
   imageIdFromSrc,
   imageMarkdown,
+  inlineImageIds,
   muninnUrlTransform
 } from "../core/editor/inline-images"
 import Gallery, {
@@ -386,6 +388,21 @@ export default function Editor({
     document.addEventListener("visibilitychange", flush)
     return () => document.removeEventListener("visibilitychange", flush)
   }, [persist])
+
+  const inlineIds = inlineImageIds(draft.body)
+  const [thumbsReady, setThumbsReady] = useState(0)
+
+  useEffect(() => {
+    let alive = true
+    void Promise.all(draft.images.map(loadThumb)).then(() => {
+      if (alive) setThumbsReady(n => n + 1)
+    })
+    return () => { alive = false }
+  }, [draft.images])
+
+  // Новая ссылка на массив заставляет редактор перерисовать превью.
+  const inlineImages = useMemo(
+    () => [...draft.images], [draft.images, thumbsReady])
 
   const finish = useCallback(async () => {
     const ok = await persist()
@@ -704,7 +721,9 @@ export default function Editor({
 
       <div className="editor-canvas">
         <div className="images">
-          {draft.images.map((image, index) => (
+          {draft.images.map((image, index) =>
+            // Вставленная в текст картинка не повторяется сверху.
+            !preview && inlineIds.includes(image.id.toLowerCase()) ? null : (
             <EditorImage
               large={index === 0}
               key={image.id}
@@ -741,7 +760,8 @@ export default function Editor({
                 )
               }))}
             />
-          ))}
+          )
+          )}
         </div>
 
         <input
@@ -955,7 +975,7 @@ export default function Editor({
             fontSize={editorSettings.fontSize}
             handleRef={editorHandleRef}
             onImageFiles={insertImageFiles}
-            images={draft.images}
+            images={inlineImages}
             onOpenImage={idx => setGalleryIndex(idx)}
           />
           </>
@@ -1172,7 +1192,7 @@ export default function Editor({
         {galleryIndex !== null && (
           <Gallery
             session={session}
-            images={draft.images}
+            images={inlineImages}
             index={galleryIndex}
             close={() => setGalleryIndex(null)}
           />
@@ -1204,7 +1224,19 @@ export default function Editor({
     </section>
   )
 
-  return inline ? editorContent : <div className="overlay">{editorContent}</div>
+  return inline ? editorContent : (
+    <div
+      className="overlay"
+      onMouseDown={event => {
+        // Только щелчок по самому фону: выделение мышью не закрывает.
+        if (event.target === event.currentTarget && event.button === 0) {
+          void finish()
+        }
+      }}
+    >
+      {editorContent}
+    </div>
+  )
 }
 
 

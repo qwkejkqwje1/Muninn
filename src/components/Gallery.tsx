@@ -15,6 +15,7 @@ import { bytes64, type Session } from "../core/crypto"
 import type { ImageData } from "../core/models"
 import { downloadBlob } from "../core/portable"
 import { useLazyThumb } from "../core/lazy-thumb"
+import { recognizeText } from "../core/ocr"
 
 // Миниатюра для карточек и списка редактора. Старой картинке без
 // миниатюры показываем оригинал, если он уже в памяти, иначе
@@ -151,6 +152,8 @@ export default function Gallery({
   const [at, setAt] = useState(index)
   const [zoom, setZoom] = useState(false)
   const touchStart = useRef(0)
+  const [text, setText] = useState<{ id: string; value: string } | null>(null)
+  const [reading, setReading] = useState(false)
   const lastTap = useRef(0)
 
   const image = images[Math.min(at, images.length - 1)]
@@ -203,6 +206,25 @@ export default function Gallery({
         <div className="spacer" />
         <button
           type="button"
+          disabled={!full?.data || reading}
+          title="Извлечь текст"
+          onClick={async () => {
+            if (!full?.data) return
+            setReading(true)
+            try {
+              const found = await recognizeText(`data:${full.type};base64,${full.data}`)
+              setText({ id: image.id, value: found || "Текст не найден." })
+            } catch {
+              setText({ id: image.id, value: "Не удалось распознать. Проверьте связь." })
+            } finally {
+              setReading(false)
+            }
+          }}
+        >
+          {reading ? <LoaderCircle className="spin" size={20} /> : "Aa"}
+        </button>
+        <button
+          type="button"
           disabled={!full?.data}
           title="Скачать оригинал"
           onClick={() => {
@@ -246,6 +268,16 @@ export default function Gallery({
             <ChevronRight size={28} />
           </button>
         </>
+      )}
+
+      {text?.id === image.id && (
+        <div className="gallery-text">
+          <textarea readOnly value={text.value} aria-label="Текст с картинки" />
+          <button type="button" onClick={() => void navigator.clipboard.writeText(text.value)}>
+            Копировать
+          </button>
+          <button type="button" onClick={() => setText(null)}>Скрыть</button>
+        </div>
       )}
 
       {full?.data ? (

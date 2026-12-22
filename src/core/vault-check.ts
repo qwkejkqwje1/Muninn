@@ -9,6 +9,7 @@ export async function checkVault(
   const state = session.v2
   if (!state?.manifestId) throw new Error("Нет активного манифеста.")
   const refs = new Map<string, string>([[state.manifestId, "manifest"]])
+  for (const id of state.chunks ?? []) refs.set(id, "manifest")
   const notes = [
     ...Object.values(state.noteObjects),
     ...(state.damaged ?? []).map(d => d.entry),

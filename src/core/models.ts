@@ -33,7 +33,8 @@ export const imageSchema = z.object({
   thumb: base64Data.optional(),
   size: z.number().int().nonnegative().optional(),
   hash: z.string().max(100).optional(),
-  thumbHash: z.string().max(100).optional()
+  thumbHash: z.string().max(100).optional(),
+  ocr: z.string().max(20000).optional()
 }).refine(
   image => Boolean(image.data || image.objectId),
   { message: "У изображения нет данных и ссылки на объект." }

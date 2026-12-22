@@ -1,3 +1,5 @@
+import { useOcrIndex } from "./core/use-ocr-index"
+import { TaskCalendar } from "./components/TaskCalendar"
 import { TasksView } from "./components/TasksView"
 import { SidebarRail } from "./components/SidebarRail"
 import { backgroundPaused } from "./core/quota"
@@ -418,6 +420,9 @@ function Workspace({
   const [editor, setEditor] = useState<Note | null>(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  // Пока открыт редактор, фон не трогает заметки: черновик затёр бы результат.
+  useOcrIndex(session.vault, session.key, !!editor || busy,
+    transform => change(transform))
   const [cloudStats, setCloudStats] = useState<CloudStorageStats | null>(null)
   const [gallery, setGallery] = useState<{
     images: ImageData[]
@@ -3263,6 +3268,15 @@ function Workspace({
                 </>
               )}
 
+              {page === "tasks" && (
+                <TaskCalendar
+                  tasks={openTasks}
+                  onOpen={id => {
+                    const note = notesById.get(id)
+                    if (note) openNote(note)
+                  }}
+                />
+              )}
               {page === "tasks" && <TasksView
   addQuick={addQuick}
   addTaskToNote={addTaskToNote}

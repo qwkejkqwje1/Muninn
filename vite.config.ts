@@ -44,6 +44,7 @@ export default defineConfig({
       workbox: {
         cleanupOutdatedCaches: true,
         navigateFallback: "/index.html",
+        globIgnores: ["ocr/**"],
         globPatterns: [
           "**/*.{js,css,html,png,svg,webmanifest,woff2}"
         ],
