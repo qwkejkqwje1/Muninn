@@ -8,6 +8,7 @@ import {
 } from "lucide-react"
 import { noteTitle, type Note } from "../core/models"
 import { formatNoteDateTime } from "../core/note-display"
+import { matchesSearch, matchSnippet, parseSearch } from "../core/search"
 
 export interface PaletteCommand {
   id: string
@@ -29,6 +30,7 @@ interface PaletteItem {
   kind: "command" | "note"
   title: string
   sub?: string
+  snippet?: string
   run: () => void
 }
 
@@ -66,21 +68,19 @@ export default function CommandPalette({
         }
       }))
 
+    const query = parseSearch(text)
+    // Команды не отвечают на фильтры «#тег» и «в:папка».
+    const filtered = query.tags.length > 0 || query.folders.length > 0
+
     const noteItems: PaletteItem[] = []
     for (const n of notes) {
       const title = noteTitle(n)
-      if (
-        tokens.length &&
-        !matches(
-          (title + " " + n.folder + " " + n.tags.join(" ") + " " + n.body).toLowerCase()
-        )
-      ) {
-        continue
-      }
+      if (tokens.length && !matchesSearch(n, query)) continue
       noteItems.push({
         key: "note:" + n.id,
         kind: "note",
         title,
+        snippet: matchSnippet(n, query),
         sub: `${n.folder || "Входящие"} · ${formatNoteDateTime(n.created)}`,
         run: () => {
           onClose()
@@ -115,7 +115,7 @@ export default function CommandPalette({
       return [...recentItems, ...cmdItems.slice(0, 6), ...restNotes.slice(0, 10)]
     }
 
-    return [...noteItems, ...cmdItems].slice(0, 30)
+    return [...noteItems, ...(filtered ? [] : cmdItems)].slice(0, 30)
   }, [text, commands, notes, recentIds, onClose, onOpenNote])
 
   useEffect(() => {
@@ -158,7 +158,7 @@ export default function CommandPalette({
             value={text}
             spellCheck={false}
             autoComplete="off"
-            placeholder="Перейти к заметке или выполнить команду…"
+            placeholder="Текст, #тег, в:папка или команда"
             onChange={e => setText(e.target.value)}
           />
           <button type="button" onClick={onClose} aria-label="Закрыть">
@@ -180,7 +180,12 @@ export default function CommandPalette({
               {item.kind === "command"
                 ? <Command size={15} className="accent" />
                 : <FileText size={15} className="muted" />}
-              <span className="palette-item-title">{item.title}</span>
+              <span className="palette-item-title">
+                {item.title}
+                {item.snippet && (
+                  <span className="palette-item-snippet">{item.snippet}</span>
+                )}
+              </span>
               {item.sub && (
                 <small className="palette-item-sub">
                   {item.kind === "note" && <Clock size={11} />}

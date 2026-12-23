@@ -13,6 +13,7 @@ import {
 import { tasksFromNote, type Note } from "../core/models"
 import {
   formatNoteDateTime,
+  formatRelativeDate,
   noteExcerptSegments,
   noteTitleSegments,
   type PreviewSegment
@@ -100,12 +101,12 @@ const NoteCard = memo(function NoteCard({
     useMemo(() => {
       const t = noteTitleSegments(note)
       const allTasks = tasksFromNote(note)
-      // Показываем до 6 пунктов чеклиста прямо на карточке (сначала открытые)
+      // На карточке до 3 пунктов (сначала открытые) и общий прогресс.
       const sortedTasks = [
         ...allTasks.filter(x => !x.done),
         ...allTasks.filter(x => x.done)
       ]
-      const vis = sortedTasks.slice(0, 6)
+      const vis = sortedTasks.slice(0, 3)
       const hidden = Math.max(0, sortedTasks.length - vis.length)
       const exc = allTasks.length
         ? []
@@ -126,7 +127,7 @@ const NoteCard = memo(function NoteCard({
         tasks: allTasks,
         visibleTasks: vis,
         hiddenTaskCount: hidden,
-        createdLabel: created,
+        createdLabel: formatRelativeDate(note.created),
         dateTooltip: tip
       }
     }, [note, isList])
@@ -193,6 +194,16 @@ const NoteCard = memo(function NoteCard({
             className="card-checklist"
             onClick={e => e.stopPropagation()}
           >
+            <div className="card-progress">
+              <progress
+                max={tasks.length}
+                value={tasks.filter(t => t.done).length}
+                aria-label="Выполнено пунктов"
+              />
+              <span>
+                {tasks.filter(t => t.done).length} из {tasks.length}
+              </span>
+            </div>
             {visibleTasks.map(task => (
               <label
                 key={task.id}

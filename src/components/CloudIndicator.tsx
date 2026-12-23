@@ -86,7 +86,6 @@ export default function CloudIndicator({
     synced: {
       label:
         "Синхронизировано" +
-        (sync.generation ? " · generation " + sync.generation : "") +
         (sync.at
           ? " · " + new Date(sync.at).toLocaleTimeString("ru-RU", {
               hour: "2-digit",

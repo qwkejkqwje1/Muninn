@@ -32,6 +32,8 @@ export default function Unlock({
   const [nextPass, setNextPass] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  // Подсказка, а не ошибка: показывается спокойным цветом.
+  const [notice, setNotice] = useState("")
   const [imported, setImported] =
     useState<Envelope | null>(null)
   const [importedZip, setImportedZip] =
@@ -61,24 +63,18 @@ export default function Unlock({
       .catch(() => setLocalVault(null))
   }, [existing])
 
-  async function migrateLocal() {
+  function migrateLocal() {
     if (!localVault || busy) return
-    setBusy(true)
     setError("")
-    try {
-      setImported(localVault)
-      setError("Введите мастер-пароль локального хранилища для переноса в облако v2.")
-      setBusy(false)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Не удалось перенести хранилище.")
-      setBusy(false)
-    }
+    setImported(localVault)
+    setNotice("Введите мастер-пароль прежнего хранилища, чтобы перенести его в облако.")
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
 
     if (busy) return
+    setNotice("")
 
     setError("")
     setBusy(true)
@@ -315,6 +311,7 @@ export default function Unlock({
           </>
         )}
 
+        {notice && <p className="muted">{notice}</p>}
         {error && <p className="error">{error}</p>}
 
         <label className="check">
@@ -419,7 +416,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.6.52-alpha · Облачное хранилище
+          Muninn 0.6.53-alpha · Облачное хранилище
         </small>
       </form>
     </main>

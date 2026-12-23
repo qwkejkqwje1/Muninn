@@ -132,14 +132,14 @@ interface Props {
 
 function readEditorSettings() {
   const fontSize = Number(
-    localStorage.getItem("muninn.editorFont") ?? 15
+    localStorage.getItem("muninn.editorFont") ?? 17
   )
   return {
     lineNumbers:
       localStorage.getItem("muninn.editorNumbers") === "1",
     fontSize: [13, 15, 17, 19].includes(fontSize)
       ? fontSize
-      : 15
+      : 17
   }
 }
 
@@ -843,6 +843,8 @@ export default function Editor({
 
         <input
           className="editor-title"
+          // Новая пустая заметка: курсор сразу в заголовке.
+          autoFocus={!exists && !draft.title && !draft.body}
           placeholder="Без названия"
           maxLength={300}
           value={draft.title}

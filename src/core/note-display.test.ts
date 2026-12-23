@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { newNote, noteTitle, type Note } from "./models"
 import {
   formatNoteDateTime,
+  formatRelativeDate,
   noteExcerpt,
   noteExcerptSegments,
   noteTaskProgress,
@@ -189,5 +190,15 @@ describe("noteTaskProgress", () => {
       body: "- [ ] One\n- [x] Two\n- [X] Three\nplain line"
     })
     expect(noteTaskProgress(note)).toEqual({ done: 2, total: 3 })
+  })
+})
+
+describe("formatRelativeDate", () => {
+  const now = new Date(2026, 0, 1, 0, 30)
+  const at = (...a: [number, number, number, number]) => new Date(...a).getTime()
+  it("сегодня — время, вчера — словом, в том числе через Новый год", () => {
+    expect(formatRelativeDate(at(2026, 0, 1, 0), now)).toBe("00:00")
+    expect(formatRelativeDate(at(2025, 11, 31, 23), now)).toBe("вчера")
+    expect(formatRelativeDate(at(2025, 11, 30, 23), now)).toContain("2025")
   })
 })

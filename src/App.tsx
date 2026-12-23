@@ -5,7 +5,6 @@ import { useReminders } from "./components/reminders"
 import { useCardSwipe, useListKeys, useRailGestures } from "./components/shortcuts"
 import { SavedSearches } from "./components/SavedSearches"
 import { useOcrIndex } from "./core/use-ocr-index"
-import { TaskCalendar } from "./components/TaskCalendar"
 import { SidebarRail } from "./components/SidebarRail"
 import { backgroundPaused } from "./core/quota"
 import { setThumbKey } from "./core/lazy-thumb"
@@ -3482,7 +3481,7 @@ function Workspace({
                   value={query}
                   spellCheck={false}
                   autoComplete="off"
-                  placeholder="Поиск по заметкам…"
+                  placeholder="Фильтр списка…"
                   onChange={e => {
                     if (!isNotesSection) setPage("cards")
                     setQuery(e.target.value)
@@ -3493,14 +3492,7 @@ function Workspace({
                     <X size={14} />
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    className="desktop-only"
-                    onClick={() => setPaletteOpen(true)}
-                    title="Командная палитра (Ctrl+K)"
-                  >
-                    <kbd>Ctrl K</kbd>
-                  </button>
+                  <kbd className="desktop-only" title="Нажмите / для фильтра списка">/</kbd>
                 )}
               </div>
 
@@ -3800,15 +3792,6 @@ function Workspace({
                 </>
               )}
 
-              {page === "tasks" && (
-                <TaskCalendar
-                  tasks={openTasks}
-                  onOpen={id => {
-                    const note = notesById.get(id)
-                    if (note) openNote(note)
-                  }}
-                />
-              )}
               {page === "tasks" && <TasksView
   addQuick={addQuick}
   addTaskToNote={addTaskToNote}

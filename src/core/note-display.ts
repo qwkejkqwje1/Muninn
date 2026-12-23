@@ -87,6 +87,28 @@ export function formatNoteDateTime(
   return `${datePart}, ${timePart}`
 }
 
+// Дата на карточке: свежие — словами, остальные без времени.
+// Полная дата остаётся в подсказке.
+export function formatRelativeDate(
+  timestamp: number,
+  now: Date = new Date()
+): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return "—"
+  const d = new Date(timestamp)
+  const day = (x: Date) =>
+    Date.UTC(x.getFullYear(), x.getMonth(), x.getDate())
+  const ago = Math.round((day(now) - day(d)) / 86_400_000)
+  if (ago === 0) {
+    return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+  }
+  if (ago === 1) return "вчера"
+  return d.toLocaleDateString("ru-RU", {
+    day: "numeric",
+    month: "short",
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" })
+  })
+}
+
 /**
  * Очищает Markdown-текст для аккуратного предпросмотра на карточке:
  * убирает технические маркеры задач, внутренние ссылки на картинки

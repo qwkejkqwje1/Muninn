@@ -1,5 +1,8 @@
 import { FolderTree } from "./organization/FolderTree"
-import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText } from "lucide-react"
+import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText,
+  PanelLeftClose,
+  PanelLeftOpen
+} from "lucide-react"
 import SectionList from "./SectionList"
 import { templateNotes } from "../core/templates"
 import { noteTitle } from "../core/models"
@@ -45,6 +48,12 @@ export function SidebarRail({
   togglePinSection,
   vault
 }: any) {
+  // «Входящие» уже стоят первой строкой «Разделов»; в дереве папок
+  // оставляем их, только если внутри есть подпапки.
+  const visibleFolders = folderTree.filter(
+    (node: { path: string; children: unknown[] }) =>
+      node.path !== "Входящие" || node.children.length > 0)
+
   return (
     <aside className={"rail" + (drawer ? " is-open" : "") + (mini ? " is-mini" : "")}>
         <div className="rail-top">
@@ -60,7 +69,9 @@ export function SidebarRail({
             aria-expanded={!mini}
             onClick={toggleMini}
           >
-            {mini ? "»" : "«"}
+            {mini
+              ? <PanelLeftOpen size={16} />
+              : <PanelLeftClose size={16} />}
           </button>
           <button
             type="button"
@@ -136,11 +147,11 @@ export function SidebarRail({
           </nav>
         )}
 
-        {folderTree.length > 0 && (
+        {visibleFolders.length > 0 && (
           <div className="rail-folders">
             <div className="rail-section"><span>Папки</span></div>
             <FolderTree
-              nodes={folderTree}
+              nodes={visibleFolders}
               selected={folder || null}
               onSelect={(path: string) => { go("cards"); setFolder(path) }}
               onMoveNotes={moveToFolder}
@@ -248,7 +259,7 @@ export function SidebarRail({
             }}
           >
             <div className="rail-cloud-row">
-              <span>{(cloudStats?.provider ?? "kv").toUpperCase()}</span>
+              <span>Облако</span>
               <span>
                 {formatBytes(cloudStats?.accountedBytes ?? size)} /{" "}
                 {formatBytes(cloudStats?.appBudgetBytes ?? 800_000_000)}
