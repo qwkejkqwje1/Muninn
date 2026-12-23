@@ -1,0 +1,22 @@
+{
+  // Muninn signal: отдельный воркер с Durable Object SignalRoom.
+  // Публичного адреса нет (workers_dev=false, маршрутов нет) — доступ
+  // только из Pages-воркера Muninn через binding SIGNAL. Деплой —
+  // только по отдельному слову владельца; без него клиент остаётся
+  // на polling, ничего не ломается. Порядок включения: сначала
+  // `npx wrangler deploy` здесь, потом binding SIGNAL в Pages
+  // (см. README.md рядом и комментарий в корневом wrangler.jsonc).
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "muninn-signal",
+  "main": "index.js",
+  "compatibility_date": "2025-06-01",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "SIGNAL_ROOM", "class_name": "SignalRoom" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["SignalRoom"] }
+  ]
+}

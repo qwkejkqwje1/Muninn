@@ -905,7 +905,116 @@ async function pruneManifests(env, currentId) {
   } catch { /* уборка не должна ломать сохранение */ }
 }
 
-async function publishHead(request, env, rekey = false) {
+// Signal (опционально): отдельный воркер muninn-signal с Durable
+// Object SignalRoom, доступ только через binding SIGNAL из Pages.
+// Нет binding — endpoint билета 501, клиент остаётся на polling,
+// публикация никого не уведомляет и не ломается. Binding может быть
+// durable_objects с script_name (env.SIGNAL — namespace DO) или
+// service binding (env.SIGNAL.fetch, помечаем запросы внутренним
+// заголовком — прямой fetch signal-воркера без него получает 404).
+function signalFetch(env, path, init = {}) {
+  const binding = env.SIGNAL
+  if (!binding) return null
+  if (typeof binding.idFromName === "function" &&
+      typeof binding.get === "function") {
+    const stub = binding.get(binding.idFromName("muninn"))
+    return stub.fetch("https://muninn-signal.internal" + path, init)
+  }
+  if (typeof binding.fetch === "function") {
+    const headers = new Headers(init.headers)
+    headers.set("X-Muninn-Signal", "1")
+    return binding.fetch(
+      "https://muninn-signal.internal" + path, { ...init, headers })
+  }
+  return null
+}
+
+// Уведомление о новой generation после publish head. Best-effort:
+// сигнал не должен задерживать или ломать публикацию. Без ctx
+// (тесты) — просто запускаем и не ждём.
+function notifySignal(env, ctx, generation) {
+  let pending
+  try {
+    pending = signalFetch(env, "/notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ generation })
+    })
+  } catch {
+    return
+  }
+  if (!pending) return
+  const guarded = Promise.resolve(pending).catch(() => {})
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(guarded)
+  }
+}
+
+// Одноразовый билет для WebSocket: выдаётся только авторизованным
+// POST с полным доступом (область проверяет api()).
+async function signalTicket(env) {
+  const pending = signalFetch(env, "/ticket", { method: "POST" })
+  if (!pending) {
+    return failure(
+      501, "SIGNAL_UNAVAILABLE",
+      "Мгновенные уведомления не подключены.")
+  }
+  let response
+  try {
+    response = await pending
+  } catch {
+    return failure(
+      502, "SIGNAL_ERROR", "Signal-воркер недоступен.")
+  }
+  let data = null
+  try { data = await response.json() } catch { /* ниже 502 */ }
+  if (!response.ok || typeof data?.ticket !== "string" || !data.ticket) {
+    return failure(
+      502, "SIGNAL_ERROR", "Signal-воркер не выдал билет.")
+  }
+  return json({
+    ok: true,
+    ticket: data.ticket,
+    expiresAt: typeof data.expiresAt === "number"
+      ? data.expiresAt
+      : Date.now() + 30000
+  })
+}
+
+// Сокет: заголовком не авторизуется, доступ даёт одноразовый билет
+// в URL (выдан авторизованным POST, живёт ~30 с, сгорает в DO).
+// Поэтому маршрут идёт мимо проверки Authorization в api(), но с
+// теми же проверками origin.
+async function signalSocket(request, env) {
+  const url = new URL(request.url)
+  const origin = request.headers.get("Origin")
+  if (origin && origin !== url.origin) {
+    return failure(403, "ORIGIN_DENIED", "Запрос отклонён.")
+  }
+  if (request.headers.get("Sec-Fetch-Site") === "cross-site") {
+    return failure(403, "CROSS_SITE_DENIED", "Запрос отклонён.")
+  }
+  const ticket = url.searchParams.get("ticket") || ""
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(ticket)) {
+    return failure(400, "TICKET_INVALID", "Некорректный билет.")
+  }
+  const pending = signalFetch(
+    env, "/ws?ticket=" + encodeURIComponent(ticket),
+    { method: "GET", headers: request.headers })
+  if (!pending) {
+    return failure(
+      501, "SIGNAL_UNAVAILABLE",
+      "Мгновенные уведомления не подключены.")
+  }
+  try {
+    return await pending
+  } catch {
+    return failure(
+      502, "SIGNAL_ERROR", "Signal-воркер недоступен.")
+  }
+}
+
+async function publishHead(request, env, rekey = false, ctx = null) {
   let body
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
@@ -942,6 +1051,7 @@ async function publishHead(request, env, rekey = false) {
   if (result.meta.changes !== 1)
     return failure(409, "REVISION_CONFLICT", "Хранилище изменено на другом устройстве.")
   if (!rekey) await pruneManifests(env, manifestId)
+  notifySignal(env, ctx, generation)
   return json({ ok: true, manifestId, generation, savedAt: now })
 }
 
@@ -1454,6 +1564,12 @@ async function widgetTasks(request, env, access) {
 async function api(request, env, ctx) {
   const url = new URL(request.url)
 
+  // WebSocket сигнала: заголовком не авторизуется, доступ — одноразовый
+  // билет в URL. Проверки origin внутри signalSocket.
+  if (url.pathname === "/api/v1/signal/ws" && request.method === "GET") {
+    return signalSocket(request, env)
+  }
+
   const origin = request.headers.get("Origin")
 
   // Расширению браузера открыты только приём во входящие и фид задач,
@@ -1552,10 +1668,13 @@ async function api(request, env, ctx) {
     return syncMirror(request, env)
   if (url.pathname === "/api/v1/head2" && request.method === "GET")
     return getHead2(env)
+  if (url.pathname === "/api/v1/signal/ticket" &&
+      request.method === "POST")
+    return signalTicket(env)
   if (url.pathname === "/api/v1/publish" && request.method === "POST")
-    return publishHead(request, env)
+    return publishHead(request, env, false, ctx)
   if (url.pathname === "/api/v1/rekey" && request.method === "POST")
-    return publishHead(request, env, true)
+    return publishHead(request, env, true, ctx)
   if (url.pathname === "/api/v1/objects" && request.method === "GET")
     return listObjects(env)
   if (url.pathname === "/api/v1/cleanup" && request.method === "POST")

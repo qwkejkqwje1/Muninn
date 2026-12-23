@@ -1,14 +1,50 @@
 import { openDB, type IDBPDatabase } from "idb"
 
-import type { Vault } from "./models"
+import type { Note, Vault } from "./models"
 import type { V2State } from "./crypto"
+import { notePayloadHash } from "./vault-v2"
 
-// Офлайн-очередь (0.3.0, Huginn): зашифрованный снимок ожидающего
-// хранилища в IndexedDB. Шифрование — ключом хранилища, тот же
-// формат объекта AES-GCM с AAD muninn-v2:pending:<vaultId>, что и
-// у облачных объектов. Расшифровать снимок можно только после
-// разблокировки, поэтому очередь переживает перезапуск, но не
-// блокировку без пароля.
+// Офлайн-очередь (0.3.0, Huginn): зашифрованная копия неотправленных
+// правок в IndexedDB. Шифрование — ключом хранилища, тот же формат
+// объекта AES-GCM с AAD muninn-v2:pending:<vaultId>, что и у облачных
+// объектов. Расшифровать можно только после разблокировки, поэтому
+// очередь переживает перезапуск, но не блокировку без пароля.
+//
+// Формат 2 (0.6.51): вместо снимка всего хранилища хранится дельта —
+// только изменённые заметки + base entries для них + порядок и
+// метаданные. Одна галочка на 5000 заметок — несколько КБ вместо
+// ~10 МБ полного снимка, который шифровался после каждой правки.
+// Раскладка в IndexedDB (база muninn-pending, store snapshots):
+//   <vaultId>                  — head: зашифрованная дельта без заметок
+//                                (base entries и метаданные внутри head)
+//   <vaultId>:note:<hmac>      — одна изменённая заметка, зашифрована
+//                                отдельно, AAD привязан к ключу записи
+// Ключ записи заметки — HMAC от id заметки под подключом хранилища,
+// а не plaintext id и не хэш содержимого: по ключам видно только сам
+// факт и число неотправленных правок, но не какие заметки и не их
+// отпечатки. Head пишется последним и является точкой фиксации:
+// обрыв до head оставляет прежнюю дельту и осиротевшие записи заметок,
+// которые подчищает следующая запись или clearPending.
+//
+// Судьба notes/base при clearPending — явное решение: удаляется всё
+// (head с base entries и все записи заметок этого хранилища), после
+// успешной отправки зашифрованных заметок на устройстве не остаётся.
+// Чужие хранилища не трогаются: префикс ключей включает vaultId.
+//
+// Ротация ключа: дельта под старым ключом новым не читается.
+// restorePending в этом случае возвращает null и записи не трогает
+// (как legacy loadPending: повреждение и чужой ключ не отличить, а
+// молча стирать очередь при разблокировке нельзя). Закрывается это
+// в месте ротации: App после успешной полной смены ключа вызывает
+// clearPending, потому что все правки к этому моменту уже
+// опубликованы под новым ключом. Если ключ сменили на другом
+// устройстве, осиротевшая дельта здесь перезапишется первой же
+// новой правкой (savePendingDelta подчищает записи по префиксу,
+// не читая старый head) или clearPending после отправки.
+//
+// Старый формат с полным vault (sealPending/savePending/loadPending)
+// читается как раньше через restorePending; API seal/unseal сохранён
+// для тестов. App пишет только дельту.
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -20,35 +56,27 @@ export interface PendingSnapshot {
   savedAt: number
 }
 
-export async function sealPending(
-  key: CryptoKey,
-  vaultId: string,
-  snapshot: PendingSnapshot
+function leanNote(note: Note): Note {
+  // Миниатюры в очередь не кладём: они восстанавливаются из
+  // thumbObjectId, а запись без них в разы меньше.
+  return note.images.some(i => i.thumb)
+    ? { ...note, images: note.images.map(i => ({ ...i, thumb: undefined })) }
+    : { ...note }
+}
+
+async function sealBytes(
+  key: CryptoKey, aad: string, value: unknown
 ): Promise<Uint8Array> {
-  // Миниатюры в снимок не кладём: они восстанавливаются из
-  // thumbObjectId, а снимок без них в разы меньше и быстрее
-  // сериализуется/шифруется на главном потоке.
-  const lean: PendingSnapshot = {
-    ...snapshot,
-    vault: {
-      ...snapshot.vault,
-      notes: snapshot.vault.notes.map(n => n.images.some(i => i.thumb)
-        ? { ...n, images: n.images.map(i => ({ ...i, thumb: undefined })) }
-        : n)
-    }
-  }
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const cipher = new Uint8Array(await crypto.subtle.encrypt(
     {
       name: "AES-GCM",
       iv,
       tagLength: 128,
-      additionalData: encoder.encode(
-        "muninn-v2:pending:" + vaultId
-      )
+      additionalData: encoder.encode(aad)
     },
     key,
-    encoder.encode(JSON.stringify(lean))
+    encoder.encode(JSON.stringify(value))
   ))
 
   const out = new Uint8Array(12 + cipher.length)
@@ -57,35 +85,304 @@ export async function sealPending(
   return out
 }
 
-export async function unsealPending(
-  key: CryptoKey,
-  vaultId: string,
-  bytes: Uint8Array
-): Promise<PendingSnapshot> {
+async function unsealBytes<T>(
+  key: CryptoKey, aad: string, bytes: Uint8Array
+): Promise<T> {
   const plain = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
       iv: bytes.slice(0, 12) as BufferSource,
       tagLength: 128,
-      additionalData: encoder.encode(
-        "muninn-v2:pending:" + vaultId
-      )
+      additionalData: encoder.encode(aad)
     },
     key,
     bytes.slice(12) as BufferSource
   )
 
-  return JSON.parse(
-    decoder.decode(plain)
-  ) as PendingSnapshot
+  return JSON.parse(decoder.decode(plain)) as T
 }
 
-// Хранилище снимка вынесено в интерфейс, чтобы логику очереди
-// можно было тестировать без IndexedDB.
+const headAad = (vaultId: string) => "muninn-v2:pending:" + vaultId
+const noteAad = (vaultId: string, record: string) =>
+  "muninn-v2:pending-note:" + vaultId + ":" + record
+const noteRecordKey = (vaultId: string, record: string) =>
+  vaultId + ":note:" + record
+
+export async function sealPending(
+  key: CryptoKey,
+  vaultId: string,
+  snapshot: PendingSnapshot
+): Promise<Uint8Array> {
+  const lean: PendingSnapshot = {
+    ...snapshot,
+    vault: {
+      ...snapshot.vault,
+      notes: snapshot.vault.notes.map(leanNote)
+    }
+  }
+  return sealBytes(key, headAad(vaultId), lean)
+}
+
+export async function unsealPending(
+  key: CryptoKey,
+  vaultId: string,
+  bytes: Uint8Array
+): Promise<PendingSnapshot> {
+  return unsealBytes<PendingSnapshot>(key, headAad(vaultId), bytes)
+}
+
+// --- Дельта (формат 2) ---
+
+export type PendingMeta = Pick<
+  Vault,
+  "folders" | "searches" | "sectionPrefs" |
+  "inboxKey" | "widgetKey" | "widgetCommands"
+>
+
+export interface PendingDelta {
+  format: 2
+  vaultId: string
+  baseManifestId: string | null
+  baseGeneration: number
+  // Изменённые и новые заметки, локальные версии без миниатюр.
+  changed: Note[]
+  // Заметки, присутствовавшие в базе и отсутствующие локально
+  // (жёсткое удаление из корзины; мягкое — обычная изменённая).
+  removed: string[]
+  // Позиция каждой изменённой заметки в локальном порядке: без
+  // полного порядка одна правка остаётся несколькими КБ.
+  positions: Record<string, number>
+  // Полный локальный порядок — только если относительный порядок
+  // общих с базой заметок изменился (перестановка вручную).
+  order?: string[]
+  // Base entries изменённых и удалённых заметок: по ним
+  // трёхстороннее слияние отличает нашу правку от чужой.
+  baseEntries: Record<string, V2State["noteObjects"][string]>
+  // Ссылки на вложения изменённых заметок на момент базы.
+  baseAttachments: Record<string, string>
+  // Метаданные хранилища целиком: в V2State их нет, диффить не с чем.
+  // Обычно это десятки записей папок и настроек разделов.
+  meta: PendingMeta
+  changedCount: number
+  savedAt: number
+}
+
+// Head в IndexedDB: дельта без самих заметок, вместо них — ключи
+// их записей. Содержимое заметок живёт только в note-записях.
+interface PendingHead extends Omit<PendingDelta, "changed"> {
+  noteRecords: { id: string; record: string }[]
+}
+
+// Подключ для HMAC ключей записей: доменно-разделённый AES-GCM PRF,
+// как dedup-ключ в vault-v2, поэтому работает и с неизвлекаемым
+// ключом доверенного устройства.
+const pendingKeyCache = new WeakMap<CryptoKey, Promise<CryptoKey>>()
+const PENDING_IV = new Uint8Array(12)
+const PENDING_AAD = encoder.encode("muninn-v2-pending-key-v1")
+const PENDING_SEED = encoder.encode("muninn-v2-pending-seed-v1")
+
+function getPendingKey(vaultKey: CryptoKey): Promise<CryptoKey> {
+  let cached = pendingKeyCache.get(vaultKey)
+  if (!cached) {
+    cached = (async () => {
+      const prf = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: PENDING_IV, additionalData: PENDING_AAD },
+        vaultKey,
+        PENDING_SEED
+      )
+      const raw = await crypto.subtle.digest("SHA-256", prf)
+      return crypto.subtle.importKey(
+        "raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+      )
+    })()
+    pendingKeyCache.set(vaultKey, cached)
+  }
+  return cached
+}
+
+async function noteRecordId(
+  key: CryptoKey, noteId: string
+): Promise<string> {
+  const hmacKey = await getPendingKey(key)
+  const sig = new Uint8Array(await crypto.subtle.sign(
+    "HMAC", hmacKey, encoder.encode("pending-note:" + noteId)
+  ))
+  return Array.from(sig.slice(0, 16), x =>
+    x.toString(16).padStart(2, "0")).join("")
+}
+
+// Дельта локального состояния относительно базы последней успешной
+// синхронизации. Изменённость — по хэшу payload, как в countChanged
+// и слиянии; хэши неизменённых объектов берутся из identity-кэша
+// notePayloadHash, поэтому повторные правки не сериализуют всё
+// хранилище заново. Пакетами с уступкой главному потоку: цепочка
+// микрозадач на тысячах заметок не давала отрисоваться правке.
+export async function buildDelta(
+  snapshot: PendingSnapshot
+): Promise<PendingDelta> {
+  const { vault, base } = snapshot
+  const changed: Note[] = []
+  const positions: Record<string, number> = {}
+  const baseEntries: PendingDelta["baseEntries"] = {}
+  const baseAttachments: Record<string, string> = {}
+  const localIds = new Set(vault.notes.map(n => n.id))
+
+  const BATCH = 128
+  let lastYield = performance.now()
+  for (let start = 0; start < vault.notes.length; start += BATCH) {
+    const slice = vault.notes.slice(start, start + BATCH)
+    const hashes = await Promise.all(slice.map(notePayloadHash))
+    slice.forEach((note, i) => {
+      const before = base.noteObjects[note.id]
+      if (before && before.hash === hashes[i]) return
+      changed.push(leanNote(note))
+      positions[note.id] = start + i
+      if (before) baseEntries[note.id] = before
+      for (const image of note.images) {
+        const ref = base.attachments[image.id]
+        if (ref) baseAttachments[image.id] = ref
+      }
+      for (const file of note.files ?? []) {
+        const ref = base.attachments[file.id]
+        if (ref) baseAttachments[file.id] = ref
+      }
+    })
+    // Уступаем главный поток по бюджету времени, а не на каждый
+    // пакет: с тёплым identity-кэшем пакеты проходят за доли мс,
+    // и принудительные таймеры стоили бы дольше самой работы.
+    if (start + BATCH < vault.notes.length &&
+        performance.now() - lastYield > 8) {
+      await new Promise(r => setTimeout(r, 0))
+      lastYield = performance.now()
+    }
+  }
+
+  const removed: string[] = []
+  for (const id of Object.keys(base.noteObjects)) {
+    if (localIds.has(id)) continue
+    removed.push(id)
+    baseEntries[id] = base.noteObjects[id]
+  }
+
+  // Полный порядок нужен, только если общие с базой заметки
+  // переставлены относительно друг друга; новая заметка сверху
+  // описывается её позицией и порядок не тянет.
+  const baseOrder = Object.keys(base.noteObjects)
+    .filter(id => localIds.has(id))
+  const localCommonOrder = vault.notes
+    .map(n => n.id)
+    .filter(id => id in base.noteObjects)
+  const reordered = baseOrder.length !== localCommonOrder.length ||
+    baseOrder.some((id, i) => id !== localCommonOrder[i])
+
+  return {
+    format: 2,
+    vaultId: vault.id,
+    baseManifestId: base.manifestId,
+    baseGeneration: base.generation,
+    changed,
+    removed,
+    positions,
+    ...(reordered ? { order: vault.notes.map(n => n.id) } : {}),
+    baseEntries,
+    baseAttachments,
+    meta: {
+      folders: vault.folders ?? [],
+      searches: vault.searches,
+      sectionPrefs: vault.sectionPrefs,
+      inboxKey: vault.inboxKey,
+      widgetKey: vault.widgetKey,
+      widgetCommands: vault.widgetCommands
+    },
+    changedCount: changed.length + removed.length,
+    savedAt: snapshot.savedAt
+  }
+}
+
+// Применить дельту поверх свежезагруженного состояния: неизменённые
+// заметки — объекты свежего состояния как есть, изменённые —
+// локальные версии из дельты, удалённые убраны, метаданные —
+// локальные. Трёхсторонность обеспечивает не эта функция, а база
+// из restorePending: следующий publish либо проходит поверх той же
+// базы, либо даёт 409 и reconcile сливает по base hash.
+export function applyDelta(delta: PendingDelta, fresh: Vault): Vault {
+  if (delta.vaultId !== fresh.id)
+    throw new Error("Дельта очереди от другого хранилища.")
+
+  const removed = new Set(delta.removed)
+  const changedById = new Map(delta.changed.map(n => [n.id, n]))
+  const freshById = new Map(fresh.notes.map(n => [n.id, n]))
+
+  let notes: Note[]
+  if (delta.order) {
+    const inOrder = new Set(delta.order)
+    notes = delta.order
+      .map(id => changedById.get(id) ?? freshById.get(id))
+      .filter((n): n is Note => Boolean(n) && !removed.has(n!.id))
+    // Заметки, появившиеся в свежем состоянии после базы, порядок
+    // дельты не знает: они остаются в свежем относительном порядке
+    // после известных, а не теряются.
+    for (const note of fresh.notes) {
+      if (!inOrder.has(note.id) && !removed.has(note.id) &&
+          !changedById.has(note.id))
+        notes.push(note)
+    }
+    for (const note of delta.changed) {
+      if (!inOrder.has(note.id)) notes.push(note)
+    }
+  } else {
+    notes = fresh.notes.filter(
+      n => !removed.has(n.id) && !changedById.has(n.id))
+    const inserts = delta.changed
+      .map(note => ({ note, at: delta.positions[note.id] ?? notes.length }))
+      .sort((a, b) => a.at - b.at)
+    for (const { note, at } of inserts) {
+      notes.splice(Math.max(0, Math.min(at, notes.length)), 0, note)
+    }
+  }
+
+  return {
+    ...fresh,
+    notes,
+    folders: delta.meta.folders ?? fresh.folders,
+    searches: delta.meta.searches,
+    sectionPrefs: delta.meta.sectionPrefs,
+    inboxKey: delta.meta.inboxKey,
+    widgetKey: delta.meta.widgetKey,
+    widgetCommands: delta.meta.widgetCommands
+  }
+}
+
+// Зашифровать дельту в записи хранилища: head + по записи на заметку.
+// Экспортируется для тестов и замеров размера.
+export async function sealPendingDelta(
+  key: CryptoKey, delta: PendingDelta
+): Promise<{ head: Uint8Array; notes: Record<string, Uint8Array> }> {
+  const notes: Record<string, Uint8Array> = {}
+  const noteRecords: PendingHead["noteRecords"] = []
+  for (const note of delta.changed) {
+    const record = await noteRecordId(key, note.id)
+    noteRecords.push({ id: note.id, record })
+    notes[noteRecordKey(delta.vaultId, record)] =
+      await sealBytes(key, noteAad(delta.vaultId, record), note)
+  }
+  const { changed: _changed, ...rest } = delta
+  const head = await sealBytes(key, headAad(delta.vaultId), {
+    ...rest, noteRecords
+  } satisfies PendingHead)
+  return { head, notes }
+}
+
+// Хранилище очереди вынесено в интерфейс, чтобы логику можно было
+// тестировать без IndexedDB. keys нужен дельте: подчищать записи
+// заметок и удалять их в clearPending, не расшифровывая head
+// (ключ к этому моменту может быть уже новым). Тестовые двойники
+// без keys получают прежнее поведение: только head.
 export interface PendingStore {
   get(id: string): Promise<Uint8Array | undefined>
   put(id: string, bytes: Uint8Array): Promise<void>
   delete(id: string): Promise<void>
+  keys?(): Promise<string[]>
 }
 
 let database: Promise<IDBPDatabase> | null = null
@@ -109,6 +406,23 @@ export const indexedDbPendingStore: PendingStore = {
   },
   async delete(id) {
     await (await db()).delete("snapshots", id)
+  },
+  async keys() {
+    const all = await (await db()).getAllKeys("snapshots")
+    return all.filter((k): k is string => typeof k === "string")
+  }
+}
+
+async function deleteNoteRecords(
+  vaultId: string,
+  store: PendingStore,
+  keep: ReadonlySet<string> = new Set()
+): Promise<void> {
+  if (!store.keys) return
+  const prefix = vaultId + ":note:"
+  for (const id of await store.keys()) {
+    if (id.startsWith(prefix) && !keep.has(id))
+      await store.delete(id)
   }
 }
 
@@ -123,6 +437,25 @@ export async function savePending(
   )
 }
 
+// Записать дельту: сначала записи заметок, head последним (точка
+// фиксации), затем подчистить записи прежней дельты. Старый head
+// не читается, поэтому дельта под прежним ключом после ротации
+// перезаписывается и подчищается так же, как обычная.
+export async function savePendingDelta(
+  key: CryptoKey,
+  snapshot: PendingSnapshot,
+  store: PendingStore = indexedDbPendingStore
+): Promise<PendingDelta> {
+  const delta = await buildDelta(snapshot)
+  const sealed = await sealPendingDelta(key, delta)
+  for (const [id, bytes] of Object.entries(sealed.notes))
+    await store.put(id, bytes)
+  await store.put(delta.vaultId, sealed.head)
+  await deleteNoteRecords(
+    delta.vaultId, store, new Set(Object.keys(sealed.notes)))
+  return delta
+}
+
 export async function loadPending(
   key: CryptoKey,
   vaultId: string,
@@ -132,7 +465,12 @@ export async function loadPending(
   if (!bytes) return null
 
   try {
-    return await unsealPending(key, vaultId, bytes)
+    const value = await unsealBytes<PendingSnapshot | PendingHead>(
+      key, headAad(vaultId), bytes)
+    // Дельту без свежего состояния в полный снимок не развернуть:
+    // для неё restorePending. Здесь — только legacy.
+    if ((value as PendingHead).format === 2) return null
+    return value as PendingSnapshot
   } catch {
     // Снимок не расшифровался этим ключом (другое хранилище или
     // повреждение): не трогаем его и не падаем при разблокировке.
@@ -140,9 +478,129 @@ export async function loadPending(
   }
 }
 
+export interface RestoredPending {
+  vault: Vault
+  base: V2State
+  changed: number
+  savedAt: number
+  format: 1 | 2
+}
+
+// База для восстановленной дельты. Неизменённые заметки взяты из
+// свежего состояния, поэтому их base entries — свежие; изменённые
+// и удалённые перебазируются от своих base entries, чтобы reconcile
+// после 409 видел настоящий общий предок именно для них.
+//
+// Manifest/generation выбираются так, чтобы publish не затёр чужое
+// молча:
+// - свежее состояние — та же база, что у дельты: publish проходит
+//   поверх неё как обычно;
+// - свежее новее базы (чужое устройство опубликовало, пока мы были
+//   офлайн): ожидаемый manifest — старый базовый, он не равен
+//   текущему head, publish даёт 409 и reconcile сливает трёхсторонне;
+// - свежее старше базы (initial snapshot из быстрого кэша отстал от
+//   базы дельты): текущий head в облаке, скорее всего, и есть
+//   базовый manifest, и publish поверх него прошёл бы, затерев
+//   заметки, которых в отставшем снимке нет. Поэтому ожидаемый
+//   manifest подменяется заведомо не совпадающим с head значением,
+//   publish даёт 409, а reconcile подтягивает настоящее состояние.
+function restoredBase(
+  delta: PendingDelta, freshState: V2State | undefined
+): V2State {
+  const sameBase = Boolean(freshState) &&
+    freshState!.manifestId === delta.baseManifestId &&
+    freshState!.generation === delta.baseGeneration
+  const freshOlder = Boolean(freshState) &&
+    delta.baseGeneration > freshState!.generation
+  const manifestId = sameBase || !freshOlder
+    ? delta.baseManifestId
+    : delta.baseManifestId?.startsWith("pending-stale:")
+      ? delta.baseManifestId
+      : "pending-stale:" + (delta.baseManifestId ?? "none") +
+        ":" + delta.baseGeneration
+
+  return {
+    manifestId,
+    generation: delta.baseGeneration,
+    noteObjects: {
+      ...freshState?.noteObjects,
+      ...delta.baseEntries
+    },
+    attachments: {
+      ...freshState?.attachments,
+      ...delta.baseAttachments
+    },
+    ...(freshState?.history ? { history: freshState.history } : {}),
+    ...(freshState?.damaged ? { damaged: freshState.damaged } : {}),
+    ...(freshState?.chunks ? { chunks: freshState.chunks } : {})
+  }
+}
+
+// Восстановить очередь поверх свежезагруженного состояния.
+// Legacy-снимок возвращается как раньше целиком: он самодостаточен,
+// и его база честна при любом возрасте initial snapshot. Дельта
+// применяется к свежему состоянию, база — по restoredBase.
+// Нечитаемая очередь (чужой/старый ключ, повреждение, пропавшая
+// запись заметки) — null, записи не трогаем: разблокировка не
+// должна падать и не должна молча стирать чужие правки.
+export async function restorePending(
+  key: CryptoKey,
+  vaultId: string,
+  fresh: { vault: Vault; v2?: V2State },
+  store: PendingStore = indexedDbPendingStore
+): Promise<RestoredPending | null> {
+  const bytes = await store.get(vaultId)
+  if (!bytes) return null
+
+  try {
+    const value = await unsealBytes<PendingSnapshot | PendingHead>(
+      key, headAad(vaultId), bytes)
+
+    if ((value as PendingHead).format !== 2) {
+      const legacy = value as PendingSnapshot
+      if (legacy.vault.id !== vaultId) return null
+      return {
+        vault: legacy.vault,
+        base: legacy.base,
+        changed: legacy.changed,
+        savedAt: legacy.savedAt,
+        format: 1
+      }
+    }
+
+    const head = value as PendingHead
+    if (head.vaultId !== vaultId || fresh.vault.id !== vaultId)
+      return null
+
+    const changed: Note[] = []
+    for (const { record } of head.noteRecords) {
+      const recordBytes = await store.get(noteRecordKey(vaultId, record))
+      if (!recordBytes) return null
+      changed.push(await unsealBytes<Note>(
+        key, noteAad(vaultId, record), recordBytes))
+    }
+
+    const { noteRecords: _noteRecords, ...rest } = head
+    const delta: PendingDelta = { ...rest, changed }
+    return {
+      vault: applyDelta(delta, fresh.vault),
+      base: restoredBase(delta, fresh.v2),
+      changed: delta.changedCount,
+      savedAt: delta.savedAt,
+      format: 2
+    }
+  } catch {
+    return null
+  }
+}
+
+// Удалить очередь хранилища целиком: head (в нём base entries и
+// метаданные) и все записи заметок. После успешной отправки и после
+// ротации ключа зашифрованных заметок на устройстве не остаётся.
 export async function clearPending(
   vaultId: string,
   store: PendingStore = indexedDbPendingStore
 ): Promise<void> {
   await store.delete(vaultId)
+  await deleteNoteRecords(vaultId, store)
 }

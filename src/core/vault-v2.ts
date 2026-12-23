@@ -5,7 +5,7 @@ import {
   type Envelope, type Session, type V2State
 } from "./crypto"
 import {
-  noteSchema, vaultSchema,
+  MAX_NOTES, noteSchema, vaultSchema,
   type ImageData, type Note, type Vault
 } from "./models"
 import {
@@ -279,25 +279,19 @@ function notePayload(note: Note) {
 // Хэш payload заметки ровно в том виде, в каком persistV2 пишет
 // его в манифест. Нужен трёхстороннему слиянию: локальная заметка
 // сравнивается с base и remote по хэшу, а не по времени.
-const hashMemo = new Map<string, { payload: string; hash: string }>()
-
-async function payloadHash(id: string, payload: string): Promise<string> {
-  const known = hashMemo.get(id)
-  if (known?.payload === payload) return known.hash
-  const hash = await hashText(payload)
-  hashMemo.set(id, { payload, hash })
-  return hash
-}
-
+//
 // Заметки в приложении неизменяемы (patch создаёт новый объект),
-// поэтому хэш можно кэшировать по идентичности объекта: при
-// удалении одной заметки остальные 1 768 не сериализуются заново.
+// поэтому хэш кэшируется по идентичности объекта: при удалении
+// одной заметки остальные 1 768 не сериализуются заново. Прежний
+// кэш по id удерживал payload-строку каждой заметки в памяти
+// (~размер всего хранилища) и при этом всё равно платил
+// сериализацию; identity-кэш не удерживает ничего лишнего.
 const identityHash = new WeakMap<Note, string>()
 
 export async function notePayloadHash(note: Note): Promise<string> {
   const known = identityHash.get(note)
   if (known) return known
-  const hash = await payloadHash(note.id, JSON.stringify(notePayload(note)))
+  const hash = await hashText(JSON.stringify(notePayload(note)))
   identityHash.set(note, hash)
   return hash
 }
@@ -313,12 +307,40 @@ export async function persistV2(
   session: Session, input: Vault, deviceId?: string,
   publish: typeof publishHead = publishHead
 ): Promise<Session> {
-  // Копия через схему: входное хранилище вызывающего не мутируем,
-  // а возвращаем сессию с актуальными ссылками на объекты.
-  const vault = vaultSchema.parse(input)
+  if (input.notes.length > MAX_NOTES)
+    throw new Error(
+      "Слишком много заметок: " + input.notes.length +
+      " при пределе " + MAX_NOTES + ".")
   const state: V2State = session.v2 ?? {
     manifestId: null, generation: 0, noteObjects: {}, attachments: {}
   }
+
+  // Метаданные хранилища валидируются схемой как раньше (с
+  // дефолтами), а заметки — по одной. Untouched fast path: заметка
+  // без images/files, чей хэш payload равен сохранённому в базе,
+  // уже была провалидирована при той записи, поэтому zod parse
+  // пропускается и исходный объект переиспользуется как есть —
+  // identity-кэши хэша, задач и поиска по нему не сносятся.
+  // Остальные заметки проходят noteSchema.parse (клон), и только
+  // клоны мутируются ниже ссылками на объекты вложений: входное
+  // хранилище вызывающего не меняется.
+  const meta = vaultSchema.parse({ ...input, notes: [] })
+  const outputNotes: Note[] = new Array(input.notes.length)
+  const parsedAt: { index: number; note: Note }[] = []
+  await Promise.all(input.notes.map(async (note, index) => {
+    const existing = state.noteObjects[note.id]
+    if (!note.images.length && !note.files?.length && existing &&
+        existing.hash === await notePayloadHash(note)) {
+      outputNotes[index] = note
+    } else {
+      const parsed = noteSchema.parse(note)
+      outputNotes[index] = parsed
+      parsedAt.push({ index, note: parsed })
+    }
+  }))
+  parsedAt.sort((a, b) => a.index - b.index)
+  const toProcess = parsedAt.map(entry => entry.note)
+  const vault: Vault = { ...meta, notes: outputNotes }
 
   const previousImages = new Map<string, ImageData>()
   for (const note of session.vault.notes) {
@@ -339,7 +361,7 @@ export async function persistV2(
   // Пакетная предпроверка Keyed-CAS ID для вложений (картинки, миниатюры, файлы),
   // когда загружается >= 4 новых вложений (например, импорт Keep или повтор после обрыва).
   const attachCandidates: string[] = []
-  for (const note of vault.notes) {
+  for (const note of toProcess) {
     for (const image of note.images) {
       if (image.data) {
         attachCandidates.push(
@@ -364,7 +386,10 @@ export async function persistV2(
     ? await checkObjectsExist(attachCandidates)
     : undefined
 
-  for (const note of vault.notes) {
+  // Вложения обрабатываются только у распарсенных клонов:
+  // untouched заметок без images/files здесь нет, и карты
+  // attachments/thumbs от этого не теряют записей.
+  for (const note of toProcess) {
     for (const image of note.images) {
       const previous = previousImages.get(image.id)
 
@@ -458,8 +483,10 @@ export async function persistV2(
   }
   const pendingNotes: PendingNote[] = []
   for (const note of vault.notes) {
-    const payload = JSON.stringify(notePayload(note))
-    const hash = await payloadHash(note.id, payload)
+    // Хэш по identity: untouched заметки и распарсенные клоны
+    // после этого вызова кэшированы, payload сериализуется только
+    // для действительно изменённых заметок ниже.
+    const hash = await notePayloadHash(note)
     const existing = state.noteObjects[note.id]
     if (state.history?.[note.id]) history[note.id] = state.history[note.id]
     if (existing && existing.hash === hash) {
@@ -479,7 +506,7 @@ export async function persistV2(
       if (list.length) history[note.id] = list
     }
 
-    const payloadBytes = enc.encode(payload)
+    const payloadBytes = enc.encode(JSON.stringify(notePayload(note)))
     const objectId = await deriveObjectId(session.key, "note", payloadBytes)
     pendingNotes.push({ note, payloadBytes, hash, objectId })
   }
@@ -653,7 +680,46 @@ export async function reencryptHistory(
 }
 
 // Живёт, пока жив ключ: после блокировки освобождается вместе с ним.
+// decrypted — расшифрованный текст по objectId, parsedNotes —
+// готовая заметка по objectId: pullRemote каждые 30 с не должен
+// перепарсивать все заметки ради одной чужой правки, а тот же
+// объект заметки сохраняет identity-кэши хэша, задач и поиска.
+// Оба кэша после успешной загрузки обрезаются до текущего
+// манифеста, чтобы старые версии не копились в памяти вечно.
 const decrypted = new WeakMap<CryptoKey, Map<string, string>>()
+const parsedNotes = new WeakMap<CryptoKey, Map<string, Note>>()
+
+// Можно ли переиспользовать распарсенную заметку при текущем
+// манифесте: ссылки на вложения в манифесте не должны противоречить
+// тем, что уже стоят в заметке, а полных данных в ней быть не
+// должно (их мог подгрузить вызывающий в тот же объект).
+function parsedNoteReusable(note: Note, manifest: Manifest): boolean {
+  const refOk = (
+    ref: string | undefined,
+    objectId: string | undefined,
+    hash: string | undefined
+  ) => {
+    if (!ref) return true
+    const [refObjectId, ...rest] = ref.split(":")
+    if (refObjectId !== objectId) return false
+    const refHash = rest.join(":")
+    return !refHash || refHash === "unknown" || !hash || refHash === hash
+  }
+  for (const image of note.images) {
+    if (image.data) return false
+    if (!refOk(manifest.attachments[image.id], image.objectId, image.hash))
+      return false
+    if (!refOk(
+      manifest.thumbs?.[image.id], image.thumbObjectId, image.thumbHash))
+      return false
+  }
+  for (const file of note.files ?? []) {
+    if (file.data) return false
+    if (!refOk(manifest.attachments[file.id], file.objectId, file.hash))
+      return false
+  }
+  return true
+}
 
 export async function createV2(password: string) {
   const created = await createVault(password)
@@ -700,15 +766,29 @@ export async function loadRemoteState(
   ) {
     throw new Error("Некорректный манифест облачного хранилища.")
   }
+  // Предел проверяем до скачивания заметок, а не схемой в конце:
+  // повреждённый или чужой манифест не должен тянуть за собой
+  // десятки тысяч объектов.
+  if (manifest.notes.length > MAX_NOTES)
+    throw new Error(
+      "В манифесте слишком много заметок: " + manifest.notes.length +
+      " при пределе " + MAX_NOTES + ".")
   assertNoRollback(manifest.vaultId, manifest.generation)
 
   const damaged: NonNullable<V2State["damaged"]> = []
   let known = decrypted.get(key)
   if (!known) decrypted.set(key, known = new Map())
+  let parsed = parsedNotes.get(key)
+  if (!parsed) parsedNotes.set(key, parsed = new Map())
   const loaded = await Promise.all(
     manifest.notes.map(async entry => {
       try {
-      // ID выводится из содержимого: тот же ID — та же заметка.
+      // ID выводится из содержимого: тот же ID — та же заметка,
+      // переиспользуем объект без расшифровки и parse.
+      const cached = parsed.get(entry.objectId)
+      if (cached && cached.id === entry.id &&
+          parsedNoteReusable(cached, manifest))
+        return cached
       let text = known.get(entry.objectId)
       if (text === undefined) {
         text = dec.decode(await decryptObject(
@@ -748,6 +828,7 @@ export async function loadRemoteState(
         file.data = undefined
       }
 
+      parsed.set(entry.objectId, note)
       return note
       } catch (error) {
         // Сбой сети или сервера — не повреждение: прерываем открытие.
@@ -772,20 +853,34 @@ export async function loadRemoteState(
   // Корзины перемешивают порядок: восстанавливаем «новые сверху».
   if (chunks) notes.sort((a, b) => b.created - a.created)
 
+  // Кэши обрезаем до текущего манифеста: версии, которых в нём
+  // уже нет, не должны вечно держать текст и объекты в памяти.
+  const liveObjectIds = new Set(manifest.notes.map(n => n.objectId))
+  for (const cache of [known, parsed] as Map<string, unknown>[]) {
+    for (const objectId of cache.keys()) {
+      if (!liveObjectIds.has(objectId)) cache.delete(objectId)
+    }
+  }
+
+  // Метаданные валидируются схемой, заметки подставляются объектами
+  // как есть: vaultSchema.parse по всему хранилищу клонировал бы
+  // каждую и сносил переиспользование из parsedNotes.
+  const meta = vaultSchema.parse({
+    schemaVersion: 1, id: manifest.vaultId, notes: [],
+    folders: manifest.folders ?? [],
+    ...(manifest.inboxKey ? { inboxKey: manifest.inboxKey } : {}),
+    ...(manifest.widgetKey ? { widgetKey: manifest.widgetKey } : {}),
+    ...(manifest.widgetCommands?.length
+      ? { widgetCommands: manifest.widgetCommands.slice(-200) } : {}),
+    ...(manifest.searches ? { searches: manifest.searches } : {}),
+    ...(manifest.sectionPrefs ? { sectionPrefs: manifest.sectionPrefs } : {})
+  })
+
   return {
     manifestId: head.manifestId,
     generation: manifest.generation,
     deviceId: manifest.deviceId,
-    vault: vaultSchema.parse({
-      schemaVersion: 1, id: manifest.vaultId, notes,
-      folders: manifest.folders ?? [],
-      ...(manifest.inboxKey ? { inboxKey: manifest.inboxKey } : {}),
-      ...(manifest.widgetKey ? { widgetKey: manifest.widgetKey } : {}),
-      ...(manifest.widgetCommands?.length
-        ? { widgetCommands: manifest.widgetCommands.slice(-200) } : {}),
-      ...(manifest.searches ? { searches: manifest.searches } : {}),
-      ...(manifest.sectionPrefs ? { sectionPrefs: manifest.sectionPrefs } : {})
-    }),
+    vault: { ...meta, notes },
     state: {
       manifestId: head.manifestId,
       generation: manifest.generation,

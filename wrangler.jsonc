@@ -12,6 +12,19 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Signal (опционально, деплой только по слову владельца): сначала
+  // задеплоить signal-worker/ (muninn-signal), потом раскомментировать
+  // binding ниже. До деплоя signal-воркера включать нельзя — Pages
+  // упадёт на отсутствующем скрипте. Без binding клиент на polling.
+  // "durable_objects": {
+  //   "bindings": [
+  //     {
+  //       "name": "SIGNAL",
+  //       "class_name": "SignalRoom",
+  //       "script_name": "muninn-signal"
+  //     }
+  //   ]
+  // },
   "kv_namespaces": [
     {
       "binding": "VAULT",

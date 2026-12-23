@@ -1,3 +1,4 @@
+import { mergeText } from "./merge-text"
 import type { Note } from "./models"
 import { stripTaskMarkers } from "./tasks"
 
@@ -134,10 +135,186 @@ function fillAttachments<T extends Attachment>(
   })
 }
 
+// Лимиты схемы заметки (models.ts): слияние не должно собирать
+// заметку, которую потом не примет zod при сохранении.
+const MAX_BODY = 1_000_000
+const MAX_TAGS = 100
+const MAX_ATTACHMENTS = 10
+
+// Трёхстороннее слияние списка по ключу элемента (волна A1):
+// результат — remote минус локальные удаления (было в base, нет в
+// local) плюс локальные добавления (есть в local, не было в base),
+// порядок remote, затем добавления в локальном порядке. Тот же
+// ключ с разным содержимым с двух сторон, правка против удаления
+// или результат длиннее limit — null. Без base — объединение по
+// ключу. combine собирает элемент из двух версий одного ключа
+// (например, недостающий OCR вложения).
+export function mergeList<T>(
+  base: readonly T[] | undefined,
+  local: readonly T[],
+  remote: readonly T[],
+  keyOf: (item: T) => string,
+  sameItem: (a: T, b: T) => boolean,
+  options: {
+    limit?: number
+    combine?: (local: T, remote: T) => T
+  } = {}
+): T[] | null {
+  const limit = options.limit ?? Infinity
+  if (local.length > limit || remote.length > limit) return null
+  const baseByKey = new Map((base ?? []).map(item => [keyOf(item), item]))
+  const localByKey = new Map(local.map(item => [keyOf(item), item]))
+  const remoteByKey = new Map(remote.map(item => [keyOf(item), item]))
+
+  const result: T[] = []
+  const seen = new Set<string>()
+  for (const item of remote) {
+    const key = keyOf(item)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const localItem = localByKey.get(key)
+    if (localItem) {
+      if (!sameItem(localItem, item)) return null
+      result.push(options.combine ? options.combine(localItem, item) : item)
+    } else if (base && baseByKey.has(key)) {
+      // Локально удалено. Если remote при этом правил элемент —
+      // правка против удаления, не молчаливая потеря.
+      if (!sameItem(item, baseByKey.get(key)!)) return null
+    } else {
+      result.push(item)
+    }
+  }
+  for (const item of local) {
+    const key = keyOf(item)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (base && baseByKey.has(key)) {
+      // Remote удалил элемент; локальная правка против удаления —
+      // конфликт, неизменённый просто уходит.
+      if (!sameItem(item, baseByKey.get(key)!)) return null
+    } else {
+      result.push(item)
+    }
+  }
+  return result.length > limit ? null : result
+}
+
+const tagKey = (tag: string) => tag.trim().toLowerCase()
+
+// Теги: remote + локальные добавления − локальные удаления,
+// тождество тега — без регистра и пробелов по краям (как normTags),
+// написание берётся у той стороны, чья версия тега попала в итог.
+// Правка написания против удаления тега конфликтом не считается:
+// формула брифа A1 для тегов именно такая.
+function mergeTags(
+  base: string[] | undefined, local: string[], remote: string[]
+): string[] | null {
+  return mergeList(base, local, remote, tagKey, () => true, {
+    limit: MAX_TAGS
+  })
+}
+
+// Вложения по id: тот же id с разным содержимым (sameAttachment)
+// или список длиннее 10 — null. OCR и ссылки на объекты собираются
+// из обеих версий того же вложения и в конфликт не входят.
+function mergeAttachments<T extends Attachment>(
+  base: readonly T[] | undefined,
+  local: readonly T[],
+  remote: readonly T[]
+): T[] | null {
+  return mergeList(base, local, remote, item => item.id, sameAttachment, {
+    limit: MAX_ATTACHMENTS,
+    combine: (localItem, remoteItem) =>
+      fillAttachments(fillAttachments([remoteItem], [localItem]), [remoteItem])[0]
+  })
+}
+
+export type CombineResult<T> =
+  | { merged: true; value: T }
+  | { merged: false }
+
+// Слияние одного поля двух версий относительно общего предка
+// (волна A1). Семантически равные версии (FIELDS) и поле,
+// изменённое одной стороной, ведут себя как в 0.6.46: берётся
+// более свежая / изменившая сторона. Изменённое обеими по-разному:
+// body — построчно через mergeText, tags/images/files —
+// поэлементно через mergeList, остальные поля (title, color,
+// folder и пр.) — конфликт. Без предка ничего не сливается:
+// reconcile сначала пробует без предка и скачивает его только для
+// конфликтов, а объединение списков без предка воскресило бы
+// удалённые теги/вложения и предок уже не понадобился бы. newer нужен
+// только для выбора сырого написания семантически равного поля
+// (папка «Входящие» против пустой и т.п.), по умолчанию local.
+export function combineField<K extends Field>(
+  field: K,
+  base: Note | undefined,
+  local: Note,
+  remote: Note,
+  newer: Note = local
+): CombineResult<Note[K]> {
+  const same = FIELDS[field]
+  if (same(local, remote)) return { merged: true, value: newer[field] }
+  if (field === "body" && base) {
+    // Сторона, добавившая только маркер задачи, семантически
+    // «не изменена», и короткий путь ниже отдал бы чужой body,
+    // потеряв id задачи. Если сырой текст изменили обе стороны,
+    // сначала пробуем построчное слияние; не сошлось — дальше
+    // обычная логика (семантически неизменная сторона уступит).
+    const norm = (body: string) => body.replace(/\r\n?/g, "\n")
+    if (
+      norm(local.body) !== norm(base.body) &&
+      norm(remote.body) !== norm(base.body) &&
+      local.body.length <= MAX_BODY && remote.body.length <= MAX_BODY
+    ) {
+      const body = mergeText(base.body, local.body, remote.body)
+      if (body !== null && body.length <= MAX_BODY) {
+        return { merged: true, value: body as Note[K] }
+      }
+    }
+  }
+  if (base && same(local, base)) return { merged: true, value: remote[field] }
+  if (base && same(remote, base)) return { merged: true, value: local[field] }
+
+  if (!base) return { merged: false }
+  switch (field) {
+    case "body": {
+      if (local.body.length > MAX_BODY || remote.body.length > MAX_BODY) {
+        return { merged: false }
+      }
+      const body = mergeText(base.body, local.body, remote.body)
+      if (body === null || body.length > MAX_BODY) return { merged: false }
+      return { merged: true, value: body as Note[K] }
+    }
+    case "tags": {
+      const tags = mergeTags(base.tags, local.tags, remote.tags)
+      return tags
+        ? { merged: true, value: tags as Note[K] }
+        : { merged: false }
+    }
+    case "images": {
+      const images = mergeAttachments(base.images, local.images, remote.images)
+      return images
+        ? { merged: true, value: images as Note[K] }
+        : { merged: false }
+    }
+    case "files": {
+      const files = mergeAttachments(
+        base.files, local.files ?? [], remote.files ?? [])
+      return files
+        ? { merged: true, value: files as Note[K] }
+        : { merged: false }
+    }
+    default:
+      return { merged: false }
+  }
+}
+
 // Слияние двух версий по полям относительно общего предка. Поле,
 // изменённое одной стороной, берётся у неё; одинаково изменённое
-// обеими — у более свежей. null — одно поле изменено по-разному,
-// либо одна сторона удалила заметку, а другая правила содержимое.
+// обеими — у более свежей; body/tags/images/files, изменённые
+// обеими, сливаются поэлементно (combineField). null — поле
+// изменено по-разному и не слилось, либо одна сторона удалила
+// заметку, а другая правила содержимое.
 export function mergeFields(
   base: Note | undefined, local: Note, remote: Note
 ): Note | null {
@@ -146,13 +323,9 @@ export function mergeFields(
   const merged: Note = { ...newer }
 
   for (const field of FIELD_NAMES) {
-    const same = FIELDS[field]
-    let source: Note
-    if (same(local, remote)) source = newer
-    else if (base && same(local, base)) source = remote
-    else if (base && same(remote, base)) source = local
-    else return null
-    Object.assign(merged, { [field]: source[field] })
+    const combined = combineField(field, base, local, remote, newer)
+    if (!combined.merged) return null
+    Object.assign(merged, { [field]: combined.value })
   }
 
   if (base && !base.deleted && local.deleted !== remote.deleted) {

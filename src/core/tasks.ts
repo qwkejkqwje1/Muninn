@@ -104,10 +104,24 @@ function splitMeta(text: string) {
   return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority, repeat }
 }
 
+// Кэш по идентичности заметки: список задач пересчитывался на
+// каждую правку по всем заметкам. Заметки неизменяемы (patch —
+// новый объект), но body и id всё равно сверяются, чтобы мутация
+// того же объекта не отдавала устаревшие задачи. Возвращается тот
+// же массив: вызывающие его не мутируют (flatMap/filter/map).
+const tasksCache = new WeakMap<
+  { id: string; body: string },
+  { id: string; body: string; tasks: Task[] }
+>()
+
 export function tasksFromNote(note: {
   id: string
   body: string
 }): Task[] {
+  const cached = tasksCache.get(note)
+  if (cached && cached.id === note.id && cached.body === note.body)
+    return cached.tasks
+
   const tasks: Task[] = []
   let fence = ""
 
@@ -145,6 +159,7 @@ export function tasksFromNote(note: {
     })
   })
 
+  tasksCache.set(note, { id: note.id, body: note.body, tasks })
   return tasks
 }
 

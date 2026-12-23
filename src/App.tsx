@@ -9,6 +9,7 @@ import { SidebarRail } from "./components/SidebarRail"
 import { backgroundPaused } from "./core/quota"
 import { setThumbKey } from "./core/lazy-thumb"
 import { publishHead, publishRekey } from "./core/cloud-client"
+import { useSyncPull } from "./use-sync"
 import { clearObjectCache } from "./core/object-cache"
 import {
   useState,
@@ -77,7 +78,6 @@ import {
 import {
   loadHeader,
   loadRemoteState,
-  notePayloadHash,
   openV2WithKey,
   persistV2,
   reencryptHistory,
@@ -96,8 +96,8 @@ import {
 } from "./core/merge"
 import {
   clearPending,
-  loadPending,
-  savePending
+  restorePending,
+  savePendingDelta
 } from "./core/queue"
 import { rebaseDraft, reconcile } from "./core/reconcile"
 import { createWriteQueue } from "./core/write-queue"
@@ -484,26 +484,24 @@ function Workspace({
   const [tabTitles, setTabTitles] = useState<Record<string, string>>({})
   const tabDrafts = useRef(new Map<string, Note>())
   const scrollPositions = useRef(new Map<string, number>())
-  const scrollVisible = useRef(new Map<string, number>())
   const listScrollEl = useRef<HTMLElement | null>(null)
   function saveListScroll() {
     if (listScrollEl.current) {
       const key = scrollKey(pageRef.current, folderRef.current)
       scrollPositions.current.set(key, listScrollEl.current.scrollTop)
-      scrollVisible.current.set(key, visibleCountRef.current)
     }
   }
+  // Виртуализация держит полную высоту списка спейсерами по кэшу
+  // измеренных высот (MasonryGrid), поэтому сохранённый scrollTop
+  // применим сразу, без догрузки карточек кнопкой.
   function restoreListScroll(page: string = pageRef.current, folder: string = folderRef.current) {
     const key = scrollKey(page, folder)
     const top = scrollPositions.current.get(key)
     if (top == null) return
-    const count = scrollVisible.current.get(key)
-    if (count) setVisibleCount(c => Math.max(c, count))
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (listScrollEl.current) listScrollEl.current.scrollTop = top
     }))
   }
-  const visibleCountRef = useRef(120)
   const listScrollRef = useCallback((el: HTMLElement | null) => {
     listScrollEl.current = el
   }, [])
@@ -511,7 +509,6 @@ function Workspace({
     if (listScrollEl.current) {
       const key = scrollKey(pageRef.current, folderRef.current)
       scrollPositions.current.set(key, listScrollEl.current.scrollTop)
-      scrollVisible.current.set(key, visibleCountRef.current)
     }
   }, [])
   const [error, setError] = useState("")
@@ -565,8 +562,6 @@ function Workspace({
     localStorage.setItem(
       "muninn.showImportChecklists", showImportChecklists ? "1" : "0")
   }, [showImportChecklists])
-  const [visibleCount, setVisibleCount] = useState(120)
-  visibleCountRef.current = visibleCount
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")
   const [onlyWithImages, setOnlyWithImages] = useState(false)
@@ -735,10 +730,6 @@ function Workspace({
   useEffect(() => {
     localStorage.setItem("muninn.viewMode", viewMode)
   }, [viewMode])
-
-  useEffect(() => {
-    setVisibleCount(120)
-  }, [page, folder, deferredQuery, sortField, sortDir, colorFilter, onlyWithImages, onlyWithTasks])
 
   useEffect(() => {
     if (!toast) return
@@ -1129,35 +1120,6 @@ function Workspace({
     setSession(next)
   }
 
-  async function countChanged(
-    base: Session["v2"],
-    localVault: Vault
-  ): Promise<number> {
-    if (!base) return localVault.notes.length
-
-    let changed = 0
-    const localIds = new Set(localVault.notes.map(n => n.id))
-
-    let seen = 0
-    for (const note of localVault.notes) {
-      const before = base.noteObjects[note.id]
-      if (!before || before.hash !== await notePayloadHash(note)) {
-        changed++
-      }
-      // Уступаем главный поток отрисовке: цепочка микрозадач на
-      // 1 769 заметок не давала браузеру нарисовать оптимистичное
-      // обновление (карточка «висела» после удаления).
-      if (++seen % 128 === 0)
-        await new Promise(r => setTimeout(r, 0))
-    }
-
-    for (const id of Object.keys(base.noteObjects)) {
-      if (!localIds.has(id)) changed++
-    }
-
-    return changed
-  }
-
   const outboxRef = useRef<Promise<void>>(Promise.resolve())
   // Фид виджета Pogodel: публикуем после успешной синхронизации,
   // только если хэш задач изменился (или принудительно при
@@ -1245,8 +1207,10 @@ function Workspace({
   // Подтянуть чужие правки. Только когда нечего терять: нет
   // неотправленного, конфликта и открытого редактора.
   async function pullRemote() {
+    // Открытый редактор pull не блокирует: чужая правка вливается
+    // в черновик живым обновлением (live+absorb в Editor).
     const busyNow = () => writing.current || pendingRef.current ||
-      Boolean(conflictRef.current) || openEditorRef.current
+      Boolean(conflictRef.current)
     if (busyNow() || backgroundPaused()) return
     const seq = localMutationSeqRef.current
     const head = await getHead2()
@@ -1274,36 +1238,24 @@ function Workspace({
     void publishWidgetFeed(next.vault, remote.generation)
   }
 
-  useEffect(() => {
-    const pull = () => {
-      if (document.visibilityState === "visible") {
-        void pullRemote().catch(() => {})
-      }
-    }
-    window.addEventListener("online", pull)
-    document.addEventListener("visibilitychange", pull)
-    const timer = window.setInterval(pull, 30000)
-    return () => {
-      window.removeEventListener("online", pull)
-      document.removeEventListener("visibilitychange", pull)
-      clearInterval(timer)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  useSyncPull(pullRemote, () =>
+    sessionRef.current.v2?.generation ?? 0)
 
+  // В офлайн-очередь кладётся дельта относительно базы, а не снимок
+  // всего хранилища: buildDelta внутри savePendingDelta заодно
+  // считает изменённые заметки для индикатора синхронизации.
   async function queueSnapshot(localVault: Vault) {
     const current = sessionRef.current
     if (!current.v2) return
 
-    const changed = await countChanged(current.v2, localVault)
-    await savePending(current.key, {
+    const delta = await savePendingDelta(current.key, {
       vault: localVault,
       base: current.v2,
-      changed,
+      changed: 0,
       savedAt: Date.now()
     })
     pendingRef.current = true
-    return changed
+    return delta.changedCount
   }
 
   function registerThisDevice() {
@@ -1621,13 +1573,17 @@ function Workspace({
     })
   }
 
-  // Восстановление офлайн-очереди после перезапуска: снимок
+  // Восстановление офлайн-очереди после перезапуска: дельта
   // расшифровывается ключом уже разблокированного хранилища и
-  // предлагается к отправке, а не уходит молча.
+  // применяется поверх свежезагруженного состояния (legacy-снимок
+  // возвращается целиком), затем предлагается к отправке.
   useEffect(() => {
     let cancelled = false
 
-    loadPending(initial.key, initial.vault.id)
+    restorePending(initial.key, initial.vault.id, {
+      vault: initial.vault,
+      v2: initial.v2
+    })
       .then(snapshot => {
         if (cancelled || !snapshot) return
         if (snapshot.vault.id !== initial.vault.id) return
@@ -2175,6 +2131,11 @@ function Workspace({
         publishRekey(expected, manifestId, generation, rotated.envelope)
     )
     setLocalSession(persisted)
+    // Очередь под старым ключом новым не читается, а все правки
+    // только что опубликованы под новым: удаляем её целиком,
+    // чтобы зашифрованные заметки не остались на устройстве.
+    await clearPending(persisted.vault.id).catch(() => {})
+    pendingRef.current = false
     await clearFastSnapshot()
     if (trusted) {
       await rememberDevice(persisted)
@@ -3371,37 +3332,34 @@ function Workspace({
               {bulkToolbar}
 
               <div className="notes-scroll" ref={listScrollRef} onScroll={onListScroll}>
-                {selection.slice(0, visibleCount).map(n => (
-                  <NoteRow
-                    key={n.id}
-                    note={n}
-                    active={editor?.id === n.id}
-                    selectMode={selectMode}
-                    selected={bulk.selected.has(n.id)}
-                    onClick={e => {
-                      if (!selectMode) openEditor(n)
-                      else if (e.shiftKey)
-                        bulk.selectRange(selection.map(x => x.id), n.id)
-                      else bulk.toggle(n.id)
-                    }}
-                  />
-                ))}
+                <MasonryGrid
+                  single
+                  gap={2}
+                  estimateHeight={92}
+                  cacheScope="rows"
+                  itemClassName="notes-row-item"
+                  items={selection}
+                  getKey={n => n.id}
+                  renderItem={n => (
+                    <NoteRow
+                      note={n}
+                      active={editor?.id === n.id}
+                      selectMode={selectMode}
+                      selected={bulk.selected.has(n.id)}
+                      onClick={e => {
+                        if (!selectMode) openEditor(n)
+                        else if (e.shiftKey)
+                          bulk.selectRange(selection.map(x => x.id), n.id)
+                        else bulk.toggle(n.id)
+                      }}
+                    />
+                  )}
+                />
 
                 {!selection.length && (
                   <p className="muted" style={{ padding: "24px 12px", textAlign: "center" }}>
                     Заметок нет
                   </p>
-                )}
-
-                {selection.length > visibleCount && (
-                  <div className="load-more">
-                    <button
-                      className="outlined"
-                      onClick={() => setVisibleCount(c => c + 60)}
-                    >
-                      Показать ещё ({selection.length - visibleCount})
-                    </button>
-                  </div>
                 )}
               </div>
             </section>
@@ -3420,6 +3378,10 @@ function Workspace({
                   allTags={allTagNames}
                   allFolders={folders}
                   note={editor}
+                  live={notesById.get(editor.id)}
+                  onAbsorb={liveNote => {
+                    editorBaseRef.current = liveNote
+                  }}
                   exists={notesById.has(editor.id)}
                   close={closeEditor}
                   save={putNow}
@@ -3773,36 +3735,32 @@ function Workspace({
                       )}
                     </section>
                   ) : page === "feed" ? (
-                    <>
-                      <div className="feed">
-                        {selection.slice(0, visibleCount).map(renderCard)}
-                        {!selection.length && (
-                          <p className="muted">Здесь пока пусто.</p>
-                        )}
-                      </div>
-                      {selection.length > visibleCount && (
-                        <div className="load-more">
-                          <button
-                            className="outlined"
-                            onClick={() => setVisibleCount(c => c + 120)}
-                          >
-                            Показать ещё ({selection.length - visibleCount})
-                          </button>
-                        </div>
-                      )}
-                    </>
+                    selection.length ? (
+                      <MasonryGrid
+                        single
+                        gap={12}
+                        estimateHeight={360}
+                        cacheScope="feed"
+                        className="feed"
+                        itemClassName="feed-item"
+                        items={selection}
+                        getKey={n => n.id}
+                        renderItem={renderCard}
+                      />
+                    ) : (
+                      <p className="muted">Здесь пока пусто.</p>
+                    )
                   ) : (
                     <>
                       {(() => {
-                        const visible = selection.slice(0, visibleCount)
                         const splitPinned =
                           activeScopeId === "cards" &&
-                          visible.some(n => n.pinned) &&
-                          visible.some(n => !n.pinned)
+                          selection.some(n => n.pinned) &&
+                          selection.some(n => !n.pinned)
 
                         if (splitPinned) {
-                          const pinnedList = visible.filter(n => n.pinned)
-                          const otherList = visible.filter(n => !n.pinned)
+                          const pinnedList = selection.filter(n => n.pinned)
+                          const otherList = selection.filter(n => !n.pinned)
                           return (
                             <>
                               <div className="keep-section-label">Закреплённые</div>
@@ -3810,37 +3768,30 @@ function Workspace({
                                 items={pinnedList}
                                 getKey={n => n.id}
                                 renderItem={renderCard}
+                                cacheScope={viewMode}
                               />
                               <div className="keep-section-label">Другие заметки</div>
                               <MasonryGrid
                                 items={otherList}
                                 getKey={n => n.id}
                                 renderItem={renderCard}
+                                cacheScope={viewMode}
                               />
                             </>
                           )
                         }
 
-                        return visible.length ? (
+                        return selection.length ? (
                           <MasonryGrid
-                            items={visible}
+                            items={selection}
                             getKey={n => n.id}
                             renderItem={renderCard}
+                            cacheScope={viewMode}
                           />
                         ) : (
                           <p className="muted">Здесь пока пусто.</p>
                         )
                       })()}
-                      {selection.length > visibleCount && (
-                        <div className="load-more">
-                          <button
-                            className="outlined"
-                            onClick={() => setVisibleCount(c => c + 120)}
-                          >
-                            Показать ещё ({selection.length - visibleCount})
-                          </button>
-                        </div>
-                      )}
                     </>
                   )}
                 </>
@@ -4129,6 +4080,10 @@ function Workspace({
           allTags={allTagNames}
           allFolders={folders}
           note={editor}
+          live={notesById.get(editor.id)}
+          onAbsorb={liveNote => {
+            editorBaseRef.current = liveNote
+          }}
           exists={notesById.has(editor.id)}
           close={closeEditor}
           save={putNow}

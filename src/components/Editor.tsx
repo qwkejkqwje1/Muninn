@@ -1,4 +1,6 @@
 import { safeFolder } from "../core/organization/folders"
+import { mergeFields } from "../core/merge"
+import { lineKey } from "../core/merge-text"
 import { ReminderField } from "./reminders"
 import { WikiHover } from "./WikiHover"
 import { hasMention, linkMention, remarkCallouts } from "../core/obsidian"
@@ -122,6 +124,10 @@ interface Props {
   onForward?: () => void
   // Живой заголовок черновика — для вкладки открытой заметки.
   onDraftTitle?: (id: string, title: string) => void
+  // Живая версия заметки из хранилища: чужая правка вливается
+  // в черновик слиянием от базы, курсор сохраняется.
+  live?: Note
+  onAbsorb?: (live: Note) => void
 }
 
 function readEditorSettings() {
@@ -200,7 +206,9 @@ export default function Editor({
   canForward = false,
   onBack,
   onForward,
-  onDraftTitle
+  onDraftTitle,
+  live,
+  onAbsorb
 }: Props) {
   const [draft, setDraft] = useState<Note>(note)
   const [tags, setTags] = useState(note.tags.join(", "))
@@ -278,6 +286,51 @@ export default function Editor({
   const savedSnapshotRef = useRef(
     snapshot(normalized(note, note.tags.join(", ")))
   )
+
+  // База черновика: версия, от которой редактор стартовал или
+  // которую последний раз поглотил/сохранил.
+  const baseRef = useRef<Note>(note)
+  const liveRef = useRef(live)
+  liveRef.current = live
+  useEffect(() => {
+    if (!live || live.id !== draftRef.current.id) return
+    const base = baseRef.current
+    if (live === base) return
+    const contentKey = (n: Note) => snapshot({
+      ...normalized(n, n.tags.join(", ")),
+      body: n.body.split("\n").map(lineKey).join("\n")
+    })
+    // Собственные автосейвы и перевыпуск маркеров задач —
+    // не чужая правка, редактор не дёргаем.
+    if (contentKey(live) === contentKey(base)) {
+      baseRef.current = live
+      return
+    }
+    const current = normalized(draftRef.current, tagsRef.current)
+    const merged = mergeFields(base, current, live)
+    if (!merged) return // настоящий конфликт — диалог слияния
+    baseRef.current = live
+    onAbsorb?.(live)
+    const next = { ...merged, updated: current.updated }
+    if (contentKey(next) === contentKey(current)) {
+      savedSnapshotRef.current =
+        snapshot(normalized(live, live.tags.join(", ")))
+      setStatus("saved")
+      return
+    }
+    setDraft(next)
+    const mergedTags = parseTags(next.tags.join(", "))
+    if (mergedTags.join(",") !== parseTags(tagsRef.current).join(",")) {
+      setTags(next.tags.join(", "))
+    }
+    savedSnapshotRef.current =
+      snapshot(normalized(live, live.tags.join(", ")))
+    savedTitleRef.current = live.title
+    setStatus(
+      snapshot(normalized(next, next.tags.join(", "))) ===
+        savedSnapshotRef.current ? "saved" : "dirty")
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live])
 
   draftRef.current = draft
   tagsRef.current = tags
@@ -360,6 +413,7 @@ export default function Editor({
         }
 
         savedSnapshotRef.current = snap
+        baseRef.current = current
         savedTitleRef.current = current.title
         existsRef.current = true
         setSavedAt(new Date())

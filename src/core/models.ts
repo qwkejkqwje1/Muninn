@@ -105,10 +105,14 @@ export const widgetKeySchema = z.object({
   })
 })
 
+// Верхняя граница хранилища: схема, persistV2 и loadRemoteState
+// проверяют её до работы с заметками, а не после загрузки всех.
+export const MAX_NOTES = 20000
+
 export const vaultSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().uuid(),
-  notes: z.array(noteSchema).max(20000),
+  notes: z.array(noteSchema).max(MAX_NOTES),
   folders: z.array(folderMetaSchema).max(3000).default([]),
   inboxKey: inboxKeySchema.optional(),
   widgetKey: widgetKeySchema.optional(),

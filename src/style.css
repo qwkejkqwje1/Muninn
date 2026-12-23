@@ -702,6 +702,9 @@ progress {
 .notes-scroll {
   flex: 1;
   overflow-y: auto;
+  /* Виртуализация сама компенсирует scrollTop при догрузке высот
+     выше видимой области; браузерный anchoring дал бы двойной сдвиг. */
+  overflow-anchor: none;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -865,6 +868,7 @@ progress {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
 }
 
 .topbar {
@@ -932,6 +936,13 @@ progress {
   display: flex;
   align-items: flex-start;
   width: 100%;
+  flex-shrink: 0;
+}
+
+/* Одноколоночный список (лента, строки): та же виртуализация,
+   одна колонка блоком на всю ширину. */
+.masonry-grid.masonry-single {
+  display: block;
 }
 
 .masonry-col {
@@ -1464,8 +1475,6 @@ progress {
 .bulk-field select { padding: 4px 6px; font-size: 12px; }
 .bulk-tag { display: inline-flex; gap: 4px; }
 .bulk-tag input { width: 96px; padding: 4px 7px; font-size: 12px; }
-
-.load-more { display: flex; justify-content: center; padding: 14px 0; }
 
 /* ── Editor (Inline Split-Pane + Modal) ─────────────────────────────── */
 
@@ -2905,10 +2914,8 @@ progress {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.masonry-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 220px;
-}
+/* content-visibility у masonry-item убран: давал устаревшие
+   placeholder-высоты в измерения виртуализации MasonryGrid. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

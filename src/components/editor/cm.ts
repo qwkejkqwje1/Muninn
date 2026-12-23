@@ -1,6 +1,7 @@
 import {
   Annotation,
   EditorState,
+  Transaction,
   StateField,
   type Range
 } from "@codemirror/state"
@@ -37,6 +38,7 @@ import {
 import { autocompletion } from "@codemirror/autocomplete"
 
 import { applyFormatting } from "../../core/editor/formatting"
+import { textChanges } from "../../core/merge-text"
 import {
   headingOf,
   inlineTokens,
@@ -642,19 +644,17 @@ export function mount(
   return {
     handle,
     syncExternal(value) {
-      if (view.state.doc.toString() === value) return
-      const selection = view.state.selection.main
+      const before = view.state.doc.toString()
+      if (before === value) return
+      // Минимальные diff-куски: курсор и выделение CodeMirror
+      // сдвигает сам по изменениям, внешняя правка не попадает
+      // в undo-историю и не дёргает прокрутку.
       view.dispatch({
-        changes: {
-          from: 0,
-          to: view.state.doc.length,
-          insert: value
-        },
-        selection: {
-          anchor: Math.min(selection.anchor, value.length),
-          head: Math.min(selection.head, value.length)
-        },
-        annotations: externalChange.of(true)
+        changes: textChanges(before, value),
+        annotations: [
+          externalChange.of(true),
+          Transaction.addToHistory.of(false)
+        ]
       })
     },
     refresh() {
