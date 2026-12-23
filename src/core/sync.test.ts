@@ -162,6 +162,42 @@ describe("трёхстороннее слияние", () => {
     expect(result.conflicts).toEqual([])
   })
 
+  it("невидимые различия — не конфликт (0.6.45)", () => {
+    const local = {
+      ...note("строка\r\n- [ ] дело  \r\n"),
+      folder: "Входящие",
+      tags: [" Кино ", "кино"],
+      created: 100,
+      updated: 1000
+    }
+    const remote = {
+      ...note("строка\n- [ ] дело"),
+      folder: "",
+      tags: ["кино"],
+      created: 200,
+      updated: 2000
+    }
+    const result = mergeNotes(
+      base, [local], { n: "left" }, [remote], { n: "right" })
+    expect(result.conflicts).toEqual([])
+    expect(result.merged[0].created).toBe(100)
+  })
+
+  it("OCR только на одной стороне — не конфликт и не теряется", () => {
+    const image = {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "a.png",
+      type: "image/png" as const,
+      objectId: "22222222-2222-4222-8222-222222222222"
+    }
+    const local = { ...note("текст"), images: [{ ...image, ocr: "чек" }], updated: 1000 }
+    const remote = { ...note("текст"), images: [image], updated: 2000 }
+    const result = mergeNotes(
+      base, [local], { n: "left" }, [remote], { n: "right" })
+    expect(result.conflicts).toEqual([])
+    expect(result.merged[0].images[0].ocr).toBe("чек")
+  })
+
   it("реальное различие тела при том же updated — конфликт", () => {
     const local = { ...note("моя версия"), updated: 1000 }
     const remote = { ...note("чужая версия"), updated: 1000 }

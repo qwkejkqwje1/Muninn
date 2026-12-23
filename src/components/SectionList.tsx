@@ -1,4 +1,4 @@
-import { SECTION_ICONS, iconFor, orderSections, type SectionPrefs } from "./section-icons"
+import { SECTION_ICONS, iconFor, sortSections, type SectionPrefs, type SectionSort } from "./section-icons"
 import { useState } from "react"
 import { Folder, Inbox, Pin, Tag } from "lucide-react"
 import type { SectionNode } from "../core/navigation"
@@ -35,7 +35,18 @@ export default function SectionList({
   onPrefs?: (prefs: SectionPrefs) => void
 }) {
   const [picking, setPicking] = useState<string | null>(null)
-  const ordered = orderSections(sections, prefs.order)
+  const sortMode: SectionSort =
+    prefs.sort ?? (prefs.order?.length ? "custom" : "alpha")
+  const ordered = sortSections(sections, prefs)
+
+  function setSort(sort: SectionSort) {
+    // Переход в пользовательский режим фиксирует видимый
+    // порядок как стартовый, чтобы перетаскивание не прыгало.
+    const order = sort === "custom" && !prefs.order?.length
+      ? ordered.map(n => n.path.toLowerCase())
+      : prefs.order
+    onPrefs?.({ ...prefs, sort, order })
+  }
 
   // Перетащили раздел на соседний: ставим перед ним или после него.
   function reorder(moved: string, target: string) {
@@ -84,12 +95,24 @@ export default function SectionList({
         {inboxCount > 0 && <span className="rail-count">{inboxCount}</span>}
       </button>
 
-      {!!prefs.order?.length && (
-        <button type="button" className="section-sort"
-          onClick={() => onPrefs?.({ ...prefs, order: [] })}>
-          Вернуть по алфавиту
-        </button>
-      )}
+      <div className="section-sort-row" role="group" aria-label="Сортировка разделов">
+        {([
+          ["alpha", "А–Я", "По алфавиту"],
+          ["count", "По числу", "По количеству заметок"],
+          ["custom", "Своя", "Пользовательская: перетаскиванием"]
+        ] as [SectionSort, string, string][]).map(([mode, label, title]) => (
+          <button
+            key={mode}
+            type="button"
+            title={title}
+            aria-pressed={sortMode === mode}
+            className={"section-sort" + (sortMode === mode ? " is-active" : "")}
+            onClick={() => setSort(mode)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
       {ordered.map(node => {
         const key = node.path.toLowerCase()
@@ -114,7 +137,7 @@ export default function SectionList({
               (dropTarget === node.path ? " is-drop" : "")
             }
             style={{ paddingInlineStart: 8 + node.depth * 14 }}
-            draggable
+            draggable={sortMode === "custom"}
             onDragStart={e => e.dataTransfer.setData("application/x-muninn-section", key)}
             onDragOver={e => handleDragOver(e, node.path)}
             onDragLeave={() => {

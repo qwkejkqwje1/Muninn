@@ -23,49 +23,68 @@ export interface MergeResult {
 export type ConflictChoice = "local" | "remote" | "both"
 export type ConflictChoices = Record<string, ConflictChoice>
 
-// Смысловое равенство версий (0.6.44): хэш payload включает
-// updated и служебные поля, поэтому одно и то же содержимое,
-// сохранённое на двух устройствах в разные миллисекунды,
+// Смысловое равенство версий (0.6.44, расширено в 0.6.45):
+// хэш payload включает updated и служебные поля, поэтому одно
+// и то же содержимое, сохранённое на двух устройствах,
 // давало ложный конфликт с идентичными версиями на экране.
-// Сравниваем содержимое: без updated, теги — как множество,
-// вложения — по id, маркеры задач в теле не видны владельцу
-// и генерируются каждым устройством свои.
-function sameNoteContent(a: Note, b: Note): boolean {
-  // Быстрый путь массового случая: тела равны байт-в-байт —
-  // маркеры не парсим, иначе ~1700 заметок тормозят слияние.
-  if (a.body !== b.body &&
-    stripTaskMarkers(a.body) !== stripTaskMarkers(b.body)) {
-    return false
-  }
-  const norm = (note: Note) => JSON.stringify({
-    title: note.title,
-    folder: note.folder,
-    tags: [...note.tags].sort(),
-    images: note.images
-      .map(image => ({
-        id: image.id,
-        name: image.name,
-        type: image.type,
-        ocr: image.ocr ?? ""
-      }))
-      .sort((x, y) => x.id.localeCompare(y.id)),
-    files: (note.files ?? [])
-      .map(file => ({
-        id: file.id,
-        name: file.name,
-        type: file.type,
-        size: file.size
-      }))
-      .sort((x, y) => x.id.localeCompare(y.id)),
+// 0.6.44 не хватило: висящие конфликты живут в офлайн-очереди
+// (локальный vault + база), при старте слияние пересчитывается,
+// но невидимые владельцу различия всё ещё считались правкой:
+// CRLF против LF, хвостовые пробелы/перевод строки, папка
+// «Входящие» против пустой, регистр/пробелы тегов, OCR-текст
+// только на одном устройстве, created. Всё это — не конфликт.
+const normBody = (body: string) =>
+  stripTaskMarkers(body)
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map(line => line.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/\n+$/, "")
+
+const normFolder = (folder: string) => {
+  const clean = folder.trim().replace(/^\/+|\/+$/g, "")
+  return clean === "Входящие" ? "" : clean
+}
+
+const normTags = (tags: string[]) =>
+  [...new Set(tags.map(t => t.trim().toLowerCase()).filter(Boolean))].sort()
+
+function noteParts(note: Note) {
+  return {
+    body: normBody(note.body),
+    title: note.title.trim(),
+    folder: normFolder(note.folder),
+    tags: normTags(note.tags),
+    images: note.images.map(i => i.id).sort(),
+    files: (note.files ?? []).map(f => f.id + ":" + f.size).sort(),
     color: note.color,
     pinned: note.pinned,
     archived: note.archived,
     deleted: note.deleted,
     pattern: note.pattern ?? "",
-    remindAt: note.remindAt ?? 0,
-    created: note.created
+    remindAt: note.remindAt ?? 0
+  }
+}
+
+// Поля, которыми версии реально различаются (только имена,
+// без содержимого) — для диагностического журнала.
+export function noteDiffFields(a: Note, b: Note): string[] {
+  const x = noteParts(a) as Record<string, unknown>
+  const y = noteParts(b) as Record<string, unknown>
+  const fields = Object.keys(x).filter(
+    key => JSON.stringify(x[key]) !== JSON.stringify(y[key])
+  )
+  const ocrDiffer = a.images.some(image => {
+    const other = b.images.find(entry => entry.id === image.id)
+    return Boolean(other && image.ocr && other.ocr &&
+      image.ocr !== other.ocr)
   })
-  if (norm(a) !== norm(b)) return false
+  if (ocrDiffer) fields.push("ocr")
+  return fields
+}
+
+function sameNoteContent(a: Note, b: Note): boolean {
+  if (noteDiffFields(a, b).length) return false
   // Ссылки на объекты вложений сравниваем только когда есть у
   // обеих сторон: отсутствующий hash/objectId — ленивая
   // загрузка, а не правка; разные hash при одном id — правка.
@@ -82,6 +101,38 @@ function sameNoteContent(a: Note, b: Note): boolean {
   })
   return !refsDiffer(a.images, b.images) &&
     !refsDiffer(a.files ?? [], b.files ?? [])
+}
+
+// Идентичные версии сливаем без потерь: основа — более свежая,
+// но OCR и ссылки на объекты берём с любой стороны, где есть.
+function mergeIdentical(local: Note, remote: Note): Note {
+  const newer = local.updated >= remote.updated ? local : remote
+  const older = newer === local ? remote : local
+  const fill = <T extends { id: string }>(items: T[], from: T[]): T[] =>
+    items.map(item => {
+      const other = from.find(entry => entry.id === item.id)
+      return other ? { ...other, ...item } : item
+    })
+  // Поля, которых нет у свежей версии (ocr, objectId, thumb),
+  // подтягиваем из второй: spread выше кладёт older под newer,
+  // но undefined в newer перекрыл бы значение — чистим.
+  const images = fill(newer.images, older.images).map(image => {
+    const other = older.images.find(entry => entry.id === image.id)
+    if (!other) return image
+    const merged = { ...image }
+    for (const key of Object.keys(other) as (keyof typeof other)[]) {
+      if (merged[key] === undefined && other[key] !== undefined) {
+        ;(merged as Record<string, unknown>)[key] = other[key]
+      }
+    }
+    return merged
+  })
+  return {
+    ...newer,
+    images,
+    files: newer.files?.length ? fill(newer.files, older.files ?? []) : older.files,
+    created: Math.min(local.created, remote.created)
+  }
 }
 
 export function mergeNotes(
@@ -124,11 +175,7 @@ export function mergeNotes(
       // Ложный конфликт: содержимое идентично, разошлись только
       // updated/служебные поля. Молча берём более свежую версию,
       // владелец ничего не выбирает.
-      merged.push(
-        localNote.updated >= remoteNote.updated
-          ? localNote
-          : remoteNote
-      )
+      merged.push(mergeIdentical(localNote, remoteNote))
     } else {
       conflicts.push({
         noteId: id,

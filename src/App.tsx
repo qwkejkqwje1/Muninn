@@ -92,6 +92,7 @@ import Conflicts from "./components/Conflicts"
 import DevicesPanel from "./components/DevicesPanel"
 import {
   mergeNotes,
+  noteDiffFields,
   resolveConflicts,
   type ConflictChoices,
   type MergeResult
@@ -102,6 +103,7 @@ import {
   savePending
 } from "./core/queue"
 import { createWriteQueue } from "./core/write-queue"
+import { logDiag } from "./core/diag-log"
 import {
   deviceIdentity,
   markDeviceRegistered,
@@ -1264,6 +1266,19 @@ function Workspace({
               keptChoices[item.signature] = choices[item.signature]
             }
           }
+
+          // Диагностика без содержимого: какими полями версии
+          // реально различаются (имена полей и счётчики).
+          const fieldCounts = new Map<string, number>()
+          for (const item of result.conflicts.slice(0, 200)) {
+            for (const field of noteDiffFields(item.local, item.remote)) {
+              fieldCounts.set(field, (fieldCounts.get(field) ?? 0) + 1)
+            }
+          }
+          logDiag("info",
+            "Конфликты синхронизации: " + result.conflicts.length +
+            "; различающиеся поля: " +
+            [...fieldCounts].map(([f, n]) => f + "=" + n).join(", "))
 
           setLocalSession({ ...base, vault: sessionRef.current.vault })
           setConflict({ result, remote, choices: keptChoices })

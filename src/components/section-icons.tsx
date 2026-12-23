@@ -36,9 +36,15 @@ export const iconFor = (name: string, chosen?: string): LucideIcon =>
   SECTION_ICONS[chosen ?? HINTS.find(([re]) => re.test(name.toLowerCase()))?.[1] ?? "tag"]
     ?? Tag
 
+export type SectionSort = "alpha" | "count" | "custom"
+
 export interface SectionPrefs {
   order?: string[]
   icons?: Record<string, string>
+  // Сортировка разделов (0.6.45): по алфавиту, по количеству
+  // заметок или пользовательская перетаскиванием. Хранится в
+  // манифесте вместе с порядком и значками — синхронизируется.
+  sort?: SectionSort
 }
 
 // Порядок действует среди соседей: подразделы остаются под родителем.
@@ -56,5 +62,33 @@ export function orderSections<T extends { path: string }>(list: T[], order: stri
     while (i < x.length && x[i] === y[i]) i++
     if (i === x.length || i === y.length) return x.length - y.length
     return rank(x.slice(0, i + 1).join("/")) - rank(y.slice(0, i + 1).join("/"))
+  })
+}
+
+// Сортировка разделов (0.6.45). Как и свой порядок, действует
+// среди соседей: подразделы остаются под родителем.
+// Закреплённые всегда наверху, как было до сортировки.
+export function sortSections<
+  T extends { path: string; name: string; count: number; pinned: boolean }
+>(list: T[], prefs: SectionPrefs = {}): T[] {
+  const mode = prefs.sort ?? (prefs.order?.length ? "custom" : "alpha")
+  if (mode === "custom") return orderSections(list, prefs.order)
+  const byPath = new Map(list.map(n => [n.path.toLowerCase(), n]))
+  const alpha = (a: T, b: T) =>
+    a.name.localeCompare(b.name, "ru", { sensitivity: "base", numeric: true })
+  const sibling = (a: T, b: T) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    if (mode === "count" && a.count !== b.count) return b.count - a.count
+    return alpha(a, b)
+  }
+  const parts = (path: string) => path.toLowerCase().split("/")
+  return [...list].sort((a, b) => {
+    const x = parts(a.path), y = parts(b.path)
+    let i = 0
+    while (i < x.length && x[i] === y[i]) i++
+    if (i === x.length || i === y.length) return x.length - y.length
+    const left = byPath.get(x.slice(0, i + 1).join("/")) ?? a
+    const right = byPath.get(y.slice(0, i + 1).join("/")) ?? b
+    return sibling(left, right)
   })
 }
