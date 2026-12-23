@@ -1,3 +1,4 @@
+import { safeFolder } from "../core/organization/folders"
 import { ReminderField } from "./reminders"
 import { WikiHover } from "./WikiHover"
 import { hasMention, linkMention, remarkCallouts } from "../core/obsidian"
@@ -147,9 +148,10 @@ function parseTags(tags: string): string[] {
 }
 
 function normalized(draft: Note, tags: string): Note {
+  const folder = safeFolder(draft.folder) || "Входящие"
   return {
     ...draft,
-    folder: draft.folder.trim() || "Входящие",
+    folder,
     tags: [...new Set([
       ...parseTags(tags),
       ...extractHashtags(draft.body)

@@ -72,7 +72,7 @@ export default function CommandPalette({
       if (
         tokens.length &&
         !matches(
-          (title + " " + n.folder + " " + n.tags.join(" ") + " " + n.body.slice(0, 300)).toLowerCase()
+          (title + " " + n.folder + " " + n.tags.join(" ") + " " + n.body).toLowerCase()
         )
       ) {
         continue

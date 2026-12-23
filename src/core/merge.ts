@@ -251,18 +251,23 @@ export function resolveConflicts(
     }
 
     if (choice === "both") {
+      const suffix = " (конфликт, " + date + ")"
+      let body = conflict.remote.body
+      const images = conflict.remote.images.map(image => {
+        const id = uuid()
+        body = body.replace(
+          new RegExp("muninn-img:" + image.id, "gi"), "muninn-img:" + id)
+        return { ...image, id }
+      })
       notes.push({
         ...conflict.remote,
         id: uuid(),
-        title:
-          (conflict.remote.title || "Без названия") +
-          " (конфликт, " + date + ")",
+        title: (conflict.remote.title || "Без названия")
+          .slice(0, 300 - suffix.length) + suffix,
+        body,
         // Новые id картинок: ссылки objectId сохраняются, карты
         // вложений persistV2 пересоберёт по новым id.
-        images: conflict.remote.images.map(image => ({
-          ...image,
-          id: uuid()
-        }))
+        images
       })
     }
   }

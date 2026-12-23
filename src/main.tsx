@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client"
 import App from "./App"
 import CloudAccess from "./components/CloudAccess"
 import UpdateBanner from "./components/UpdateBanner"
+import { ErrorBoundary } from "./components/ErrorBoundary"
 
 import "@fontsource-variable/manrope"
 import "@fontsource/lora/latin-400.css"
@@ -14,13 +15,19 @@ import "@fontsource/lora/latin-600.css"
 import "@fontsource/lora/cyrillic-600.css"
 import "./style.css"
 
+// До первой отрисовки, чтобы не мелькала чужая тема.
+const savedTheme = localStorage.getItem("muninn.theme")
+if (savedTheme) document.documentElement.dataset.theme = savedTheme
+
 ReactDOM.createRoot(
   document.getElementById("root")!
 ).render(
   <React.StrictMode>
-    <CloudAccess>
-      <App />
-    </CloudAccess>
+    <ErrorBoundary>
+      <CloudAccess>
+        <App />
+      </CloudAccess>
+    </ErrorBoundary>
     <UpdateBanner />
   </React.StrictMode>
 )

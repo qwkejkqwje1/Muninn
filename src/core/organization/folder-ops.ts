@@ -1,4 +1,4 @@
-import { normalizeFolder } from "./folders"
+import { normalizeFolder, safeFolder } from "./folders"
 
 // Папки как полноценные объекты.
 //
@@ -60,11 +60,11 @@ export function allFolderPaths(vault: FolderVault): string[] {
   const set = new Set<string>()
   for (const note of vault.notes) {
     if (note.deleted) continue
-    const path = normalizeFolder(note.folder || INBOX_FOLDER)
+    const path = (safeFolder(note.folder) || INBOX_FOLDER)
     for (const a of ancestors(path)) set.add(a)
   }
   for (const meta of vault.folders) {
-    const path = normalizeFolder(meta.path)
+    const path = safeFolder(meta.path)
     if (path) for (const a of ancestors(path)) set.add(a)
   }
   return [...set].sort((a, b) => a.localeCompare(b, "ru"))
@@ -72,7 +72,7 @@ export function allFolderPaths(vault: FolderVault): string[] {
 
 export function buildFullTree(vault: FolderVault): FolderTreeNode[] {
   const meta = new Map(
-    vault.folders.map(m => [normalizeFolder(m.path), m] as const))
+    vault.folders.map(m => [safeFolder(m.path), m] as const))
   const nodes = new Map<string, FolderTreeNode>()
 
   const roots: FolderTreeNode[] = []
@@ -95,7 +95,7 @@ export function buildFullTree(vault: FolderVault): FolderTreeNode[] {
 
   for (const note of vault.notes) {
     if (note.deleted) continue
-    const path = normalizeFolder(note.folder || INBOX_FOLDER)
+    const path = (safeFolder(note.folder) || INBOX_FOLDER)
     nodes.get(path)!.directCount++
     for (const a of ancestors(path)) nodes.get(a)!.totalCount++
   }
@@ -150,10 +150,13 @@ export function moveFolder<V extends FolderVault>(
   }
 
   const notes = vault.notes.map(note => {
-    const current = normalizeFolder(note.folder || INBOX_FOLDER)
-    return under(current, oldPath)
-      ? { ...note, folder: replacePrefix(current, oldPath, newPath), updated: now }
-      : note
+    const current = (safeFolder(note.folder) || INBOX_FOLDER)
+    if (!under(current, oldPath)) return note
+    const folder = replacePrefix(current, oldPath, newPath)
+    if (folder.length > 100) {
+      throw new Error("Путь папки длиннее 100 символов. Сократите название.")
+    }
+    return { ...note, folder, updated: now }
   })
 
   // Мета перенесённых папок; при слиянии побеждает мета цели:
@@ -161,11 +164,11 @@ export function moveFolder<V extends FolderVault>(
   // там, где место ещё свободно.
   const registry = new Map<string, FolderMeta>()
   for (const meta of vault.folders) {
-    const path = normalizeFolder(meta.path)
+    const path = safeFolder(meta.path)
     if (!under(path, oldPath)) registry.set(path, meta)
   }
   for (const meta of vault.folders) {
-    const path = normalizeFolder(meta.path)
+    const path = safeFolder(meta.path)
     if (!under(path, oldPath)) continue
     const target = replacePrefix(path, oldPath, newPath)
     if (!registry.has(target)) registry.set(target, { ...meta, path: target })
@@ -202,13 +205,13 @@ export function deleteFolder<V extends FolderVault>(
         under(normalizeFolder(note.folder || INBOX_FOLDER), target)
           ? { ...note, deleted: true, updated: now }
           : note),
-      folders: vault.folders.filter(m => !under(normalizeFolder(m.path), target))
+      folders: vault.folders.filter(m => !under(safeFolder(m.path), target))
     }
   }
 
   const parent = target.split("/").slice(0, -1).join("/")
   const notes = vault.notes.map(note => {
-    const current = normalizeFolder(note.folder || INBOX_FOLDER)
+    const current = (safeFolder(note.folder) || INBOX_FOLDER)
     if (!under(current, target)) return note
     const rest = current.slice(target.length)       // "" или "/под/папка"
     const next = parent
@@ -219,7 +222,7 @@ export function deleteFolder<V extends FolderVault>(
 
   const folders: FolderMeta[] = []
   for (const meta of vault.folders) {
-    const p = normalizeFolder(meta.path)
+    const p = safeFolder(meta.path)
     if (p === target) continue
     if (under(p, target)) {
       const rest = p.slice(target.length).replace(/^\//, "")
@@ -233,8 +236,8 @@ export function setFolderColor<V extends FolderVault>(
   vault: V, path: string, color: FolderColor | undefined
 ): V {
   const clean = normalizeFolder(path)
-  const rest = vault.folders.filter(m => normalizeFolder(m.path) !== clean)
-  const existing = vault.folders.find(m => normalizeFolder(m.path) === clean)
+  const rest = vault.folders.filter(m => safeFolder(m.path) !== clean)
+  const existing = vault.folders.find(m => safeFolder(m.path) === clean)
   const meta: FolderMeta = { ...existing, path: clean, color }
   if (!color) delete meta.color
   return withMeta(vault, [...rest, meta])
@@ -245,7 +248,7 @@ export function setFolderOrder<V extends FolderVault>(
 ): V {
   const index = new Map(orderedPaths.map((p, i) => [normalizeFolder(p), i]))
   const folders = new Map(
-    vault.folders.map(m => [normalizeFolder(m.path), m] as const))
+    vault.folders.map(m => [safeFolder(m.path), m] as const))
   for (const path of orderedPaths.map(normalizeFolder)) {
     folders.set(path, { ...folders.get(path), path, order: index.get(path) })
   }

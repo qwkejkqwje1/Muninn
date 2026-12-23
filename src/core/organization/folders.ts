@@ -42,13 +42,26 @@ export function normalizeFolder(
   return parts.join("/");
 }
 
+// Для чтения уже сохранённых данных: никогда не бросает ошибку.
+export function safeFolder(path: string): string {
+  return path
+    .normalize("NFC")
+    .replace(/\\/g, "/")
+    .replace(/[\u0000-\u001f]/g, "")
+    .split("/")
+    .map(part => part.trim().slice(0, 100).trim())
+    .filter(part => part && part !== "." && part !== "..")
+    .slice(0, 12)
+    .join("/");
+}
+
 export function belongsToFolder(
   noteFolder: string,
   selectedFolder: string,
   recursive = true,
 ): boolean {
-  const current = normalizeFolder(noteFolder);
-  const selected = normalizeFolder(selectedFolder);
+  const current = safeFolder(noteFolder);
+  const selected = safeFolder(selectedFolder);
 
   if (!selected) {
     return current === "";

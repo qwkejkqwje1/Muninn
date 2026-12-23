@@ -365,7 +365,8 @@ async function rawRequest(path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers)
   headers.set("Authorization", "Bearer " + accessToken)
   const response = await fetch(path, {
-    ...init, headers, mode: "same-origin", credentials: "omit",
+    ...init, signal: init.signal ?? AbortSignal.timeout(180_000),
+    headers, mode: "same-origin", credentials: "omit",
     cache: "no-store", referrerPolicy: "no-referrer"
   })
   if (!response.ok) {

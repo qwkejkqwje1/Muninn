@@ -1492,6 +1492,11 @@ function Workspace({
           throw error
         }
 
+        if (error instanceof Error && error.name === "ZodError") {
+          setError("Данные не прошли проверку и не отправлены. " +
+            "Проверьте последнюю изменённую заметку.")
+        }
+
         // Сеть или серверная ошибка: офлайн-очередь.
         setLocalSession({ ...base, vault: sessionRef.current.vault })
         const changed = await queueSnapshot(sessionRef.current.vault)
@@ -1877,8 +1882,12 @@ function Workspace({
 
   function dropFolder(path: string, parent: string) {
     const target = parent + "/" + path.split("/").pop()!
-    folderOp(v => moveFolderInto(v, path, parent))
-    followFolder(path, target)
+    try {
+      folderOp(v => moveFolderInto(v, path, parent))
+      followFolder(path, target)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось переместить папку.")
+    }
   }
 
   async function saveWithRename(
@@ -2459,18 +2468,6 @@ function Workspace({
           ).values()]
         : [],
     [page, selection]
-  )
-
-  const linkCount = useMemo(
-    () =>
-      new Set(
-        active.flatMap(n =>
-          [...n.body.matchAll(/https?:\/\/[^\s<>()\[\]]+/gi)].map(m =>
-            m[0].replace(/[.,;:!?]+$/, "")
-          )
-        )
-      ).size,
-    [active]
   )
 
   const currentTitle = folder ||

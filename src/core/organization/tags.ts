@@ -156,6 +156,19 @@ export function extractHashtags(
   return [...result];
 }
 
+const hashtagCache = new Map<string, string[]>();
+
+function cachedHashtags(markdown: string): string[] {
+  // «&» оставлен ради HTML-сущности &num;, которая тоже даёт «#».
+  if (!/[#&]/.test(markdown)) return [];
+  const cached = hashtagCache.get(markdown);
+  if (cached) return cached;
+  const tags = extractHashtags(markdown);
+  if (hashtagCache.size >= 20000) hashtagCache.clear();
+  hashtagCache.set(markdown, tags);
+  return tags;
+}
+
 export function getEffectiveTags(
   note: {
     title: string;
@@ -166,9 +179,9 @@ export function getEffectiveTags(
   const tags = [
     ...note.tags,
 
-    ...extractHashtags(note.title),
+    ...cachedHashtags(note.title),
 
-    ...extractHashtags(note.body),
+    ...cachedHashtags(note.body),
   ];
 
   return [

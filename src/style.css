@@ -17,8 +17,8 @@
   --text: #eceef2;
   --muted: #8a8f9a;
   --accent: #e08250;
-  --primary: #c96436;
-  --primary-hover: #d87142;
+  --primary: #b9572b;
+  --primary-hover: #a94d24;
   --danger: #e56b6f;
   --ok: #4ec990;
 
@@ -1248,6 +1248,60 @@ progress {
 .color-violet { --note: #9874f5; }
 .color-rose { --note: #e86c8f; }
 
+.card { position: relative; }
+.card-cover-wrap {
+  position: relative;
+  height: 168px;
+  margin: -14px -15px 4px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.card-cover-wrap .cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.card-cover-wrap img.cover { display: block; }
+.card-cover-count {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .72);
+  color: #fff;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pin-mark { flex: none; margin-top: 3px; color: var(--accent); }
+.card-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.card-task-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.card-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+}
+.card-check.checked {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+.card-list .card-cover-wrap { height: 120px; }
+
 .card-image-button {
   position: relative;
   display: block;
@@ -1361,6 +1415,9 @@ progress {
 .card:hover .actions, .card:focus-within .actions { opacity: 1; }
 @media (hover: none) { .actions { opacity: .85; } }
 .actions button { padding: 5px; }
+@media (hover: none) {
+  .actions button { min-width: 40px; min-height: 40px; }
+}
 
 .card-color-wrap { position: relative; }
 .color-picker-pop {
