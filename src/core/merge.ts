@@ -31,9 +31,14 @@ export type ConflictChoices = Record<string, ConflictChoice>
 // вложения — по id, маркеры задач в теле не видны владельцу
 // и генерируются каждым устройством свои.
 function sameNoteContent(a: Note, b: Note): boolean {
+  // Быстрый путь массового случая: тела равны байт-в-байт —
+  // маркеры не парсим, иначе ~1700 заметок тормозят слияние.
+  if (a.body !== b.body &&
+    stripTaskMarkers(a.body) !== stripTaskMarkers(b.body)) {
+    return false
+  }
   const norm = (note: Note) => JSON.stringify({
     title: note.title,
-    body: stripTaskMarkers(note.body),
     folder: note.folder,
     tags: [...note.tags].sort(),
     images: note.images
