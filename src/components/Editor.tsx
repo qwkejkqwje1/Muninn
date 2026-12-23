@@ -119,6 +119,8 @@ interface Props {
   canForward?: boolean
   onBack?: () => void
   onForward?: () => void
+  // Живой заголовок черновика — для вкладки открытой заметки.
+  onDraftTitle?: (id: string, title: string) => void
 }
 
 function readEditorSettings() {
@@ -195,7 +197,8 @@ export default function Editor({
   canBack = false,
   canForward = false,
   onBack,
-  onForward
+  onForward,
+  onDraftTitle
 }: Props) {
   const [draft, setDraft] = useState<Note>(note)
   const [tags, setTags] = useState(note.tags.join(", "))
@@ -216,6 +219,9 @@ export default function Editor({
   const [error, setError] = useState("")
 
   const draftRef = useRef(draft)
+  useEffect(() => {
+    onDraftTitle?.(draft.id, draft.title)
+  }, [draft.id, draft.title, onDraftTitle])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null)
 
@@ -382,6 +388,12 @@ export default function Editor({
 
     return () => window.clearTimeout(timer)
   }, [draft, tags, persist])
+
+  // Переключение вкладки/закрытие размонтирует редактор: несохранённое
+  // за последние секунды не теряем, сохраняем при размонтировании.
+  const persistRef = useRef(persist)
+  persistRef.current = persist
+  useEffect(() => () => { void persistRef.current() }, [])
 
   // Свернули приложение — сохраняем сразу, не дожидаясь паузы.
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { useHashRoute } from "./components/use-hash-route"
+import { closeTab as closeTabLogic, openTab as openTabLogic, pruneTabs, scrollKey } from "./core/tabs"
 import { useReminders } from "./components/reminders"
 import { useCardSwipe, useListKeys, useRailGestures } from "./components/shortcuts"
 import { SavedSearches } from "./components/SavedSearches"
@@ -448,6 +449,63 @@ function Workspace({
   const [folder, setFolder] = useState("")
   const [quick, setQuick] = useState("")
   const [editor, setEditor] = useState<Note | null>(null)
+  // Вкладки открытых заметок (десктоп): id в localStorage, активная —
+  // та, что в редакторе. После перезагрузки вкладки на месте, заметка
+  // открывается кликом по вкладке.
+  const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("muninn.openTabs") || "[]")
+      return Array.isArray(raw)
+        ? raw.filter(x => typeof x === "string").slice(-20)
+        : []
+    } catch {
+      return []
+    }
+  })
+  useEffect(() => {
+    localStorage.setItem("muninn.openTabs", JSON.stringify(openTabIds))
+  }, [openTabIds])
+  const editorRef = useRef<Note | null>(null)
+  editorRef.current = editor
+  const pageRef = useRef(page)
+  pageRef.current = page
+  const folderRef = useRef(folder)
+  folderRef.current = folder
+  // Позиция прокрутки списка по разделам: возврат из заметки — на то
+  // же место, а не в начало.
+  const [tabTitles, setTabTitles] = useState<Record<string, string>>({})
+  const tabDrafts = useRef(new Map<string, Note>())
+  const scrollPositions = useRef(new Map<string, number>())
+  const scrollVisible = useRef(new Map<string, number>())
+  const listScrollEl = useRef<HTMLElement | null>(null)
+  function saveListScroll() {
+    if (listScrollEl.current) {
+      const key = scrollKey(pageRef.current, folderRef.current)
+      scrollPositions.current.set(key, listScrollEl.current.scrollTop)
+      scrollVisible.current.set(key, visibleCountRef.current)
+    }
+  }
+  function restoreListScroll(page: string = pageRef.current, folder: string = folderRef.current) {
+    const key = scrollKey(page, folder)
+    const top = scrollPositions.current.get(key)
+    if (top == null) return
+    const count = scrollVisible.current.get(key)
+    if (count) setVisibleCount(c => Math.max(c, count))
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (listScrollEl.current) listScrollEl.current.scrollTop = top
+    }))
+  }
+  const visibleCountRef = useRef(120)
+  const listScrollRef = useCallback((el: HTMLElement | null) => {
+    listScrollEl.current = el
+  }, [])
+  const onListScroll = useCallback(() => {
+    if (listScrollEl.current) {
+      const key = scrollKey(pageRef.current, folderRef.current)
+      scrollPositions.current.set(key, listScrollEl.current.scrollTop)
+      scrollVisible.current.set(key, visibleCountRef.current)
+    }
+  }, [])
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   // Пока открыт редактор, фон не трогает заметки: черновик затёр бы результат.
@@ -500,6 +558,7 @@ function Workspace({
       "muninn.showImportChecklists", showImportChecklists ? "1" : "0")
   }, [showImportChecklists])
   const [visibleCount, setVisibleCount] = useState(120)
+  visibleCountRef.current = visibleCount
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")
   const [onlyWithImages, setOnlyWithImages] = useState(false)
@@ -546,8 +605,68 @@ function Workspace({
     localStorage.setItem("muninn.recentNotes", JSON.stringify(recentIds))
   }, [recentIds])
 
-  function openNote(note: Note, recordHistory = true) {
+  // Единая точка открытия редактора: вкладка на десктопе, запись в
+  // истории браузера (Android «Назад» закрывает заметку, а не
+  // приложение) и сохранение позиции списка.
+  function openEditor(note: Note, pushHistory = true) {
+    saveListScroll()
+    tabDrafts.current.set(note.id, note)
     setEditor(note)
+    if (isDesktop) {
+      setOpenTabIds(prev => openTabLogic(prev, note.id))
+    }
+    if (pushHistory) {
+      const state = history.state as { muninnNote?: string } | null
+      if (state?.muninnNote !== note.id) {
+        history.pushState({ muninnNote: note.id }, "", location.hash)
+      }
+    }
+  }
+
+  function closeEditor() {
+    const current = editorRef.current
+    if (isDesktop && current && openTabIds.includes(current.id)) {
+      const next = closeTabLogic(openTabIds, current.id, current.id)
+      setOpenTabIds(next.ids)
+      const neighbor = next.activeId
+        ? notesByIdRef.current.get(next.activeId)
+          ?? tabDrafts.current.get(next.activeId)
+        : null
+      if (neighbor) {
+        setEditor(neighbor)
+        history.replaceState(
+          { muninnNote: neighbor.id }, "", location.hash)
+        return
+      }
+    }
+    setEditor(null)
+    // Текущую запись истории делаем обычной записью раздела: Back
+    // после закрытия крестиком не откроет заметку снова.
+    history.replaceState(null, "", location.hash)
+    restoreListScroll()
+  }
+
+  function closeTabById(id: string) {
+    const current = editorRef.current
+    const next = closeTabLogic(openTabIds, current?.id ?? null, id)
+    setOpenTabIds(next.ids)
+    if (current?.id !== id) return
+    const neighbor = next.activeId
+      ? notesByIdRef.current.get(next.activeId)
+        ?? tabDrafts.current.get(next.activeId)
+      : null
+    if (neighbor) {
+      setEditor(neighbor)
+      history.replaceState({ muninnNote: neighbor.id }, "", location.hash)
+    } else {
+      setEditor(null)
+      history.replaceState(null, "", location.hash)
+      restoreListScroll()
+    }
+  }
+
+  function openNote(note: Note, recordHistory = true) {
+    openEditor(note)
     setRecentIds(prev => [note.id, ...prev.filter(id => id !== note.id)].slice(0, 12))
     if (recordHistory) {
       setNavHistory(prev => {
@@ -671,6 +790,42 @@ function Workspace({
     () => new Map(vault.notes.map(n => [n.id, n])),
     [vault.notes]
   )
+  const notesByIdRef = useRef(notesById)
+  notesByIdRef.current = notesById
+
+  // Вкладки навсегда удалённых заметок закрываются сами; открытая
+  // новая (ещё не сохранённая) заметка вкладку не теряет.
+  useEffect(() => {
+    setOpenTabIds(prev => {
+      const next = pruneTabs(
+        prev, new Set(notesById.keys()), editorRef.current?.id)
+      return next.length === prev.length ? prev : next
+    })
+  }, [notesById])
+
+  // Android «Назад»: запись истории заметки ушла — закрываем редактор
+  // и возвращаемся в список на то же место. Вперёд — открываем снова.
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const noteId = (e.state as { muninnNote?: string } | null)?.muninnNote
+      const current = editorRef.current
+      if (noteId && current?.id !== noteId) {
+        const target = notesByIdRef.current.get(noteId)
+        if (target) {
+          saveListScroll()
+          setEditor(target)
+          return
+        }
+      }
+      if (!noteId && current) {
+        setEditor(null)
+        restoreListScroll()
+      }
+    }
+    addEventListener("popstate", onPop)
+    return () => removeEventListener("popstate", onPop)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const folders = useMemo(
     () => allFolderPaths({ notes: active, folders: vault.folders }),
@@ -937,8 +1092,12 @@ function Workspace({
   }, [editor])
 
   useHashRoute(page, folder, (p, f) => {
+    // popstate записи заметки: адрес раздела тот же — папку и поиск
+    // не сбрасываем, редактор закроет свой обработчик выше.
+    if (p === pageRef.current && f === folderRef.current) return
     go(p as Page)
     setFolder(f)
+    restoreListScroll(p, f)
   })
 
   function go(p: Page) {
@@ -2024,7 +2183,7 @@ function Workspace({
       ...v,
       notes: v.notes.filter(item => item.id !== id)
     })))
-    if (editor?.id === id) setEditor(null)
+    if (editor?.id === id) closeEditor()
   }
 
   const activeFolder =
@@ -2129,7 +2288,7 @@ function Workspace({
     const n = newNote()
     n.folder = folder || "Входящие"
 
-    setEditor(n)
+    openEditor(n)
   }
 
   // Daily Notes: заметка дня в папке «Дневник». Существующая
@@ -2141,7 +2300,7 @@ function Workspace({
     const today = new Date()
     const existing = findDaily(vault.notes, today, dailyFormat)
     if (existing) {
-      setEditor(existing)
+      openEditor(existing)
       return
     }
     const title = dailyName(today, dailyFormat)
@@ -2154,7 +2313,7 @@ function Workspace({
     n.title = title
     n.folder = DAILY_FOLDER
     if (template) n.tags = [...template.tags]
-    setEditor(n)
+    openEditor(n)
   }
 
   function createFromTemplate(template: Note) {
@@ -2167,7 +2326,7 @@ function Workspace({
       ? folder
       : "Входящие"
     n.tags = [...template.tags]
-    setEditor(n)
+    openEditor(n)
   }
 
   // Новая заметка по несуществующей [[ссылке]]: заголовок уже
@@ -2176,7 +2335,7 @@ function Workspace({
     const n = newNote()
     n.title = title
     n.folder = folder || "Входящие"
-    setEditor(n)
+    openEditor(n)
   }
 
   const parsedQuery = useMemo(
@@ -2587,7 +2746,7 @@ function Workspace({
 
         <button
           className={"task-title" + (task.done ? " task-done" : "")}
-          onClick={() => setEditor(note)}
+          onClick={() => openEditor(note)}
         >
           {task.title || "Без текста"}
         </button>
@@ -2946,6 +3105,55 @@ function Workspace({
 
       {/* ── Основная рабочая область ── */}
       <main className="main-shell">
+        {isDesktop && openTabIds.length > 0 && (
+          <div className="note-tabs" role="tablist" aria-label="Открытые заметки">
+            {openTabIds.map(id => {
+              const note = notesById.get(id)
+              const title = tabTitles[id]?.trim()
+                || (note
+                  ? noteTitle(note)
+                  : editor?.id === id
+                    ? noteTitle(editor)
+                    : "Новая заметка")
+              return (
+                <div
+                  key={id}
+                  role="tab"
+                  aria-selected={editor?.id === id}
+                  className={
+                    "note-tab" +
+                    (editor?.id === id ? " is-active" : "") +
+                    (note?.archived || note?.deleted ? " is-muted" : "")
+                  }
+                  title={title}
+                  onClick={() => {
+                    const target = notesById.get(id) ?? tabDrafts.current.get(id)
+                    if (target && editor?.id !== id) openEditor(target)
+                  }}
+                  onAuxClick={e => {
+                    if (e.button === 1) {
+                      e.preventDefault()
+                      closeTabById(id)
+                    }
+                  }}
+                >
+                  <span className="note-tab-title">{title}</span>
+                  <button
+                    type="button"
+                    className="note-tab-close"
+                    aria-label={"Закрыть вкладку: " + title}
+                    onClick={e => {
+                      e.stopPropagation()
+                      closeTabById(id)
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
         {useSplitPane ? (
           <div className="split-workspace">
             {/* Колонка 2: список заметок */}
@@ -3100,7 +3308,7 @@ function Workspace({
 
               {bulkToolbar}
 
-              <div className="notes-scroll">
+              <div className="notes-scroll" ref={listScrollRef} onScroll={onListScroll}>
                 {selection.slice(0, visibleCount).map(n => (
                   <NoteRow
                     key={n.id}
@@ -3109,7 +3317,7 @@ function Workspace({
                     selectMode={selectMode}
                     selected={bulk.selected.has(n.id)}
                     onClick={e => {
-                      if (!selectMode) setEditor(n)
+                      if (!selectMode) openEditor(n)
                       else if (e.shiftKey)
                         bulk.selectRange(selection.map(x => x.id), n.id)
                       else bulk.toggle(n.id)
@@ -3151,7 +3359,7 @@ function Workspace({
                   allFolders={folders}
                   note={editor}
                   exists={notesById.has(editor.id)}
-                  close={() => setEditor(null)}
+                  close={closeEditor}
                   save={putNow}
                   notes={vault.notes}
                   onOpenNote={openNote}
@@ -3162,6 +3370,9 @@ function Workspace({
                   canForward={navHistory.index >= 0 && navHistory.index < navHistory.ids.length - 1}
                   onBack={goBack}
                   onForward={goForward}
+                  onDraftTitle={(id, title) =>
+                    setTabTitles(prev =>
+                      prev[id] === title ? prev : { ...prev, [id]: title })}
                 />
               ) : (
                 <div className="overview-canvas">
@@ -3226,7 +3437,7 @@ function Workspace({
           </div>
         ) : (
           /* ── Однопанельный режим (Сетка, Задачи, Граф, Ссылки, Настройки, Мобильный) ── */
-          <div className="page-scroll">
+          <div className="page-scroll" ref={listScrollRef} onScroll={onListScroll}>
             <header className="topbar">
               <button
                 type="button"
@@ -3490,7 +3701,7 @@ function Workspace({
                             </a>
                             <small>{url}</small>
                           </div>
-                          <button onClick={() => setEditor(note)}>
+                          <button onClick={() => openEditor(note)}>
                             {noteTitle(note)}
                           </button>
                         </div>
@@ -3624,7 +3835,7 @@ function Workspace({
                       templates={showTemplates}
                       open={id => {
                         const target = notesById.get(id)
-                        if (target) setEditor(target)
+                        if (target) openEditor(target)
                       }}
                     />
                   </section>
@@ -3763,7 +3974,7 @@ function Workspace({
           {toast.note && (
             <button
               onClick={() => {
-                setEditor(toast.note!)
+                openEditor(toast.note!)
                 setToast(null)
               }}
             >
@@ -3857,7 +4068,7 @@ function Workspace({
           allFolders={folders}
           note={editor}
           exists={notesById.has(editor.id)}
-          close={() => setEditor(null)}
+          close={closeEditor}
           save={putNow}
           notes={vault.notes}
           onOpenNote={openNote}
@@ -3868,6 +4079,9 @@ function Workspace({
           canForward={navHistory.index >= 0 && navHistory.index < navHistory.ids.length - 1}
           onBack={goBack}
           onForward={goForward}
+          onDraftTitle={(id, title) =>
+            setTabTitles(prev =>
+              prev[id] === title ? prev : { ...prev, [id]: title })}
         />
       )}
     </div>

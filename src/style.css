@@ -543,6 +543,53 @@ progress {
   overflow: hidden;
 }
 
+
+/* ── Вкладки открытых заметок (десктоп) ─────────────────────────────── */
+.note-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 10px 0;
+  overflow-x: auto;
+  flex: none;
+  scrollbar-width: none;
+}
+.note-tabs::-webkit-scrollbar { display: none; }
+.note-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 9px 9px 0 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.note-tab:hover { color: var(--text); }
+.note-tab.is-active {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.note-tab.is-muted { opacity: .55; }
+.note-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.note-tab-close {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 5px;
+  color: inherit;
+  flex: none;
+}
+.note-tab-close:hover { background: var(--hover); color: var(--text); }
+
 /* ── Split-Pane Workspace (Desktop Notes) ───────────────────────────── */
 
 .split-workspace {
