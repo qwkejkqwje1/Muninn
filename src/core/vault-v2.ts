@@ -75,6 +75,11 @@ interface Manifest {
   vaultId: string
   generation: number
   inboxKey?: Vault["inboxKey"]
+  // 0.6.43: ключ виджета Pogodel и дедуп его команд, опционально.
+  // Старый клиент поля при сохранении потеряет — виджет просто
+  // переподключается из настроек нового клиента.
+  widgetKey?: Vault["widgetKey"]
+  widgetCommands?: string[]
   searches?: string[]
   sectionPrefs?: Vault["sectionPrefs"]
   notes: {
@@ -534,6 +539,9 @@ export async function persistV2(
     ...(Object.keys(history).length ? { history } : {}),
     ...(vault.folders.length ? { folders: vault.folders } : {}),
     ...(vault.inboxKey ? { inboxKey: vault.inboxKey } : {}),
+    ...(vault.widgetKey ? { widgetKey: vault.widgetKey } : {}),
+    ...(vault.widgetCommands?.length
+      ? { widgetCommands: vault.widgetCommands.slice(-200) } : {}),
     ...(vault.searches?.length ? { searches: vault.searches } : {}),
     ...(vault.sectionPrefs ? { sectionPrefs: vault.sectionPrefs } : {}),
     ...(deviceId ? { deviceId } : {})
@@ -757,6 +765,9 @@ export async function loadRemoteState(
       schemaVersion: 1, id: manifest.vaultId, notes,
       folders: manifest.folders ?? [],
       ...(manifest.inboxKey ? { inboxKey: manifest.inboxKey } : {}),
+      ...(manifest.widgetKey ? { widgetKey: manifest.widgetKey } : {}),
+      ...(manifest.widgetCommands?.length
+        ? { widgetCommands: manifest.widgetCommands.slice(-200) } : {}),
       ...(manifest.searches ? { searches: manifest.searches } : {}),
       ...(manifest.sectionPrefs ? { sectionPrefs: manifest.sectionPrefs } : {})
     }),

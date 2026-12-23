@@ -637,6 +637,49 @@ export async function ackInbox(ids: string[]): Promise<number> {
   return Number(data.deleted ?? 0)
 }
 
+// Виджет задач Pogodel (0.6.43): токен mwt_… выпускается и
+// отзывается только полным доступом, фид публикуется полным
+// доступом, а читает его только токен виджета.
+export async function issueWidgetToken():
+  Promise<{ token: string; expiresAt: number }> {
+  const data = await request<{
+    ok: boolean
+    token: string
+    expiresAt: number
+  }>("/api/v1/widget/token", { method: "POST" })
+  if (typeof data.token !== "string" || !data.token.startsWith("mwt_")) {
+    throw new CloudError(
+      "Сервер вернул некорректный токен виджета.",
+      "INVALID_RESPONSE",
+      500
+    )
+  }
+  return { token: data.token, expiresAt: data.expiresAt }
+}
+
+export async function revokeWidgetToken(): Promise<void> {
+  await request("/api/v1/widget/token", { method: "DELETE" })
+}
+
+export interface WidgetFeedEnvelope {
+  v: 1
+  generation: number
+  updatedAt: number
+  payload: string
+}
+
+// Фоновая публикация: сбой не должен перекрашивать индикатор
+// синхронизации в ошибку, поэтому мимо request().
+export async function putWidgetFeed(
+  feed: WidgetFeedEnvelope
+): Promise<void> {
+  await rawRequest("/api/v1/widget/tasks", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(feed)
+  })
+}
+
 export async function issueApiKey(
   name: string
 ): Promise<{ id: string; token: string; expiresAt: number }> {

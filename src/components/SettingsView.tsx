@@ -20,6 +20,7 @@ import { UsagePanel } from "./UsagePanel"
 import BackendsPanel from "./BackendsPanel"
 import ImportPanel from "./ImportPanel"
 import ApiAccessPanel from "./ApiAccessPanel"
+import WidgetPanel from "./WidgetPanel"
 import CloudIndicator, { type SyncInfo } from "./CloudIndicator"
 import DevicesPanel from "./DevicesPanel"
 import DiagLogPanel from "./DiagLogPanel"
@@ -72,6 +73,10 @@ export interface SettingsViewProps {
   inboxPublicPem?: string
   onEnableSealedInbox: () => Promise<string>
   pullInbox: () => Promise<number>
+  widgetEnabled?: boolean
+  onConnectWidget?: () => Promise<void>
+  onReissueWidget?: () => Promise<void>
+  onDisableWidget?: () => Promise<void>
   onRekey: (
     oldPass: string,
     newPass: string,
@@ -137,7 +142,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.42-alpha</p>
+        <p className="muted">Muninn 0.6.43-alpha</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -413,6 +418,20 @@ export default function SettingsView(props: SettingsViewProps) {
             />
           </section>
 
+          {/* Секция появится, когда App передаст обработчики виджета. */}
+          {props.onConnectWidget && (
+          <section className="panel">
+            <h3>Виджет задач (Pogodel)</h3>
+            <WidgetPanel
+              disabled={props.busy}
+              enabled={!!props.widgetEnabled}
+              onConnect={props.onConnectWidget!}
+              onReissue={props.onReissueWidget!}
+              onDisable={props.onDisableWidget!}
+            />
+          </section>
+          )}
+
           <section className="panel">
             <h3>Синхронизация и устройства</h3>
             <CloudIndicator sync={props.syncInfo} />
@@ -433,7 +452,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.42-alpha · AES-256-GCM ·{" "}
+              Muninn 0.6.43-alpha · AES-256-GCM ·{" "}
               {props.kdf === "Argon2id"
                 ? "Argon2id (32 МиБ, memory-hard)"
                 : "PBKDF2-SHA256 (600 000 итераций — при смене пароля обновится до Argon2id)"}

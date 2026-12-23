@@ -1,6 +1,8 @@
 import { createBlobStore, webdavStore } from "./blobstore.js"
 import {
-  authenticateDevice, issueDeviceToken, revokeDeviceTokens
+  authenticateDevice, authenticateWidget, getWidgetFeed,
+  issueDeviceToken, issueWidgetToken, putWidgetFeed,
+  revokeDeviceTokens, revokeWidgetToken
 } from "./access.js"
 
 const MAX_BYTES = 24 * 1024 * 1024
@@ -1258,7 +1260,9 @@ async function addInboxItem(request, env, access) {
   if (!title && !body) {
     return failure(400, "EMPTY_ITEM", "Укажите text, title или body.")
   }
-  if (body.length > INBOX_MAX_TEXT) {
+  // Зашифрованная команда виджета может нести сжатую картинку.
+  const limit = body.startsWith("MUNINN-WIDGET-V1:") ? 900_000 : INBOX_MAX_TEXT
+  if (body.length > limit) {
     return failure(413, "TOO_LARGE", "Текст превышает лимит 64 КБ.")
   }
 
@@ -1354,12 +1358,82 @@ async function ackInboxItems(request, env) {
   return json({ ok: true, deleted })
 }
 
+// Виджет задач Pogodel (0.6.43). Токен выпускает/отзывает и фид
+// публикует только полный доступ; читает фид только токен
+// виджета. Сервер хранит один актуальный шифротекст фида.
+const WIDGET_FEED_MAX_PAYLOAD = 512 * 1024
+
+async function widgetToken(request, env) {
+  if (request.method === "POST") {
+    const issued = await issueWidgetToken(env)
+    return json({ ok: true, token: issued.token, expiresAt: issued.expiresAt })
+  }
+  await revokeWidgetToken(env)
+  return json({ ok: true })
+}
+
+async function widgetTasks(request, env, access) {
+  if (request.method === "GET") {
+    if (access.scope !== "widget") {
+      return failure(403, "SCOPE_DENIED", "Фид читает только виджет.")
+    }
+    const feed = await getWidgetFeed(env)
+    if (!feed) {
+      return failure(
+        404, "WIDGET_FEED_EMPTY",
+        "Фид задач ещё не опубликован: откройте Muninn.")
+    }
+    return json(feed)
+  }
+  // PUT — только полный доступ, это гарантирует проверка области
+  // в api(): токен виджета сюда не проходит.
+  let body
+  try {
+    body = await request.json()
+  } catch {
+    return failure(400, "INVALID_JSON", "Ожидался JSON.")
+  }
+  if (
+    !body || typeof body !== "object" || Array.isArray(body) ||
+    body.v !== 1 ||
+    !Number.isSafeInteger(body.generation) || body.generation < 0 ||
+    !Number.isSafeInteger(body.updatedAt) || body.updatedAt < 0 ||
+    typeof body.payload !== "string" || !body.payload
+  ) {
+    return failure(400, "INVALID_FEED", "Некорректный фид виджета.")
+  }
+  // payload — base64(IV || ciphertext), потолок 512 КБ бинарно.
+  if (body.payload.length > Math.ceil(WIDGET_FEED_MAX_PAYLOAD / 3) * 4) {
+    return failure(413, "TOO_LARGE", "Фид виджета превышает 512 КБ.")
+  }
+  if (
+    body.payload.length % 4 !== 0 ||
+    !BASE64_PATTERN.test(body.payload)
+  ) {
+    return failure(400, "INVALID_FEED", "payload должен быть base64.")
+  }
+  await putWidgetFeed(env, {
+    generation: body.generation,
+    updatedAt: body.updatedAt,
+    payload: body.payload
+  })
+  return json({ ok: true })
+}
+
 async function api(request, env, ctx) {
   const url = new URL(request.url)
 
   const origin = request.headers.get("Origin")
 
-  if (origin && origin !== url.origin) {
+  // Расширению браузера открыты только приём во входящие и фид задач,
+  // и только с токеном виджета.
+  const extension =
+    (origin?.startsWith("chrome-extension://") ?? false) &&
+    (request.headers.get("Authorization") ?? "").startsWith("Bearer mwt_") &&
+    ((url.pathname === "/api/v1/inbox" && request.method === "POST") ||
+     (url.pathname === "/api/v1/widget/tasks" && request.method === "GET"))
+
+  if (origin && origin !== url.origin && !extension) {
     return failure(
       403,
       "ORIGIN_DENIED",
@@ -1368,7 +1442,7 @@ async function api(request, env, ctx) {
   }
 
   if (
-    request.headers.get("Sec-Fetch-Site") === "cross-site"
+    request.headers.get("Sec-Fetch-Site") === "cross-site" && !extension
   ) {
     return failure(
       403,
@@ -1378,10 +1452,12 @@ async function api(request, env, ctx) {
   }
 
   // Главный ключ или токен доверенного устройства. Токен области
-  // inbox пускает только в приём вырезок.
+  // inbox пускает только в приём вырезок, токен виджета — в приём
+  // команд через inbox и чтение своего фида, больше никуда.
   const access = await authorized(request, env)
     ? { scope: "full", deviceId: null }
-    : await authenticateDevice(request, env)
+    : await authenticateDevice(request, env) ??
+      await authenticateWidget(request, env)
 
   if (!access) {
     return failure(
@@ -1391,11 +1467,26 @@ async function api(request, env, ctx) {
     )
   }
 
-  if (
-    access.scope !== "full" &&
-    !(url.pathname === "/api/v1/inbox" && request.method === "POST")
-  ) {
+  const limitedAllowed =
+    (url.pathname === "/api/v1/inbox" && request.method === "POST") ||
+    (access.scope === "widget" &&
+      url.pathname === "/api/v1/widget/tasks" &&
+      request.method === "GET")
+  if (access.scope !== "full" && !limitedAllowed) {
     return failure(403, "SCOPE_DENIED", "Этому доступу действие запрещено.")
+  }
+
+  if (
+    url.pathname === "/api/v1/widget/token" &&
+    (request.method === "POST" || request.method === "DELETE")
+  ) {
+    return widgetToken(request, env)
+  }
+  if (
+    url.pathname === "/api/v1/widget/tasks" &&
+    (request.method === "GET" || request.method === "PUT")
+  ) {
+    return widgetTasks(request, env, access)
   }
 
   if (url.pathname === "/api/v1/inbox" && request.method === "POST")

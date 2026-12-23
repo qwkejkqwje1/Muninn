@@ -95,12 +95,25 @@ export const inboxKeySchema = z.object({
   })
 })
 
+// 0.6.43: ключ виджета задач (Pogodel) — случайные 32 байта,
+// завёрнутые в vaultKey как inboxKey.wrappedPrivate. Сам ключ
+// знает только клиент Muninn и конфиг виджета на ПК владельца.
+export const widgetKeySchema = z.object({
+  wrapped: z.object({
+    iv: z.string().max(32),
+    cipher: z.string().max(256)
+  })
+})
+
 export const vaultSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().uuid(),
   notes: z.array(noteSchema).max(20000),
   folders: z.array(folderMetaSchema).max(3000).default([]),
   inboxKey: inboxKeySchema.optional(),
+  widgetKey: widgetKeySchema.optional(),
+  // Последние применённые команды виджета: дедуп по commandId.
+  widgetCommands: z.array(z.string().max(128)).max(200).optional(),
   searches: z.array(z.string().max(300)).max(30).optional(),
   sectionPrefs: z.object({
     order: z.array(z.string()).max(2000).optional(),

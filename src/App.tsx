@@ -62,6 +62,18 @@ import {
   rewrapInboxKeyPair,
   unsealInboxPayload
 } from "./core/inbox-crypto"
+import {
+  WIDGET_PREFIX,
+  applyWidgetCommand,
+  buildWidgetFeed,
+  decryptWidgetCommand,
+  encryptWidgetFeed,
+  generateWidgetKey,
+  rewrapWidgetKey,
+  unwrapWidgetKey,
+  widgetFeedHash,
+  type WidgetCommand
+} from "./core/widget"
 
 import {
   loadHeader,
@@ -106,7 +118,10 @@ import {
   fetchInbox,
   getStorageStats,
   getHead2,
+  issueWidgetToken,
   listDevices,
+  putWidgetFeed,
+  revokeWidgetToken,
   listObjects,
   cleanupObjects,
   registerDevice,
@@ -974,6 +989,86 @@ function Workspace({
   }
 
   const outboxRef = useRef<Promise<void>>(Promise.resolve())
+  // Фид виджета Pogodel: публикуем после успешной синхронизации,
+  // только если хэш задач изменился (или принудительно при
+  // подключении/перевыпуске, когда сменился ключ).
+  const widgetFeedHashRef = useRef("")
+  const widgetPublishingRef = useRef(false)
+  const widgetPublishPendingRef = useRef<{
+    vault: Vault
+    generation: number
+    force: boolean
+  } | null>(null)
+
+  async function connectWidget() {
+    const { widgetKey, raw } = await generateWidgetKey(sessionRef.current.key)
+    const { token } = await issueWidgetToken()
+    await change(v => ({ ...v, widgetKey }))
+    const config = JSON.stringify({ url: location.origin, token, key: base64(raw) })
+    try {
+      await navigator.clipboard.writeText(config)
+      setToast({ text: "Строка подключения скопирована" })
+    } catch {
+      prompt("Скопируйте строку подключения:", config)
+    }
+  }
+
+  async function disableWidget() {
+    await revokeWidgetToken()
+    await change(v => ({ ...v, widgetKey: undefined }))
+  }
+
+  async function publishWidgetFeed(
+    vaultSnapshot: Vault,
+    generation: number,
+    force = false
+  ): Promise<void> {
+    if (!vaultSnapshot.widgetKey) return
+    if (widgetPublishingRef.current) {
+      // Правка во время отправки фида не теряется: после текущей
+      // публикации уйдёт самая свежая версия.
+      widgetPublishPendingRef.current = {
+        vault: vaultSnapshot, generation, force
+      }
+      return
+    }
+    widgetPublishingRef.current = true
+    try {
+      let current: { vault: Vault; generation: number; force: boolean } |
+        null = { vault: vaultSnapshot, generation, force }
+      while (current) {
+        const widgetKey = current.vault.widgetKey
+        if (widgetKey) {
+          const feed = buildWidgetFeed(current.vault.notes, Date.now())
+          const hash = await widgetFeedHash(feed)
+          if (current.force || hash !== widgetFeedHashRef.current) {
+            const raw = await unwrapWidgetKey(
+              sessionRef.current.key, widgetKey)
+            try {
+              const payload = await encryptWidgetFeed(raw, feed)
+              await putWidgetFeed({
+                v: 1,
+                generation: current.generation,
+                updatedAt: feed.generatedAt,
+                payload
+              })
+            } finally {
+              raw.fill(0)
+            }
+            widgetFeedHashRef.current = hash
+          }
+        }
+        current = widgetPublishPendingRef.current
+        widgetPublishPendingRef.current = null
+      }
+    } catch {
+      // Фид догонит при следующей синхронизации: хэш не
+      // запоминаем, индикатор синхронизации не трогаем.
+      widgetPublishPendingRef.current = null
+    } finally {
+      widgetPublishingRef.current = false
+    }
+  }
   const openEditorRef = useRef(false)
   openEditorRef.current = Boolean(editor)
 
@@ -1006,6 +1101,7 @@ function Workspace({
         v2: remote.state, savedAt: Date.now()
       })
     }
+    void publishWidgetFeed(next.vault, remote.generation)
   }
 
   useEffect(() => {
@@ -1086,6 +1182,7 @@ function Workspace({
       })
     }
     registerThisDevice()
+    void publishWidgetFeed(next.vault, next.v2?.generation ?? 0)
   }
 
   // Одна попытка синхронизации локального состояния. Повторный 409
@@ -1348,6 +1445,13 @@ function Workspace({
       .catch(() => {})
       .then(() => pullRemote())
       .catch(() => {})
+      // Фид виджета при открытии: хэш в памяти пуст, поэтому одна
+      // публикация освежает фид, даже если задачи менял старый
+      // клиент без виджета.
+      .then(() => publishWidgetFeed(
+        sessionRef.current.vault,
+        sessionRef.current.v2?.generation ?? 0))
+      .catch(() => {})
 
     registerThisDevice()
 
@@ -1370,12 +1474,30 @@ function Workspace({
       if (!items.length) return 0
 
       const addedNotes: Note[] = []
+      // Команды расширения и виджета расшифровываются отдельно от вырезок.
+      const commands: Awaited<ReturnType<typeof decryptWidgetCommand>>[] = []
+      const handled: string[] = []
+      const widgetKey = sessionRef.current.vault.widgetKey
+      // Ключ от прежней смены ключа хранилища не должен стопорить входящие.
+      const raw = widgetKey
+        ? await unwrapWidgetKey(sessionRef.current.key, widgetKey).catch(() => null)
+        : null
+      for (const item of items.filter(i => i.body.startsWith(WIDGET_PREFIX))) {
+        if (!raw) continue
+        try {
+          commands.push(await decryptWidgetCommand(raw, item.body))
+          handled.push(item.id)
+        } catch {
+          // чужой ключ: оставляем в ящике, мусорную заметку не создаём
+        }
+      }
       const folderPaths = allFolderPaths({
         notes: sessionRef.current.vault.notes,
         folders: sessionRef.current.vault.folders
       })
 
-      for (const item of items) {
+      for (const item of items.filter(i => !i.body.startsWith(WIDGET_PREFIX))) {
+        handled.push(item.id)
         let title = item.title
         let body = item.body
         let itemFolder = item.folder
@@ -1420,11 +1542,14 @@ function Workspace({
         addedNotes.push(n)
       }
 
-      await change(v => ({
-        ...v,
-        notes: [...addedNotes.reverse(), ...v.notes]
-      }))
-      await ackInbox(items.map(i => i.id)).catch(() => {})
+      if (!handled.length) return 0
+      addedNotes.reverse()
+      await change(v => commands.reduce(
+        (next, command) => applyWidgetCommand(
+          next, command, new Date().toLocaleDateString("sv"), folderPaths).vault,
+        { ...v, notes: [...addedNotes, ...v.notes] }))
+      await ackInbox(handled).catch(() => {})
+      if (!addedNotes.length) return commands.length
 
       setToast({
         text:
@@ -1448,7 +1573,9 @@ function Workspace({
       if (backgroundPaused()) return
       if (!awaitingOfferRef.current) void retryPending()
       // Ящик опрашиваем не чаще раза в 5 минут: каждый запрос читает D1.
-      if (Date.now() - lastInbox < 300000) return
+      // С подключённым расширением команды забираются раз в минуту.
+      const every = sessionRef.current.vault.widgetKey ? 55000 : 300000
+      if (Date.now() - lastInbox < every) return
       lastInbox = Date.now()
       void pullInbox().catch(() => {})
     }
@@ -3496,6 +3623,10 @@ function Workspace({
                   inboxPublicPem={vault.inboxKey?.publicPem}
                   onEnableSealedInbox={enableSealedInbox}
                   pullInbox={pullInbox}
+                  widgetEnabled={Boolean(vault.widgetKey)}
+                  onConnectWidget={connectWidget}
+                  onReissueWidget={connectWidget}
+                  onDisableWidget={disableWidget}
                   onRekey={performRekey}
                 />
               )}
