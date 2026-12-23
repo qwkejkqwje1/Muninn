@@ -2477,8 +2477,7 @@ function Workspace({
     navigation.find(n => n.id === page)?.name
 
   async function collectGarbage() {
-    const current = sessionRef.current
-    if (!current.v2?.manifestId) {
+    if (!sessionRef.current.v2?.manifestId) {
       setError("Нет активного облачного манифеста.")
       return
     }
@@ -2487,60 +2486,117 @@ function Workspace({
     setError("")
     setCleanupMessage("Считаю объекты в облаке…")
 
+    // Пачка маленькая: бесплатный воркер даёт 50 подзапросов на
+    // вызов, объект — это DELETE в KV и Koofr. Пачки по 500
+    // падали на сервере в 500, и мусор не удалялся вообще.
+    const BATCH = 10
+    let deleted = 0
+    let skipped = 0
+    let failed = 0
+    let freedBytes = 0
+    let confirmed = false
+
     try {
-      const { objects } = await listObjects()
-      const plan = findOrphans(current.v2, current.vault, objects)
+      // План пересчитывается, если другое устройство опубликовало
+      // новый манифест посреди чистки: уже удалённое не откатываем,
+      // остаток считаем от свежего состояния, а не отменяем всё.
+      for (let replan = 0; replan < 6; replan++) {
+        const current = sessionRef.current
+        if (!current.v2?.manifestId) {
+          throw new Error("Нет активного облачного манифеста.")
+        }
+        const { objects } = await listObjects()
+        const plan = findOrphans(current.v2, current.vault, objects)
 
-      if (!plan.deleteIds.length) {
-        setCleanupMessage("Мусора не найдено: все объекты живые.")
-        return
-      }
+        if (!plan.deleteIds.length) {
+          setCleanupMessage(deleted
+            ? "Готово. Удалено объектов: " + deleted +
+              ", освобождено " + formatBytes(freedBytes) +
+              (skipped ? ", пропущено: " + skipped : "") +
+              (failed ? ", не удалось: " + failed +
+                " (повторите сборку мусора)" : "") + "."
+            : "Мусора не найдено: все объекты живые.")
+          getStorageStats().then(setCloudStats).catch(() => {})
+          return
+        }
 
-      if (!confirm(
-        "Найдено осиротевших объектов: " + plan.deleteIds.length +
-        " (" + formatBytes(plan.bytes) + "). Удалить их из облака? " +
-        "Живые заметки, вложения и миниатюры не затрагиваются."
-      )) {
-        return
-      }
+        if (!confirmed) {
+          if (!confirm(
+            "Найдено осиротевших объектов: " + plan.deleteIds.length +
+            " (" + formatBytes(plan.bytes) + "). Удалить их из облака? " +
+            "Живые заметки, вложения и миниатюры не затрагиваются. " +
+            "Чистка идёт маленькими пачками и может занять время."
+          )) {
+            setCleanupMessage("")
+            return
+          }
+          confirmed = true
+        }
 
-      let deleted = 0
-      let skipped = 0
-      let freedBytes = 0
-
-      for (let i = 0; i < plan.deleteIds.length; i += 500) {
-        // Перед каждой пачкой сверяемся с облаком: если другое
-        // устройство опубликовало новый манифест, отменяем всё.
-        const head = await getHead2()
-        if (
-          head.manifestId !== current.v2.manifestId ||
-          head.generation !== current.v2.generation
-        ) {
-          throw new Error(
-            "Хранилище изменилось на другом устройстве. " +
-            "Сборка мусора отменена, откройте хранилище заново."
+        let generationChanged = false
+        for (let i = 0; i < plan.deleteIds.length; i += BATCH) {
+          try {
+            const result = await cleanupObjects(
+              plan.deleteIds.slice(i, i + BATCH),
+              current.v2.generation
+            )
+            deleted += result.deleted
+            skipped += result.skipped
+            failed += result.failed ?? 0
+            freedBytes += result.freedBytes
+          } catch (e) {
+            if (e instanceof CloudError &&
+                e.code === "REVISION_CONFLICT") {
+              generationChanged = true
+              break
+            }
+            throw e
+          }
+          setCleanupMessage(
+            "Удаляю мусор: " + deleted + " удалено, " +
+            Math.min(i + BATCH, plan.deleteIds.length) +
+            " / " + plan.deleteIds.length + " в этой волне…"
           )
         }
 
-        const result = await cleanupObjects(
-          plan.deleteIds.slice(i, i + 500),
-          current.v2.generation
-        )
-        setCleanupMessage(
-          "Удаляю мусор: " + Math.min(i + 500, plan.deleteIds.length) +
-          " / " + plan.deleteIds.length + "…"
-        )
-        deleted += result.deleted
-        skipped += result.skipped
-        freedBytes += result.freedBytes
-      }
+        if (!generationChanged) {
+          setCleanupMessage(
+            "Удалено объектов: " + deleted +
+            ", освобождено " + formatBytes(freedBytes) +
+            (skipped ? ", пропущено: " + skipped : "") +
+            (failed ? ", не удалось: " + failed +
+              " (повторите сборку мусора)" : "") + "."
+          )
+          getStorageStats().then(setCloudStats).catch(() => {})
+          return
+        }
 
-      setCleanupMessage(
-        "Удалено объектов: " + deleted +
-        ", освобождено " + formatBytes(freedBytes) +
-        (skipped ? ", пропущено: " + skipped : "") + "."
+        // Другое устройство сохранило посреди чистки. Подтягиваем
+        // свежее состояние и пересчитываем план; локальные
+        // неотправленные правки при этом не затираем.
+        if (writing.current || pendingRef.current ||
+            Boolean(conflictRef.current) || openEditorRef.current) {
+          throw new Error(
+            "Хранилище изменилось на другом устройстве. Уже удалено " +
+            "объектов: " + deleted + ". Завершите синхронизацию и " +
+            "запустите сборку мусора ещё раз."
+          )
+        }
+        setCleanupMessage(
+          "Другое устройство сохранило изменения, пересчитываю план…"
+        )
+        const remote = await loadRemoteState(current.key)
+        setLocalSession({
+          ...current,
+          vault: remote.vault,
+          v2: remote.state,
+          envelope: { ...current.envelope, revision: remote.generation }
+        })
+      }
+      throw new Error(
+        "Хранилище меняется быстрее, чем идёт чистка. Уже удалено " +
+        "объектов: " + deleted + ". Запустите сборку мусора ещё раз."
       )
-      getStorageStats().then(setCloudStats).catch(() => {})
     } catch (e) {
       setError(
         e instanceof Error

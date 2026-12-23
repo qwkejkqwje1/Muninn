@@ -23,32 +23,54 @@ const liveId = crypto.randomUUID()
 let objects
 let vault
 let head
+let failVaultDeleteFor
 
 function statement(sql) {
   return {
     bind(...args) {
       return {
         async first() {
-          if (sql.startsWith("DELETE FROM cloud_objects")) {
-            const [id, cutoff, generation] = args
-            if (generation !== undefined && generation !== head.generation) {
-              return null
-            }
-            const row = objects.get(id)
-            if (!row || row.created_at >= cutoff) return null
-            objects.delete(id)
-            return { encrypted_size: row.encrypted_size }
-          }
           if (sql.includes("FROM cloud_head")) return head
           return null
         },
         async all() {
+          if (sql.startsWith("DELETE FROM cloud_objects")) {
+            const hasGeneration = sql.includes("EXISTS")
+            const generation = hasGeneration
+              ? args[args.length - 1] : undefined
+            const cutoff = hasGeneration
+              ? args[args.length - 2] : args[args.length - 1]
+            const ids = args.slice(0, hasGeneration
+              ? args.length - 2 : args.length - 1)
+            if (generation !== undefined &&
+                generation !== head.generation) {
+              return { results: [] }
+            }
+            const claimed = []
+            for (const id of ids) {
+              const row = objects.get(id)
+              if (!row || row.created_at >= cutoff) continue
+              objects.delete(id)
+              claimed.push({ ...row })
+            }
+            return { results: claimed }
+          }
           if (sql.includes("FROM cloud_objects")) {
             return { results: [...objects.values()] }
           }
           return { results: [] }
         },
         async run() {
+          if (sql.startsWith("INSERT INTO cloud_objects")) {
+            const [object_id, kind, encrypted_size,
+              content_sha256, created_at] = args
+            if (!objects.has(object_id)) {
+              objects.set(object_id, {
+                object_id, kind, encrypted_size,
+                content_sha256, created_at
+              })
+            }
+          }
           return { meta: { changes: 1 } }
         }
       }
@@ -73,7 +95,12 @@ function env() {
     VAULT: {
       get: async key => vault.get(key) ?? null,
       put: async (key, bytes) => vault.set(key, bytes),
-      delete: async key => vault.delete(key)
+      delete: async key => {
+        if (failVaultDeleteFor && key === "objects/" + failVaultDeleteFor) {
+          throw new Error("KV delete failed")
+        }
+        vault.delete(key)
+      }
     },
     ASSETS: { fetch: async () => new Response("asset") }
   }
@@ -98,6 +125,7 @@ function cleanup(deleteIds, generation = 2, token = TOKEN) {
 }
 
 beforeEach(() => {
+  failVaultDeleteFor = null
   head = { manifest_id: manifestId, generation: 2, saved_at: 1 }
   objects = new Map([
     ["header", {
@@ -146,6 +174,7 @@ it("cleanup защищает header и текущий манифест, идем
     ok: true,
     deleted: 1,
     skipped: 4,
+    failed: 0,
     freedBytes: 42
   })
   expect(objects.has("header")).toBe(true)
@@ -161,7 +190,7 @@ it("cleanup проверяет generation, лимит и формат id", async
   expect((await cleanup([oldId], 1)).status).toBe(409)
   expect(objects.has(oldId)).toBe(true)
 
-  expect((await cleanup(Array(501).fill(oldId))).status).toBe(400)
+  expect((await cleanup(Array(21).fill(oldId))).status).toBe(400)
   expect((await cleanup(["../etc/passwd"])).status).toBe(400)
   expect((await cleanup([oldId], 2, "wrong")).status).toBe(401)
 })
@@ -182,4 +211,48 @@ it("cleanup не трогает свежие объекты параллельн
   expect(objects.has(freshId)).toBe(true)
   expect(vault.has("objects/" + freshId)).toBe(true)
   expect(objects.has(oldId)).toBe(false)
+})
+
+it("cleanup: физическая ошибка возвращает объект в реестр для повтора", async () => {
+  failVaultDeleteFor = oldId
+  const response = await cleanup([oldId])
+  expect(response.status).toBe(200)
+  const body = await response.json()
+  expect(body.deleted).toBe(0)
+  expect(body.failed).toBe(1)
+  expect(body.freedBytes).toBe(0)
+  // Строка реестра на месте: следующая сборка мусора повторит.
+  expect(objects.has(oldId)).toBe(true)
+  expect(vault.has("objects/" + oldId)).toBe(true)
+
+  failVaultDeleteFor = null
+  const retry = await cleanup([oldId])
+  const retryBody = await retry.json()
+  expect(retryBody.deleted).toBe(1)
+  expect(retryBody.failed).toBe(0)
+  expect(objects.has(oldId)).toBe(false)
+  expect(vault.has("objects/" + oldId)).toBe(false)
+})
+
+it("cleanup: пачка в пределах лимита подзапросов удаляется целиком", async () => {
+  const ids = []
+  for (let i = 0; i < 10; i++) {
+    const id = crypto.randomUUID()
+    ids.push(id)
+    objects.set(id, {
+      object_id: id, kind: "attachment",
+      encrypted_size: 100, created_at: 5
+    })
+    vault.set("objects/" + id, new Uint8Array(100))
+  }
+  const response = await cleanup(ids)
+  expect(response.status).toBe(200)
+  const body = await response.json()
+  expect(body.deleted).toBe(10)
+  expect(body.failed).toBe(0)
+  expect(body.freedBytes).toBe(1000)
+  for (const id of ids) {
+    expect(objects.has(id)).toBe(false)
+    expect(vault.has("objects/" + id)).toBe(false)
+  }
 })

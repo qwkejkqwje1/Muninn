@@ -42,8 +42,16 @@ const normBody = (body: string) =>
     .replace(/\n+$/, "")
 
 const normFolder = (folder: string) => {
-  const clean = folder.trim().replace(/^\/+|\/+$/g, "")
-  return clean === "Входящие" ? "" : clean
+  // Регистр, пробелы вокруг сегментов и двойные слэши — не правка
+  // владельца: массовое сохранение 23.12 дало folder=200 различий
+  // при одинаковом на вид пути. Отображаемое имя при этом берётся
+  // у более свежей версии, сравнение — только смысловое.
+  const clean = folder
+    .split("/")
+    .map(part => part.trim().toLowerCase())
+    .filter(Boolean)
+    .join("/")
+  return clean === "входящие" ? "" : clean
 }
 
 const normTags = (tags: string[]) =>

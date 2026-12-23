@@ -2,7 +2,7 @@
 // точные цифры есть лишь в аналитике Cloudflare.
 import { logDiag } from "./diag-log"
 
-const WARN_WRITES = 700 // из 1000 записей KV в сутки на бесплатном тарифе
+const WARN_WRITES = 700 // записей объектов с устройства за сутки
 let pausedUntil = 0
 
 export function backgroundPaused() {
@@ -22,7 +22,7 @@ export function countWrite() {
     const count = Number(localStorage.getItem(key) ?? 0) + 1
     localStorage.setItem(key, String(count))
     if (count === WARN_WRITES) {
-      logDiag("error", "С этого устройства за сутки 700 записей; лимит KV около 1000.")
+      logDiag("error", "С этого устройства за сутки 700 записей объектов. Заметки пишутся в D1, вложения в Koofr; точные лимиты — в панели «Записи за сегодня».")
     }
   } catch {
     // счётчик необязателен

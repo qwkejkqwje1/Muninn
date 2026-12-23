@@ -558,7 +558,10 @@ export function createBlobStore(env, fetcher = fetch) {
       return { mirrorOk, wrote: wrote.name, spilled: wrote !== main }
     },
 
-    async delete(key) {
+    // Удаление с отчётом: сборка мусора должна знать, какое
+    // хранилище отказало, чтобы вернуть объект в реестр и
+    // повторить позже, а не потерять сироту навсегда.
+    async deleteDetailed(key) {
       // bulk/mirror/primary могут быть одним провайдером (Koofr):
       // удаляем по одному разу на провайдера и параллельно, иначе
       // сборка мусора тысяч объектов идёт по два DELETE в Koofr
@@ -568,8 +571,23 @@ export function createBlobStore(env, fetcher = fetch) {
           .filter(Boolean)
           .map(store => [store.name, store])
       ).values()]
-      await Promise.all(
-        stores.map(store => store.delete(key).catch(() => {})))
+      const results = await Promise.all(stores.map(async store => {
+        try {
+          await store.delete(key)
+          return null
+        } catch (error) {
+          return {
+            store: store.name,
+            message: String(error?.message || error).slice(0, 160)
+          }
+        }
+      }))
+      const failed = results.filter(Boolean)
+      return { ok: failed.length === 0, failed }
+    },
+
+    async delete(key) {
+      await this.deleteDetailed(key)
     },
 
     // Догнать зеркало: копирует только то, чего в нём нет.

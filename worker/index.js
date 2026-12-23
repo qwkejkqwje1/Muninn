@@ -974,9 +974,16 @@ async function cleanupObjects(request, env) {
   }
 
   const { deleteIds, generation } = body ?? {}
+  // Пачка маленькая намеренно: бесплатный Workers/Pages даёт
+  // 50 подзапросов на вызов, а один объект — это DELETE в KV,
+  // DELETE в Koofr и доля запросов реестра/D1. Пачка из 500
+  // гарантированно пробивала лимит и падала в 500 SERVER_ERROR
+  // (журнал Amy 23.12: cleanup 500 три раза), мусор не удалялся.
+  // Клиент шлёт по 10 и показывает прогресс; повторный запуск
+  // идемпотентно добирает остаток.
   if (
     !Array.isArray(deleteIds) ||
-    deleteIds.length > 500 ||
+    deleteIds.length > 20 ||
     !deleteIds.every(id => id === "header" || UUID_PATTERN.test(id)) ||
     (generation !== undefined &&
       (!Number.isSafeInteger(generation) || generation < 1))
@@ -996,10 +1003,6 @@ async function cleanupObjects(request, env) {
     )
   }
 
-  let deleted = 0
-  let freedBytes = 0
-  let conflict = false
-
   // Свежие объекты не трогаем: параллельное сохранение могло уже
   // загрузить объект новой версии заметки, но ещё не опубликовать
   // манифест, который на него ссылается. Для клиента он выглядит
@@ -1007,61 +1010,89 @@ async function cleanupObjects(request, env) {
   const cutoff = Date.now() - 10 * 60 * 1000
   const ids = [...new Set(deleteIds)]
     .filter(id => id !== "header" && id !== head?.manifest_id)
+  if (!ids.length) {
+    return json({
+      ok: true, deleted: 0, skipped: deleteIds.length,
+      failed: 0, freedBytes: 0
+    })
+  }
+
+  // Забираем строки реестра одним условным DELETE: generation в
+  // условии — защита от параллельной публикации, RETURNING даёт
+  // метаданные для отката, если физическое удаление не пройдёт.
+  const placeholders = ids.map(() => "?").join(",")
+  const claimSql =
+    "DELETE FROM cloud_objects WHERE object_id IN (" + placeholders + ") " +
+    "AND created_at < ?" +
+    (generation === undefined ? "" :
+      " AND EXISTS (SELECT 1 FROM cloud_head " +
+      "WHERE id = 1 AND generation = ?)") +
+    " RETURNING object_id, kind, encrypted_size, content_sha256, created_at"
+  const claimArgs = generation === undefined
+    ? [...ids, cutoff]
+    : [...ids, cutoff, generation]
+  const { results: claimed } = await env.DB.prepare(claimSql)
+    .bind(...claimArgs).all()
+  const rows = claimed ?? []
+
+  if (!rows.length && generation !== undefined) {
+    const current = await env.DB.prepare(
+      "SELECT generation FROM cloud_head WHERE id = 1"
+    ).first()
+    if (current?.generation !== generation) {
+      return failure(
+        409,
+        "REVISION_CONFLICT",
+        "Хранилище изменено на другом устройстве. " +
+        "Сборка мусора остановлена."
+      )
+    }
+  }
+
+  // Физическое удаление одним экземпляром blobstore на всю пачку:
+  // раньше vaultDelete создавал хранилище на каждый объект и
+  // d1Store каждый раз гонял CREATE TABLE — лишний подзапрос.
+  const blob = store(env)
+  const failedRows = []
+  let deleted = 0
+  let freedBytes = 0
   let next = 0
-
-  // Пул вместо строгой последовательности: после импорта Keep
-  // осиротевших объектов тысячи, по одному DELETE в Koofr на
-  // объект сборка мусора занимала бы десятки минут и падала
-  // по тайм-ауту на пачке из 500.
   const worker = async () => {
-    while (!conflict && next < ids.length) {
-      const id = ids[next++]
-
-      // Удаление строки условно по generation: если другое устройство
-      // успело опубликовать новый манифест, объект не трогаем.
-      const removed = generation === undefined
-        ? await env.DB.prepare(
-            "DELETE FROM cloud_objects WHERE object_id = ? " +
-            "AND created_at < ? RETURNING encrypted_size"
-          ).bind(id, cutoff).first()
-        : await env.DB.prepare(
-            "DELETE FROM cloud_objects WHERE object_id = ? " +
-            "AND created_at < ? AND EXISTS (" +
-            "SELECT 1 FROM cloud_head WHERE id = 1 AND generation = ?) " +
-            "RETURNING encrypted_size"
-          ).bind(id, cutoff, generation).first()
-
-      if (!removed) {
-        if (generation !== undefined) {
-          const current = await env.DB.prepare(
-            "SELECT generation FROM cloud_head WHERE id = 1"
-          ).first()
-          if (current?.generation !== generation) conflict = true
-        }
-        continue
+    while (next < rows.length) {
+      const row = rows[next++]
+      const result = await blob.deleteDetailed("objects/" + row.object_id)
+      if (result.ok) {
+        deleted++
+        freedBytes += Number(row.encrypted_size)
+      } else {
+        failedRows.push(row)
       }
-
-      await vaultDelete(env, "objects/" + id).catch(() => {})
-      deleted++
-      freedBytes += Number(removed.encrypted_size)
     }
   }
   await Promise.all(Array.from(
-    { length: Math.min(10, ids.length) }, worker))
+    { length: Math.min(5, rows.length) }, worker))
 
-  if (conflict) {
-    return failure(
-      409,
-      "REVISION_CONFLICT",
-      "Хранилище изменено на другом устройстве. " +
-      "Сборка мусора остановлена."
-    )
+  // Физически не удалилось — возвращаем строку реестра, чтобы
+  // следующая сборка мусора повторила попытку, а не потеряла
+  // сироту в Koofr/KV навсегда.
+  for (const row of failedRows) {
+    await env.DB.prepare(
+      "INSERT INTO cloud_objects " +
+      "(object_id, kind, encrypted_size, content_sha256, created_at) " +
+      "VALUES (?, ?, ?, ?, ?) ON CONFLICT(object_id) DO NOTHING"
+    ).bind(
+      row.object_id, row.kind, row.encrypted_size,
+      row.content_sha256, row.created_at
+    ).run().catch(() => {})
   }
+
+  if (deleted > 0) storageStatsCache = null
 
   return json({
     ok: true,
     deleted,
-    skipped: deleteIds.length - deleted,
+    skipped: deleteIds.length - deleted - failedRows.length,
+    failed: failedRows.length,
     freedBytes
   })
 }

@@ -175,4 +175,13 @@ describe("сохранение открытого редактора", () => {
       old, { ...old, remindAt: undefined }, { ...old, body: "б" })!.remindAt)
       .toBeUndefined()
   })
+  it("регистр и слэши папки — не конфликт", () => {
+    const old = { ...base, folder: "Импорт/Keep" }
+    const merged = mergeFields(
+      old,
+      { ...old, folder: "импорт / keep/", updated: 5 },
+      { ...old, folder: "ИМПОРТ//KEEP", updated: 6 })
+    expect(merged).not.toBeNull()
+  })
+
 })

@@ -534,6 +534,7 @@ export async function listObjects(): Promise<{
 export interface CleanupResult {
   deleted: number
   skipped: number
+  failed?: number
   freedBytes: number
 }
 
