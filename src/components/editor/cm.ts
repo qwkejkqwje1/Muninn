@@ -506,33 +506,30 @@ export function mount(
         EditorView.theme({
           "&": {
             fontSize: propsRef.current.fontSize + "px",
-            backgroundColor: "var(--bg)",
-            color: "var(--text)",
-            border: "1px solid var(--border)",
-            borderRadius: "12px"
+            backgroundColor: "transparent",
+            color: "var(--text)"
           },
           "&.cm-focused": {
-            outline: "none",
-            borderColor: "var(--accent)"
+            outline: "none"
           },
           ".cm-scroller": {
             fontFamily: "inherit",
             lineHeight: "1.7",
             minHeight: "35dvh",
-            maxHeight: "55dvh"
+            // Без своей прокрутки: прокручивается всё окно заметки.
+            overflow: "visible"
           },
           ".cm-content": {
-            padding: "18px",
+            padding: "8px 0 24px",
             caretColor: "var(--accent)"
           },
           ".cm-gutters": {
-            backgroundColor: "var(--bg)",
+            backgroundColor: "transparent",
             color: "var(--muted)",
             border: "none"
           },
           ".cm-activeLine": {
-            backgroundColor:
-              "color-mix(in srgb, var(--hover) 45%, transparent)"
+            backgroundColor: "transparent"
           },
           ".cm-activeLineGutter": {
             backgroundColor: "transparent",

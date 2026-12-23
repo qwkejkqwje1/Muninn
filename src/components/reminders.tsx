@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { Note } from "../core/models"
 
 const local = (ms: number) =>
@@ -22,6 +22,15 @@ export function ReminderField({ note, onChange }: {
   note: Note
   onChange: (remindAt: number | undefined) => void
 }) {
+  const [open, setOpen] = useState(false)
+  if (!open && !note.remindAt) {
+    return (
+      <button type="button" className="editor-prop reminder-add"
+        onClick={() => setOpen(true)}>
+        ⏰ Напомнить
+      </button>
+    )
+  }
   return (
     <span className="editor-prop">
       ⏰

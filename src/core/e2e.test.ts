@@ -12,8 +12,9 @@ import { connectCloud } from "./cloud-client"
 import { rotateVaultKey } from "./crypto"
 import { markCheckpoint } from "./history"
 import { newNote } from "./models"
-import { createV2, loadHeader, openV2, persistV2, reencryptHistory, loadNoteVersion } from "./vault-v2"
+import { createV2, loadHeader, loadRemoteState, openV2, persistV2, reencryptHistory, loadNoteVersion } from "./vault-v2"
 import { publishRekey } from "./cloud-client"
+import { reconcile } from "./reconcile"
 import { checkVault } from "./vault-check"
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite")
@@ -67,4 +68,18 @@ it("создание, правка, смена ключа с историей, �
   expect(old.body).toContain("первая версия")
   expect((await checkVault(reopened)).broken).toEqual([])
   await expect(openV2((await loadHeader())!, oldPass)).rejects.toThrow()
+
+  // Два устройства правят разные абзацы одной заметки.
+  const edit = (from: typeof reopened, body: string) => persistV2(from, {
+    ...from.vault,
+    notes: [{ ...from.vault.notes[0], body, updated: Date.now() }]
+  })
+  const start = await edit(reopened, "один\n\nдва")
+  await edit(start, "ОДИН\n\nдва")
+  await expect(edit(start, "один\n\nДВА")).rejects.toThrow()
+  const remote = await loadRemoteState(start.key)
+  const phone = [{ ...start.vault.notes[0], body: "один\n\nДВА", updated: Date.now() }]
+  const result = await reconcile(start.key, start.v2, phone, remote)
+  expect(result.conflicts).toEqual([])
+  expect(result.merged[0].body).toBe("ОДИН\n\nДВА")
 }, 60000)

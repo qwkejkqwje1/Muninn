@@ -4,6 +4,7 @@ import type {
   NoteConflict
 } from "../core/merge"
 import { noteTitle, type Note } from "../core/models"
+import { diffLines } from "../core/diff"
 import { stripTaskMarkers } from "../core/tasks"
 
 function dateTime(value: number) {
@@ -13,11 +14,36 @@ function dateTime(value: number) {
   })
 }
 
+// Строки, которых нет в другой версии, подсвечиваются.
+function Body({ note, other }: { note: Note; other: Note }) {
+  const lines = diffLines(
+    stripTaskMarkers(other.body), stripTaskMarkers(note.body))
+    .filter(line => line.type !== "del")
+  const first = lines.findIndex(line => line.type === "add")
+  return (
+    <pre className="conflict-body">
+      {lines.map((line, i) => (
+        <div
+          key={i}
+          className={line.type === "add" ? "is-diff" : undefined}
+          ref={i === first
+            ? el => { if (el?.parentElement) el.parentElement.scrollTop = el.offsetTop - 40 }
+            : undefined}
+        >
+          {line.text || " "}
+        </div>
+      ))}
+    </pre>
+  )
+}
+
 function Version({
   label,
   note,
+  other,
   deviceName
 }: {
+  other: Note
   label: string
   note: Note
   deviceName?: string
@@ -31,7 +57,7 @@ function Version({
         {deviceName ? " · Изменено на: " + deviceName : ""}
       </small>
       <b>{noteTitle(note)}</b>
-      <p>{stripTaskMarkers(note.body).slice(0, 280)}</p>
+      <Body note={note} other={other} />
       {note.images.length > 0 && (
         <small>Изображений: {note.images.length}</small>
       )}
@@ -79,10 +105,11 @@ export default function Conflicts({
             <h3>{noteTitle(conflict.local)}</h3>
 
             <div className="conflict-versions">
-              <Version label="Моя" note={conflict.local} />
+              <Version label="Моя" note={conflict.local} other={conflict.remote} />
               <Version
                 label="С другого устройства"
                 note={conflict.remote}
+                other={conflict.local}
                 deviceName={remoteDeviceName}
               />
             </div>

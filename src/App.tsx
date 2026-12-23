@@ -1,5 +1,6 @@
 import { useHashRoute } from "./components/use-hash-route"
 import { closeTab as closeTabLogic, openTab as openTabLogic, pruneTabs, scrollKey } from "./core/tabs"
+import { mergeMeta } from "./core/merge-meta"
 import { useReminders } from "./components/reminders"
 import { useCardSwipe, useListKeys, useRailGestures } from "./components/shortcuts"
 import { SavedSearches } from "./components/SavedSearches"
@@ -1372,6 +1373,12 @@ function Workspace({
               base.key, base.v2, vaultToSave.notes, remote)
           } while (vaultToSave !== sessionRef.current.vault)
 
+          // Настройки другого устройства не затираются и при конфликте.
+          vaultToSave = {
+            ...vaultToSave,
+            ...mergeMeta(base.v2?.meta, vaultToSave, remote.vault)
+          }
+
           if (!result.conflicts.length) {
             // Независимые правки: молчаливое слияние поверх
             // удалённой generation.
@@ -1379,11 +1386,7 @@ function Workspace({
               ...vaultToSave,
               notes: result.merged,
               folders: mergeFolderMeta(
-                vaultToSave.folders, remote.vault.folders),
-              searches: [...new Set([
-                ...(vaultToSave.searches ?? []),
-                ...(remote.vault.searches ?? [])
-              ])].slice(0, 30)
+                vaultToSave.folders, remote.vault.folders)
             }
             base = {
               ...base,

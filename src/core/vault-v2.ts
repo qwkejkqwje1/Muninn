@@ -1,3 +1,4 @@
+import { metaOf } from "./merge-meta"
 import { chunking, joinManifest, splitManifest } from "./manifest-chunks"
 import { gzipSync, gunzipSync } from "fflate"
 import {
@@ -599,7 +600,7 @@ export async function persistV2(
   return {
     key: session.key, vault,
     envelope: { ...session.envelope, revision: generation },
-    v2: { manifestId, generation, noteObjects, attachments, history, damaged, chunks }
+    v2: { manifestId, generation, noteObjects, attachments, history, damaged, chunks, meta: metaOf(vault) }
   }
 }
 
@@ -893,7 +894,8 @@ export async function loadRemoteState(
       damaged,
       chunks,
       history: sanitizeHistory(
-        manifest.history, new Set(manifest.notes.map(n => n.id)))
+        manifest.history, new Set(manifest.notes.map(n => n.id))),
+      meta: metaOf(meta)
     },
     remoteHashes: Object.fromEntries(
       manifest.notes.filter(n => !damaged.some(d => d.entry.id === n.id)).map(n => [n.id, n.hash])

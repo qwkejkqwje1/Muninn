@@ -2951,7 +2951,7 @@ progress {
 .image-size { opacity: 0; transition: opacity .15s; }
 .image-wrap:hover .image-size { opacity: 1; }
 .markdown-editor .cm-gutters { background: transparent; border: none; opacity: 0; }
-.markdown-editor .cm-editor:hover .cm-gutters { opacity: .5; }
+.markdown-editor .cm-gutters:hover { opacity: .7; }
 
 .calendar { max-width: 420px; margin-bottom: 16px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
 .calendar header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; text-transform: capitalize; }
@@ -3034,4 +3034,23 @@ progress {
   .rail.is-mini .rail-search-btn kbd { display: none; }
   .rail.is-mini .rail-search-btn { padding-inline: 0; }
   .rail.is-mini .rail-search-btn span { font-size: 0; }
+}
+.conflict-body { position: relative; max-height: 240px; overflow: auto; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.conflict-body .is-diff { background: color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 3px; }
+
+/* Открытая заметка читается как страница: без рамки в рамке. */
+.editor-canvas .markdown-editor .cm-editor { margin-left: -18px; width: calc(100% + 18px); }
+.editor-canvas .formatting-toolbar { position: sticky; top: -20px; z-index: 6; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; padding: 6px 0; }
+.editor:is(.color-amber, .color-green, .color-blue, .color-violet, .color-rose) .formatting-toolbar { background: color-mix(in srgb, var(--note) 24%, var(--surface)); }
+.editor-props { align-items: center; }
+.reminder-add { color: var(--muted); font-size: 12.5px; }
+.reminder-add:hover { color: var(--text); }
+/* Значки # видны только на строке, где стоит курсор. */
+.editor-canvas .cm-editor:not(.cm-focused) .cm-heading :is(.cm-syntax, .cm-syntax-active),
+.editor-canvas .cm-editor.cm-focused .cm-heading .cm-syntax { display: none; }
+@media (max-width: 640px) {
+  .overlay .editor:not(.editor-inline) { width: 100%; max-width: none; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; margin: 0; }
+  .overlay:has(.editor) { padding: 0; }
+  .editor-canvas .formatting-toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; top: -14px; }
+  .editor-canvas .formatting-toolbar > * { flex: none; }
 }

@@ -69,6 +69,8 @@ type Box = z.infer<typeof boxSchema>
 export type Envelope = z.infer<typeof envelopeSchema>
 
 export interface V2State {
+  // Настройки на момент синхронизации: общий предок для слияния.
+  meta?: Pick<Vault, "searches" | "sectionPrefs" | "widgetKey">
   chunks?: string[]
   // Заметки, которые не открылись: ссылки сохраняются в манифесте.
   damaged?: {
