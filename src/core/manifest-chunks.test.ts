@@ -2,12 +2,13 @@ import { expect, it, vi } from "vitest"
 
 const store = new Map<string, Uint8Array>()
 let puts: string[] = []
+let gets: string[] = []
 let head: string | null = null
 vi.mock("./cloud-client", async original => ({
   ...(await original<typeof import("./cloud-client")>()),
   getHead2: async () => ({ exists: !!head, manifestId: head, generation: 1, savedAt: 0 }),
   putObject: async (id: string, kind: string, b: Uint8Array) => { puts.push(kind); store.set(id, b) },
-  getObject: async (id: string) => store.get(id)!,
+  getObject: async (id: string) => { gets.push(id); return store.get(id)! },
   checkObjectsExist: async () => new Set<string>(),
   publishHead: async (_e: unknown, id: string) => void (head = id)
 }))
@@ -33,6 +34,10 @@ it("правка одной заметки отправляет одну час�
   expect(loaded.vault.notes).toHaveLength(60)
   expect(loaded.vault.notes.find(n => n.id === notes[0].id)!.body).toBe("правка")
   expect(loaded.state.chunks).toHaveLength(16)
+  gets = []
+  await loadRemoteState(session.key)
+  // Повторная загрузка читает только корень и части, не заметки.
+  expect(gets).toHaveLength(17)
 }, 30000)
 
 it("split/join сохраняет все карты и корень v3 без заметок", async () => {

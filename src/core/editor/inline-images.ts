@@ -1,4 +1,14 @@
-import { defaultUrlTransform } from "react-markdown"
+// Те же правила, что у react-markdown: он нужен только редактору,
+// и этот файл не должен тянуть его в стартовую загрузку.
+export function safeUrl(value: string): string {
+  const colon = value.indexOf(":")
+  const before = [value.indexOf("?"), value.indexOf("#"), value.indexOf("/")]
+  if (colon === -1 || before.some(at => at !== -1 && colon > at) ||
+      /^(https?|ircs?|mailto|xmpp)$/i.test(value.slice(0, colon))) {
+    return value
+  }
+  return ""
+}
 
 // Картинка внутри текста заметки: ![имя](muninn-img:<id вложения>).
 // Само изображение лежит в note.images (зашифрованный объект),
@@ -50,5 +60,5 @@ export function muninnUrlTransform(url: string): string {
   if (url.startsWith(IMG_PREFIX) || url.startsWith("muninn-wiki:")) {
     return url
   }
-  return defaultUrlTransform(url)
+  return safeUrl(url)
 }

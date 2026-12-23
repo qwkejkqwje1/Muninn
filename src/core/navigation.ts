@@ -221,6 +221,38 @@ export function parseSearchQuery(raw: string): ParsedQuery {
   return result
 }
 
+// Правка создаёт новый объект заметки, поэтому кэш не устаревает.
+const haystacks = new WeakMap<Note, string>()
+
+function haystack(note: Note): string {
+  let hay = haystacks.get(note)
+  if (hay === undefined) {
+    hay = [
+    note.title,
+    note.body,
+    ...note.images.map(i => (i.ocr ?? "").replace(/\s+/g, " ")),
+    note.folder,
+    ...note.tags.map(t => "#" + t)
+  ]
+    .join(" ")
+    .toLowerCase()
+    haystacks.set(note, hay)
+  }
+  return hay
+}
+
+// Прогрев порциями, чтобы первый поиск не ждал и интерфейс не замирал.
+export function warmSearch(notes: Note[]): () => void {
+  let at = 0
+  let timer = setTimeout(function step() {
+    for (const end = at + 250; at < Math.min(end, notes.length); at++) {
+      haystack(notes[at])
+    }
+    if (at < notes.length) timer = setTimeout(step, 30)
+  }, 1000)
+  return () => clearTimeout(timer)
+}
+
 export function noteMatchesQuery(note: Note, parsed: ParsedQuery): boolean {
   if (parsed.hasLink && !/https?:\/\/\S+/i.test(note.body)) return false
   if (parsed.hasImage && !note.images.length) return false
@@ -233,15 +265,7 @@ export function noteMatchesQuery(note: Note, parsed: ParsedQuery): boolean {
   }
 
   if (parsed.terms.length) {
-    const hay = [
-      note.title,
-      note.body,
-      ...note.images.map(i => (i.ocr ?? "").replace(/\s+/g, " ")),
-      note.folder,
-      ...note.tags.map(t => "#" + t)
-    ]
-      .join(" ")
-      .toLowerCase()
+    const hay = haystack(note)
     for (const term of parsed.terms) {
       if (!hay.includes(term)) return false
     }

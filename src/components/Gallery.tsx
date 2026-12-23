@@ -14,51 +14,10 @@ import {
 import { bytes64, type Session } from "../core/crypto"
 import type { ImageData } from "../core/models"
 import { downloadBlob } from "../core/portable"
-import { useLazyThumb } from "../core/lazy-thumb"
 import { recognizeText } from "../core/ocr"
 
-// Миниатюра для карточек и списка редактора. Старой картинке без
-// миниатюры показываем оригинал, если он уже в памяти, иначе
-// честный плейсхолдер до ленивой генерации.
-export function Thumb({
-  image,
-  className
-}: {
-  image: ImageData
-  className?: string
-}) {
-  const watch = useLazyThumb(image)
-  if (image.thumb) {
-    return (
-      <img
-        className={className}
-        alt={image.name}
-        loading="lazy"
-        src={"data:image/webp;base64," + image.thumb}
-      />
-    )
-  }
-  if (image.data) {
-    return (
-      <img
-        className={className}
-        alt={image.name}
-        loading="lazy"
-        src={`data:${image.type};base64,${image.data}`}
-      />
-    )
-  }
-  return (
-    <span
-      ref={watch}
-      className={(className ? className + " " : "") + "image-placeholder"}
-      role="img"
-      aria-label={image.name}
-    >
-      <ImageIcon size={28} />
-    </span>
-  )
-}
+export { Thumb } from "./Thumb"
+import { Thumb } from "./Thumb"
 
 export interface FullImageResult {
   full: ImageData | undefined

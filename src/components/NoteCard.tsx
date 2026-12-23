@@ -1,4 +1,4 @@
-import { Thumb } from "./Gallery"
+import { Thumb } from "./Thumb"
 import { memo, useMemo } from "react"
 import {
   Archive,

@@ -652,6 +652,9 @@ export async function reencryptHistory(
   return result
 }
 
+// Живёт, пока жив ключ: после блокировки освобождается вместе с ним.
+const decrypted = new WeakMap<CryptoKey, Map<string, string>>()
+
 export async function createV2(password: string) {
   const created = await createVault(password)
   await putObject(HEADER_ID, "header",
@@ -700,12 +703,19 @@ export async function loadRemoteState(
   assertNoRollback(manifest.vaultId, manifest.generation)
 
   const damaged: NonNullable<V2State["damaged"]> = []
+  let known = decrypted.get(key)
+  if (!known) decrypted.set(key, known = new Map())
   const loaded = await Promise.all(
     manifest.notes.map(async entry => {
       try {
-      const payload = JSON.parse(dec.decode(await decryptObject(
-        key, entry.objectId, "note",
-        await getObject(entry.objectId))))
+      // ID выводится из содержимого: тот же ID — та же заметка.
+      let text = known.get(entry.objectId)
+      if (text === undefined) {
+        text = dec.decode(await decryptObject(
+          key, entry.objectId, "note", await getObject(entry.objectId)))
+        known.set(entry.objectId, text)
+      }
+      const payload = JSON.parse(text)
       const note = noteSchema.parse(payload)
 
       await Promise.all(note.images.map(async image => {

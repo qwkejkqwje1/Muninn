@@ -5,7 +5,6 @@ import { useCardSwipe, useListKeys, useRailGestures } from "./components/shortcu
 import { SavedSearches } from "./components/SavedSearches"
 import { useOcrIndex } from "./core/use-ocr-index"
 import { TaskCalendar } from "./components/TaskCalendar"
-import { TasksView } from "./components/TasksView"
 import { SidebarRail } from "./components/SidebarRail"
 import { backgroundPaused } from "./core/quota"
 import { setThumbKey } from "./core/lazy-thumb"
@@ -22,8 +21,7 @@ import {
 
 import { Home, LayoutGrid, MessageSquare, ListChecks, Star, Archive, Trash2, Settings, Plus, Search, Pin, RotateCcw, Folder, Menu, X, Link2, Waypoints, CalendarDays, CheckSquare, Clock, ArrowDownWideNarrow, ArrowUpNarrowWide, Image as ImageIcon, Pencil, Repeat, Command, SlidersHorizontal, Columns2, FileText, ChevronRight } from "lucide-react"
 
-import CommandPalette, { type PaletteCommand } from "./components/CommandPalette"
-import TasksBoard, { TaskInlineEditor } from "./components/TasksBoard"
+import type { PaletteCommand } from "./components/CommandPalette"
 import { deferred } from "./components/lazy"
 import { checkVault } from "./core/vault-check"
 import NoteRow from "./components/NoteRow"
@@ -35,6 +33,7 @@ import {
   buildSectionList,
   isInboxNote,
   noteMatchesQuery,
+  warmSearch,
   noteMatchesSection,
   parseSearchQuery
 } from "./core/navigation"
@@ -42,7 +41,6 @@ import {
 import { sortNotes, noteTaskProgress, type SortField, type SortDir, type ViewMode } from "./core/note-display"
 
 import Unlock from "./components/Unlock"
-import Editor from "./components/Editor"
 import { DAILY_FOLDER, TEMPLATES_FOLDER, dailyName, dailyTemplate, fillTemplate, findDaily, isTemplate } from "./core/templates"
 
 import {
@@ -89,7 +87,6 @@ import {
 import CloudIndicator, {
   type SyncInfo
 } from "./components/CloudIndicator"
-import Conflicts from "./components/Conflicts"
 import DevicesPanel from "./components/DevicesPanel"
 import {
   noteDiffFields,
@@ -130,7 +127,6 @@ import {
   registerDevice,
   type CloudStorageStats
 } from "./core/cloud-client"
-import Gallery from "./components/Gallery"
 import RavenLogo from "./components/RavenLogo"
 import { hydrateVault } from "./core/attachment-cache"
 import { createThumbnailSafe } from "./core/thumbnails"
@@ -206,6 +202,13 @@ function readStartPage(): StartPage {
   return parsed.success ? parsed.data : "home"
 }
 
+const loadEditor = () => import("./components/Editor")
+const Editor = deferred(() => loadEditor().then(m => m.default))
+const Gallery = deferred(() => import("./components/Gallery").then(m => m.default))
+const Conflicts = deferred(() => import("./components/Conflicts").then(m => m.default))
+const CommandPalette = deferred(() => import("./components/CommandPalette").then(m => m.default))
+const TasksView = deferred(() => import("./components/TasksView").then(m => m.TasksView))
+const TaskInlineEditor = deferred(() => import("./components/TasksBoard").then(m => m.TaskInlineEditor))
 const SettingsView = deferred(() => import("./components/SettingsView").then(m => m.default))
 const ImportPanel = deferred(() => import("./components/ImportPanel").then(m => m.default))
 const Graph = deferred(() => import("./components/Graph").then(m => m.Graph))
@@ -419,6 +422,11 @@ function Workspace({
   }, [railMini])
   useRailGestures(setRailMini, setDrawer)
   useListKeys()
+  // Редактор догружается в простое, чтобы первая заметка открылась сразу.
+  useEffect(() => {
+    const timer = setTimeout(() => void loadEditor().catch(() => {}), 1500)
+    return () => clearTimeout(timer)
+  }, [])
   const [foldersOpen, setFoldersOpen] = useState(true)
   const [tagsOpen, setTagsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<
@@ -780,6 +788,7 @@ function Workspace({
   }, [])
 
   const vault = session.vault
+  useEffect(() => warmSearch(vault.notes), [vault.notes])
 
   const active = useMemo(
     () => vault.notes.filter(n => !n.archived && !n.deleted),
