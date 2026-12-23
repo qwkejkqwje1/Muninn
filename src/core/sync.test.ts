@@ -143,6 +143,33 @@ describe("трёхстороннее слияние", () => {
     expect(result.merged).toEqual([local[0], remote[1]])
   })
 
+
+  it("идентичное содержимое с разным updated — не конфликт", () => {
+    const local = { ...note("текст"), updated: 1000, tags: ["б", "а"] }
+    const remote = { ...note("текст"), updated: 2000, tags: ["а", "б"] }
+    const result = mergeNotes(
+      base, [local], { n: "left" }, [remote], { n: "right" })
+    expect(result.conflicts).toEqual([])
+    expect(result.merged).toEqual([remote])
+  })
+
+  it("разные маркеры задач при том же тексте — не конфликт", () => {
+    const local = note(markTasks("- [ ] дело"))
+    const remote = note(markTasks("- [ ] дело"))
+    expect(local.body).not.toBe(remote.body)
+    const result = mergeNotes(
+      base, [local], { n: "left" }, [remote], { n: "right" })
+    expect(result.conflicts).toEqual([])
+  })
+
+  it("реальное различие тела при том же updated — конфликт", () => {
+    const local = { ...note("моя версия"), updated: 1000 }
+    const remote = { ...note("чужая версия"), updated: 1000 }
+    const result = mergeNotes(
+      base, [local], { n: "left" }, [remote], { n: "right" })
+    expect(result.conflicts).toHaveLength(1)
+  })
+
   it("подпись неизменённой пары сохраняет выбор при смене generation", () => {
     const local = note("local")
     const remote = note("remote")

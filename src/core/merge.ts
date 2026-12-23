@@ -1,4 +1,5 @@
 import type { Note } from "./models"
+import { stripTaskMarkers } from "./tasks"
 
 // Трёхстороннее слияние заметок (0.3.0, Huginn). Сравнение только
 // по хэшу payload: base — хэши на момент последней синхронизации
@@ -21,6 +22,62 @@ export interface MergeResult {
 
 export type ConflictChoice = "local" | "remote" | "both"
 export type ConflictChoices = Record<string, ConflictChoice>
+
+// Смысловое равенство версий (0.6.44): хэш payload включает
+// updated и служебные поля, поэтому одно и то же содержимое,
+// сохранённое на двух устройствах в разные миллисекунды,
+// давало ложный конфликт с идентичными версиями на экране.
+// Сравниваем содержимое: без updated, теги — как множество,
+// вложения — по id, маркеры задач в теле не видны владельцу
+// и генерируются каждым устройством свои.
+function sameNoteContent(a: Note, b: Note): boolean {
+  const norm = (note: Note) => JSON.stringify({
+    title: note.title,
+    body: stripTaskMarkers(note.body),
+    folder: note.folder,
+    tags: [...note.tags].sort(),
+    images: note.images
+      .map(image => ({
+        id: image.id,
+        name: image.name,
+        type: image.type,
+        ocr: image.ocr ?? ""
+      }))
+      .sort((x, y) => x.id.localeCompare(y.id)),
+    files: (note.files ?? [])
+      .map(file => ({
+        id: file.id,
+        name: file.name,
+        type: file.type,
+        size: file.size
+      }))
+      .sort((x, y) => x.id.localeCompare(y.id)),
+    color: note.color,
+    pinned: note.pinned,
+    archived: note.archived,
+    deleted: note.deleted,
+    pattern: note.pattern ?? "",
+    remindAt: note.remindAt ?? 0,
+    created: note.created
+  })
+  if (norm(a) !== norm(b)) return false
+  // Ссылки на объекты вложений сравниваем только когда есть у
+  // обеих сторон: отсутствующий hash/objectId — ленивая
+  // загрузка, а не правка; разные hash при одном id — правка.
+  const refsDiffer = (
+    left: { id: string; hash?: string; objectId?: string }[],
+    right: { id: string; hash?: string; objectId?: string }[]
+  ) => left.some(item => {
+    const other = right.find(entry => entry.id === item.id)
+    return Boolean(other && (
+      (item.hash && other.hash && item.hash !== other.hash) ||
+      (item.objectId && other.objectId &&
+        item.objectId !== other.objectId)
+    ))
+  })
+  return !refsDiffer(a.images, b.images) &&
+    !refsDiffer(a.files ?? [], b.files ?? [])
+}
 
 export function mergeNotes(
   base: Record<string, { hash: string }>,
@@ -58,6 +115,15 @@ export function mergeNotes(
       merged.push(localNote)
     } else if (localHash === before) {
       merged.push(remoteNote)
+    } else if (sameNoteContent(localNote, remoteNote)) {
+      // Ложный конфликт: содержимое идентично, разошлись только
+      // updated/служебные поля. Молча берём более свежую версию,
+      // владелец ничего не выбирает.
+      merged.push(
+        localNote.updated >= remoteNote.updated
+          ? localNote
+          : remoteNote
+      )
     } else {
       conflicts.push({
         noteId: id,
