@@ -580,9 +580,14 @@ export async function persistV2(
 export async function loadNoteVersion(
   session: Session, entry: VersionEntry
 ): Promise<Note> {
-  const bytes = await getObject(entry.objectId)
-  const plain = await decryptObject(
-    session.key, entry.objectId, "note", bytes)
+  return loadNoteObject(session.key, entry.objectId)
+}
+
+export async function loadNoteObject(
+  key: CryptoKey, objectId: string
+): Promise<Note> {
+  const bytes = await getObject(objectId)
+  const plain = await decryptObject(key, objectId, "note", bytes)
   const note = noteSchema.parse(JSON.parse(dec.decode(plain)))
   // Полные картинки старой версии здесь не нужны.
   for (const image of note.images) image.data = undefined

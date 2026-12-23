@@ -8,7 +8,7 @@ import { TasksView } from "./components/TasksView"
 import { SidebarRail } from "./components/SidebarRail"
 import { backgroundPaused } from "./core/quota"
 import { setThumbKey } from "./core/lazy-thumb"
-import { publishRekey } from "./core/cloud-client"
+import { publishHead, publishRekey } from "./core/cloud-client"
 import { clearObjectCache } from "./core/object-cache"
 import {
   useState,
@@ -91,7 +91,6 @@ import CloudIndicator, {
 import Conflicts from "./components/Conflicts"
 import DevicesPanel from "./components/DevicesPanel"
 import {
-  mergeNotes,
   noteDiffFields,
   resolveConflicts,
   type ConflictChoices,
@@ -102,6 +101,7 @@ import {
   loadPending,
   savePending
 } from "./core/queue"
+import { rebaseDraft, reconcile } from "./core/reconcile"
 import { createWriteQueue } from "./core/write-queue"
 import { logDiag } from "./core/diag-log"
 import {
@@ -1170,7 +1170,13 @@ function Workspace({
       at: Date.now()
     })
     // Если есть более новая неотправленная правка, копию не стираем.
-    if (!hasNewerLocal) {
+    // Но её снимок записан со старой базой: после перезапуска наша же
+    // публикация выглядела бы чужой правкой. Переписываем с новой.
+    if (hasNewerLocal) {
+      await (outboxRef.current = outboxRef.current
+        .then(() => queueSnapshot(sessionRef.current.vault))
+        .then(() => {}, () => {}))
+    } else {
       await (outboxRef.current = outboxRef.current
         .then(() => clearPending(mergedSession.vault.id))
         .catch(() => {}))
@@ -1186,6 +1192,10 @@ function Workspace({
     registerThisDevice()
     void publishWidgetFeed(next.vault, next.v2?.generation ?? 0)
   }
+
+  // Манифесты, отправленные этой вкладкой. Не localStorage: соседняя
+  // вкладка приняла бы чужую публикацию за свою и затёрла правку.
+  const sentManifestsRef = useRef(new Set<string>())
 
   // Одна попытка синхронизации локального состояния. Повторный 409
   // во время слияния обрабатывается новым витком слияния, выборы
@@ -1203,7 +1213,11 @@ function Workspace({
         const next = await persistV2(
           { ...base, vault: vaultToSave },
           vaultToSave,
-          deviceRef.current.id
+          deviceRef.current.id,
+          (expected, manifestId, generation) => {
+            sentManifestsRef.current.add(manifestId)
+            return publishHead(expected, manifestId, generation)
+          }
         )
         await syncSucceeded(next, seqAtStart)
         return
@@ -1214,25 +1228,29 @@ function Workspace({
 
         if (status === 409) {
           const remote = await loadRemoteState(base.key)
-          let localHashes: Record<string, string>
+
+          // Облако держит нашу же публикацию, ответ на которую не
+          // дошёл: это новая база, а не чужая правка.
+          if (sentManifestsRef.current.has(remote.manifestId)) {
+            vaultToSave = sessionRef.current.vault
+            base = {
+              ...base,
+              vault: vaultToSave,
+              v2: remote.state,
+              envelope: { ...base.envelope, revision: remote.generation }
+            }
+            setLocalSession(base)
+            continue
+          }
 
           // Берём самое свежее локальное состояние: правки могли
           // появиться, пока шла загрузка.
+          let result: MergeResult
           do {
             vaultToSave = sessionRef.current.vault
-            localHashes = {}
-            for (const note of vaultToSave.notes) {
-              localHashes[note.id] = await notePayloadHash(note)
-            }
+            result = await reconcile(
+              base.key, base.v2, vaultToSave.notes, remote)
           } while (vaultToSave !== sessionRef.current.vault)
-
-          const result = mergeNotes(
-            base.v2?.noteObjects ?? {},
-            vaultToSave.notes,
-            localHashes,
-            remote.vault.notes,
-            remote.remoteHashes
-          )
 
           if (!result.conflicts.length) {
             // Независимые правки: молчаливое слияние поверх
@@ -1644,13 +1662,36 @@ function Workspace({
     }))
   }
 
+  // Версия заметки, которую видел открытый редактор.
+  const editorBaseRef = useRef<Note | null>(null)
+  if (editorBaseRef.current?.id !== editor?.id) {
+    editorBaseRef.current = editor
+  }
+
+  function applyDraft(notes: Note[], draft: Note): Note[] {
+    const base = editorBaseRef.current
+    const { note, copy } = rebaseDraft(
+      base?.id === draft.id ? base : undefined,
+      draft,
+      notes.find(x => x.id === draft.id),
+      new Date().toLocaleDateString("ru-RU"))
+    const next = notes.some(x => x.id === note.id)
+      ? notes.map(x => x.id === note.id ? note : x)
+      : [note, ...notes]
+    return copy ? [copy, ...next] : next
+  }
+
+  async function putNow(n: Note) {
+    run(change(v => {
+      const notes = applyDraft(v.notes, n)
+      if (editorBaseRef.current?.id === n.id) editorBaseRef.current = n
+      return { ...v, notes }
+    }))
+  }
+
   // Переименование заметки вместе с обновлением [[ссылок]] в
   // других заметках — одним change(), чтобы синхронизация
   // Huginn видела одно атомарное изменение.
-  async function putNow(n: Note) {
-    run(put(n))
-  }
-
   async function renameNow(n: Note, renamed: { id: string; body: string }[]) {
     run(saveWithRename(n, renamed))
   }
@@ -1677,16 +1718,17 @@ function Workspace({
     renamed: { id: string; body: string }[]
   ) {
     const bodies = new Map(renamed.map(item => [item.id, item.body]))
-    await change(v => ({
+    const saved = change(v => ({
       ...v,
-      notes: v.notes.map(x => {
-        if (x.id === n.id) return n
+      notes: applyDraft(v.notes, n).map(x => {
         const body = bodies.get(x.id)
         return body === undefined
           ? x
           : { ...x, body, updated: Date.now() }
       })
     }))
+    if (editorBaseRef.current?.id === n.id) editorBaseRef.current = n
+    await saved
   }
 
   function patch(n: Note, update: Partial<Note>) {
