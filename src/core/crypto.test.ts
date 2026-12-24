@@ -123,6 +123,8 @@ describe("vault crypto", () => {
     ).rejects.toThrow()
   })
 
+  // Argon2 запускается 6 раз: на слабой машине тест не укладывается
+  // в стандартные 5 с.
   it("changes master password and rotates recovery key", async () => {
     const { session, recovery: oldRecovery } = await createVault(
       "initial strong password 1"
@@ -155,7 +157,7 @@ describe("vault crypto", () => {
       "recovered password 444"
     )
     expect(recovered.vault.id).toBe(session.vault.id)
-  })
+  }, 30_000)
 })
 
 describe("tasksFromNote", () => {

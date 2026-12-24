@@ -207,6 +207,36 @@ describe("combineField: скалярные поля и mergeFields целико�
     const remote = note({ body: "первый правка\n\nвторой\n\nтретий" })
     expect(mergeFields(base, local, remote)).toBeNull()
   })
+
+  it("перестановка картинок — правка владельца, не «то же самое»", () => {
+    const base = note({ images: [image("a"), image("b"), image("c")] })
+    const local = note({
+      images: [image("c"), image("a"), image("b")], updated: 2
+    })
+    // Remote не трогал картинки (у него тот же список, что в базе):
+    // берётся порядок local.
+    const untouched = note({
+      title: "Новый заголовок",
+      images: [image("a"), image("b"), image("c")], updated: 3
+    })
+    const merged = mergeFields(base, local, untouched)!
+    expect(merged.images.map(i => i.id)).toEqual(["c", "a", "b"])
+    expect(merged.title).toBe("Новый заголовок")
+
+    // Remote добавил картинку: перестановка local сохраняется,
+    // новая уходит в конец.
+    const added = note({
+      images: [image("a"), image("b"), image("c"), image("d")], updated: 3
+    })
+    const withAdded = mergeFields(base, local, added)!
+    expect(withAdded.images.map(i => i.id)).toEqual(["c", "a", "b", "d"])
+
+    // Обе переставили по-разному — конфликт, а не тихая потеря.
+    const other = note({
+      images: [image("b"), image("c"), image("a")], updated: 3
+    })
+    expect(mergeFields(base, local, other)).toBeNull()
+  })
 })
 
 describe("mergeList", () => {
@@ -220,5 +250,42 @@ describe("mergeList", () => {
       .toEqual([{ id: "a", v: 1 }, { id: "c", v: 3 }, { id: "b", v: 2 }])
     expect(mergeList(undefined,
       [{ id: "a", v: 1 }], [{ id: "a", v: 2 }], key, same)).toBeNull()
+  })
+
+  it("порядок: одна сторона переставила, другая не трогала — её порядок", () => {
+    const key = (item: { id: string }) => item.id
+    const same = (a: { id: string }, b: { id: string }) => a.id === b.id
+    const base = [{ id: "a" }, { id: "b" }, { id: "c" }]
+    expect(mergeList(base, [{ id: "c" }, { id: "a" }, { id: "b" }],
+      base, key, same)).toEqual([{ id: "c" }, { id: "a" }, { id: "b" }])
+    // Перестановка на remote при нетронутой local — тоже её порядок.
+    expect(mergeList(base, base, [{ id: "b" }, { id: "c" }, { id: "a" }],
+      key, same)).toEqual([{ id: "b" }, { id: "c" }, { id: "a" }])
+  })
+
+  it("порядок: перестановка + добавление на другой стороне не теряется", () => {
+    const key = (item: { id: string }) => item.id
+    const same = (a: { id: string }, b: { id: string }) => a.id === b.id
+    const base = [{ id: "a" }, { id: "b" }, { id: "c" }]
+    const merged = mergeList(base, [{ id: "c" }, { id: "a" }, { id: "b" }],
+      [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }], key, same)
+    expect(merged).toEqual([{ id: "c" }, { id: "a" }, { id: "b" }, { id: "d" }])
+  })
+
+  it("порядок: обе стороны переставили по-разному — конфликт", () => {
+    const key = (item: { id: string }) => item.id
+    const same = (a: { id: string }, b: { id: string }) => a.id === b.id
+    const base = [{ id: "a" }, { id: "b" }, { id: "c" }]
+    expect(mergeList(base, [{ id: "c" }, { id: "b" }, { id: "a" }],
+      [{ id: "b" }, { id: "c" }, { id: "a" }], key, same)).toBeNull()
+  })
+
+  it("порядок: одинаковая перестановка с двух сторон — не конфликт", () => {
+    const key = (item: { id: string }) => item.id
+    const same = (a: { id: string }, b: { id: string }) => a.id === b.id
+    const base = [{ id: "a" }, { id: "b" }, { id: "c" }]
+    expect(mergeList(base, [{ id: "c" }, { id: "b" }, { id: "a" }],
+      [{ id: "c" }, { id: "b" }, { id: "a" }], key, same))
+      .toEqual([{ id: "c" }, { id: "b" }, { id: "a" }])
   })
 })

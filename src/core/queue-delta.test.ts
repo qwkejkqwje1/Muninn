@@ -103,8 +103,14 @@ describe("офлайн-очередь: дельта формата 2", () => {
     expect(delta.order).toBeUndefined()
     expect(backing.size).toBe(3)
     for (const id of backing.keys()) {
-      expect(id).not.toContain(":note:b")
-      expect(id).not.toContain(":note:d")
+      // Ключ записи — HMAC, plaintext id в нём появиться не может.
+      // Проверяем по точному виду ключа, а не по вхождению буквы:
+      // хэш может случайно начинаться с «b» или «d».
+      if (id.startsWith(VAULT_ID + ":note:")) {
+        expect(id).toMatch(new RegExp(
+          "^" + VAULT_ID.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+          ":note:[0-9a-f]{32}$"))
+      }
     }
     // Дельту без свежего состояния loadPending не разворачивает.
     expect(await loadPending(key, VAULT_ID, store)).toBeNull()

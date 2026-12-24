@@ -1,9 +1,41 @@
+import { useMemo } from "react"
 import { LayoutList, Plus, ChevronDown, Kanban, Calendar } from "lucide-react"
 import TasksBoard from "./TasksBoard"
 import { formatNoteDateTime } from "../core/note-display"
 import { type Note, noteTitle } from "../core/models"
+import type { Task, TaskGroups, TaskPatch } from "../core/tasks"
 
-// Вынесено из App.tsx без изменения поведения. Типы props уточнить.
+interface TasksViewProps {
+  addQuick: (mode?: "note" | "task" | "checklist") => Promise<void>
+  addTaskToNote: (noteId: string, raw: string) => void
+  busy: boolean
+  doneTasks: Task[]
+  editTask: (noteId: string, taskId: string, patch: TaskPatch) => void
+  inlineTaskDraft: Record<string, string>
+  notesById: Map<string, Note>
+  openNote: (note: Note, recordHistory?: boolean) => void
+  openTasks: Task[]
+  quick: string
+  renderTask: (task: Task) => React.ReactNode
+  rescheduleAllOverdue: () => void
+  run: (action: Promise<void>) => void
+  setEditor: (note: Note | null) => void
+  setInlineTaskDraft: React.Dispatch<React.SetStateAction<Record<string, string>>>
+  setQuick: React.Dispatch<React.SetStateAction<string>>
+  setShowDoneTasks: (value: boolean) => void
+  setShowImportChecklists: (value: boolean) => void
+  showImportChecklists: boolean
+  setTaskFilter: (value: "all" | "today" | "overdue" | "priority" | "done") => void
+  setTasksView: (value: "list" | "kanban" | "calendar") => void
+  showDoneTasks: boolean
+  taskFilter: "all" | "today" | "overdue" | "priority" | "done"
+  taskGroups: TaskGroups
+  tasks: Task[]
+  tasksView: "list" | "kanban" | "calendar"
+  todayStr: string
+  toggleTask: (noteId: string, taskId: string) => void
+}
+
 export function TasksView({
   addQuick,
   addTaskToNote,
@@ -33,7 +65,27 @@ export function TasksView({
   tasksView,
   todayStr,
   toggleTask
-}: any) {
+}: TasksViewProps) {
+  const priorityTasks = useMemo(
+    () => openTasks.filter(t => t.priority > 0).sort((a, b) => b.priority - a.priority),
+    [openTasks]
+  )
+  const tasksByNote = useMemo(() => {
+    const byNote: { note: Note; items: Task[] }[] = []
+    const idxByNote = new Map<string, number>()
+    for (const t of taskGroups.none) {
+      const note = notesById.get(t.noteId)
+      if (!note) continue
+      const existing = idxByNote.get(note.id)
+      if (existing === undefined) {
+        idxByNote.set(note.id, byNote.length)
+        byNote.push({ note, items: [t] })
+      } else {
+        byNote[existing].items.push(t)
+      }
+    }
+    return byNote
+  }, [taskGroups.none, notesById])
   return (
     (
                 <>
@@ -73,8 +125,8 @@ export function TasksView({
                       value={quick}
                       spellCheck={false}
                       placeholder="Новая задача… (Enter — добавить, Shift+Enter — перенос, например: Оплатить счёт завтра !! 🔁 monthly)"
-                      onChange={(e: any) => setQuick(e.target.value)}
-                      onKeyDown={(e: any) => {
+                      onChange={e => setQuick(e.target.value)}
+                      onKeyDown={e => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault()
                           if (quick.trim()) run(addQuick("task"))
@@ -97,7 +149,7 @@ export function TasksView({
                           type="button"
                           className="quick-chip"
                           onClick={() =>
-                            setQuick((q: any) =>
+                            setQuick(q =>
                               q.trim() ? q.trimEnd() + " " + token : token + " "
                             )
                           }
@@ -149,7 +201,7 @@ export function TasksView({
                         busy={busy}
                         onToggle={toggleTask}
                         onUpdate={editTask}
-                        onOpenNote={setEditor}
+                        onOpenNote={openNote}
                       />
                     </section>
                   ) : (
@@ -188,7 +240,7 @@ export function TasksView({
                           className={"task-stat" + (taskFilter === "priority" ? " active" : "")}
                           onClick={() => setTaskFilter("priority")}
                         >
-                          <strong>{openTasks.filter((t: any) => t.priority > 0).length}</strong>
+                          <strong>{priorityTasks.length}</strong>
                           <span>Важные</span>
                         </button>
                         <button
@@ -234,23 +286,7 @@ export function TasksView({
                           {taskGroups.none.length > 0 && (
                             <div className="task-group">
                               <h4>Без срока · {taskGroups.none.length}</h4>
-                              {(() => {
-                                // Группируем чеклисты (в т.ч. из Google Keep) по заметке-источнику,
-                                // сохраняя хронологию заметок и точный порядок пунктов внутри.
-                                const byNote: { note: Note; items: typeof taskGroups.none }[] = []
-                                const idxByNote = new Map<string, number>()
-                                for (const t of taskGroups.none) {
-                                  const note = notesById.get(t.noteId)
-                                  if (!note) continue
-                                  const existing = idxByNote.get(note.id)
-                                  if (existing === undefined) {
-                                    idxByNote.set(note.id, byNote.length)
-                                    byNote.push({ note, items: [t] })
-                                  } else {
-                                    byNote[existing].items.push(t)
-                                  }
-                                }
-                                return byNote.map(({ note, items }) => (
+                              {tasksByNote.map(({ note, items }) => (
                                   <div key={note.id} className="task-note-group">
                                     <button
                                       type="button"
@@ -265,7 +301,7 @@ export function TasksView({
                                     {items.map(renderTask)}
                                     <form
                                       className="task-inline-add"
-                                      onSubmit={(e: any) => {
+                                      onSubmit={e => {
                                         e.preventDefault()
                                         addTaskToNote(note.id, inlineTaskDraft[note.id] ?? "")
                                       }}
@@ -273,8 +309,8 @@ export function TasksView({
                                       <input
                                         placeholder="Добавить пункт в этот список…"
                                         value={inlineTaskDraft[note.id] ?? ""}
-                                        onChange={(e: any) =>
-                                          setInlineTaskDraft((prev: any) => ({
+                                        onChange={e =>
+                                          setInlineTaskDraft(prev => ({
                                             ...prev,
                                             [note.id]: e.target.value
                                           }))
@@ -289,8 +325,7 @@ export function TasksView({
                                       </button>
                                     </form>
                                   </div>
-                                ))
-                              })()}
+                                ))}
                             </div>
                           )}
                           {!openTasks.length && (
@@ -330,11 +365,8 @@ export function TasksView({
                           <p className="muted">На сегодня задач нет.</p>
                         ))}
                       {taskFilter === "priority" &&
-                        (openTasks.filter((t: any) => t.priority > 0).length ? (
-                          openTasks
-                            .filter((t: any) => t.priority > 0)
-                            .sort((a: any, b: any) => b.priority - a.priority)
-                            .map(renderTask)
+                        (priorityTasks.length ? (
+                          priorityTasks.map(renderTask)
                         ) : (
                           <p className="muted">Задач с приоритетом пока нет.</p>
                         ))}

@@ -75,11 +75,27 @@ function sameAttachment(a: Attachment, b: Attachment): boolean {
   return true
 }
 
-function sameAttachments(
+// Порядок вложений — часть правки владельца (перестановка картинок в
+// редакторе). Содержимое сравнивается по id, порядок — по позиции.
+function sameAttachmentOrder(
   a: readonly Attachment[] = [],
   b: readonly Attachment[] = []
 ): boolean {
-  return a.length === b.length && a.every(item => {
+  return a.length === b.length &&
+    a.every((item, i) => b[i]?.id === item.id)
+}
+
+function sameAttachments(
+  a: readonly Attachment[] = [],
+  b: readonly Attachment[] = [],
+  // compareOrder: перестановка тех же вложений — тоже правка
+  // владельца. Без неё слияние не замечало бы, что одна сторона
+  // переставила картинки, и тихо брало порядок другой.
+  compareOrder = false
+): boolean {
+  if (a.length !== b.length) return false
+  if (compareOrder && !sameAttachmentOrder(a, b)) return false
+  return a.every(item => {
     const other = b.find(entry => entry.id === item.id)
     return Boolean(other && sameAttachment(item, other))
   })
@@ -97,8 +113,8 @@ const FIELDS = {
     normFolder(a.folder) === normFolder(b.folder),
   tags: (a: Note, b: Note) =>
     normTags(a.tags).join("\n") === normTags(b.tags).join("\n"),
-  images: (a: Note, b: Note) => sameAttachments(a.images, b.images),
-  files: (a: Note, b: Note) => sameAttachments(a.files, b.files),
+  images: (a: Note, b: Note) => sameAttachments(a.images, b.images, true),
+  files: (a: Note, b: Note) => sameAttachments(a.files, b.files, true),
   color: (a: Note, b: Note) => a.color === b.color,
   pinned: (a: Note, b: Note) => a.pinned === b.pinned,
   archived: (a: Note, b: Note) => a.archived === b.archived,
@@ -166,31 +182,57 @@ export function mergeList<T>(
   const localByKey = new Map(local.map(item => [keyOf(item), item]))
   const remoteByKey = new Map(remote.map(item => [keyOf(item), item]))
 
+  // Порядок общих элементов: если его меняла одна сторона, итог
+  // идёт в её порядке. Обе переставили по-разному — конфликт, а не
+  // тихой выбор более поздней версии.
+  const baseKeys = (base ?? []).map(keyOf)
+    .filter(k => localByKey.has(k) && remoteByKey.has(k))
+  const localKeys = local.map(keyOf).filter(k => baseByKey.has(k))
+  const remoteKeys = remote.map(keyOf).filter(k => baseByKey.has(k))
+  const sameOrder = (x: string[], y: string[]) =>
+    x.length === y.length && x.every((k, i) => k === y[i])
+  const localReordered = !sameOrder(localKeys, baseKeys)
+  const remoteReordered = !sameOrder(remoteKeys, baseKeys)
+  if (localReordered && remoteReordered &&
+      !sameOrder(localKeys, remoteKeys)) return null
+  // Чей порядок берём: сторона, переставившая элементы. Если обе
+  // не трогали или переставили одинаково — remote.
+  const orderSource = localReordered ? local : remote
+
   const result: T[] = []
   const seen = new Set<string>()
-  for (const item of remote) {
+  // Идём в порядке orderSource, затем добавляем элементы, которых в
+  // нём нет, в порядке другой стороны.
+  const primary = orderSource === local ? local : remote
+  const secondary = orderSource === local ? remote : local
+  const primaryByKey = orderSource === local ? localByKey : remoteByKey
+  const secondaryByKey = orderSource === local ? remoteByKey : localByKey
+  for (const item of primary) {
     const key = keyOf(item)
     if (seen.has(key)) continue
     seen.add(key)
-    const localItem = localByKey.get(key)
-    if (localItem) {
-      if (!sameItem(localItem, item)) return null
-      result.push(options.combine ? options.combine(localItem, item) : item)
+    const otherItem = secondaryByKey.get(key)
+    if (otherItem) {
+      if (!sameItem(item, otherItem)) return null
+      result.push(options.combine
+        ? (orderSource === local
+          ? options.combine(item, otherItem)
+          : options.combine(otherItem, item))
+        : item)
     } else if (base && baseByKey.has(key)) {
-      // Локально удалено. Если remote при этом правил элемент —
-      // правка против удаления, не молчаливая потеря.
+      // Другая сторона удалила элемент, эту сторону он не интересует:
+      // удаление побеждает, если элемент не меняли.
       if (!sameItem(item, baseByKey.get(key)!)) return null
     } else {
       result.push(item)
     }
   }
-  for (const item of local) {
+  for (const item of secondary) {
     const key = keyOf(item)
     if (seen.has(key)) continue
     seen.add(key)
     if (base && baseByKey.has(key)) {
-      // Remote удалил элемент; локальная правка против удаления —
-      // конфликт, неизменённый просто уходит.
+      // Primary удалила элемент; правка против удаления — конфликт.
       if (!sameItem(item, baseByKey.get(key)!)) return null
     } else {
       result.push(item)
@@ -403,6 +445,10 @@ export function mergeNotes(
   return { merged, conflicts }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
 export function resolveConflicts(
   result: MergeResult,
   choices: ConflictChoices,
@@ -429,7 +475,8 @@ export function resolveConflicts(
       const images = conflict.remote.images.map(image => {
         const id = uuid()
         body = body.replace(
-          new RegExp("muninn-img:" + image.id, "gi"), "muninn-img:" + id)
+          new RegExp("muninn-img:" + escapeRegExp(image.id), "gi"),
+          "muninn-img:" + id)
         return { ...image, id }
       })
       notes.push({

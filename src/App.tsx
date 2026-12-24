@@ -879,7 +879,23 @@ function Workspace({
     [tasks]
   )
 
-  const todayStr = formatDate(new Date())
+  // Дата обновляется в полночь, а не только при перерисовке: иначе
+  // приложение, оставленное открытым на ночь, продолжает считать
+  // «Сегодня» и «Просрочено» по вчерашней дате.
+  const [todayStr, setTodayStr] = useState(() => formatDate(new Date()))
+  useEffect(() => {
+    let timer = 0
+    const tick = () => {
+      const next = formatDate(new Date())
+      setTodayStr(prev => (prev === next ? prev : next))
+      // Следующая полночь по местному времени.
+      const now = new Date()
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      timer = window.setTimeout(tick, Math.max(1000, midnight.getTime() - now.getTime() + 250))
+    }
+    tick()
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const taskGroups = useMemo(
     () => groupTasks(tasks, todayStr),
@@ -3810,6 +3826,8 @@ function Workspace({
   setInlineTaskDraft={setInlineTaskDraft}
   setQuick={setQuick}
   setShowDoneTasks={setShowDoneTasks}
+  setShowImportChecklists={setShowImportChecklists}
+  showImportChecklists={showImportChecklists}
   setTaskFilter={setTaskFilter}
   setTasksView={setTasksView}
   showDoneTasks={showDoneTasks}

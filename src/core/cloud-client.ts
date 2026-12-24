@@ -360,15 +360,34 @@ export async function publishHead(
   setCloudStatus("saved")
 }
 
-async function rawRequest(path: string, init: RequestInit): Promise<Response> {
+// Повтор сетевого сбоя: обрыв соединения, таймаут. Ответ сервера
+// (любой статус) не повторяем — повтор не изменит 4xx/5xx, а при
+// исчерпанной квоте только ускорит её расход. Как у download().
+async function fetchWithRetry(
+  path: string, init: RequestInit, retry = true
+): Promise<Response> {
+  const attempts = retry ? 3 : 1
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(path, {
+        ...init, signal: init.signal ?? AbortSignal.timeout(180_000),
+        headers: init.headers as HeadersInit, mode: "same-origin",
+        credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer"
+      })
+    } catch (error) {
+      if (init.signal?.aborted || attempt >= attempts) throw error
+      await new Promise(resolve => setTimeout(resolve, attempt * 400))
+    }
+  }
+}
+
+async function rawRequest(
+  path: string, init: RequestInit, retry = true
+): Promise<Response> {
   if (!accessToken) throw new CloudError("Сервер не подключён.", "NO_ACCESS", 401)
   const headers = new Headers(init.headers)
   headers.set("Authorization", "Bearer " + accessToken)
-  const response = await fetch(path, {
-    ...init, signal: init.signal ?? AbortSignal.timeout(180_000),
-    headers, mode: "same-origin", credentials: "omit",
-    cache: "no-store", referrerPolicy: "no-referrer"
-  })
+  const response = await fetchWithRetry(path, { ...init, headers }, retry)
   if (!response.ok) {
     if (response.status === 409) setCloudStatus("conflict")
     // Показываем причину с сервера, а не голый статус: иначе
@@ -454,9 +473,10 @@ async function limited<T>(task: () => Promise<T>): Promise<T> {
 async function download(path: string): Promise<Uint8Array> {
   for (let attempt = 1; ; attempt++) {
     try {
+      // Свои повторы ниже: rawRequest без внутреннего повтора.
       const response = await rawRequest(path, {
         method: "GET", signal: AbortSignal.timeout(60000)
-      })
+      }, false)
       return new Uint8Array(await response.arrayBuffer())
     } catch (error) {
       const status = error instanceof CloudError ? error.status : 0

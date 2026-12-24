@@ -562,7 +562,6 @@ export async function persistV2(
       refs: noteObjects[n.id].refs
     })).concat(damaged.map(d => d.entry as never)),
     attachments,
-    folders: vault.folders ?? [],
     thumbs,
     ...(Object.keys(history).length ? { history } : {}),
     ...(vault.folders.length ? { folders: vault.folders } : {}),
