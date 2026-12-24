@@ -10,6 +10,8 @@ export function setThumbKey(next: CryptoKey) {
   key = next
 }
 
+export const vaultKey = () => key
+
 export async function loadThumb(image: ImageData): Promise<void> {
   const id = image.thumbObjectId
   if (!key || !id || image.thumb || image.data) return

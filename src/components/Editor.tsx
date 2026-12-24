@@ -77,6 +77,8 @@ import { remarkHighlight } from "../core/editor/remark-highlight"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { loadAttachment } from "../core/attachment-cache"
 import HistoryPanel from "./HistoryPanel"
+import { LinkPreviews } from "./LinkPreviews"
+import { noteLinks } from "../core/link-preview"
 import { loadThumb } from "../core/lazy-thumb"
 import { installImagePaste } from "../core/paste"
 import { markCheckpoint } from "../core/history"
@@ -1061,6 +1063,8 @@ export default function Editor({
           />
           </>
         )}
+
+        <LinkPreviews links={noteLinks(draft.body, 10)} />
 
         <WikiHover notes={notes} />
 

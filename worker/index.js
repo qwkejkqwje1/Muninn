@@ -1,3 +1,4 @@
+import { linkPreview } from "./link-preview.js"
 import { createBlobStore, webdavStore } from "./blobstore.js"
 import {
   authenticateDevice, authenticateWidget, getWidgetFeed,
@@ -1636,6 +1637,12 @@ async function api(request, env, ctx) {
     return widgetTasks(request, env, access)
   }
 
+  // Только полный доступ: ограниченные токены отсечены выше.
+  if (url.pathname === "/api/v1/link-preview" && request.method === "POST") {
+    const body = await request.json().catch(() => null)
+    const href = typeof body?.url === "string" ? body.url.slice(0, 2000) : ""
+    return json({ ok: true, preview: await linkPreview(href) })
+  }
   if (url.pathname === "/api/v1/inbox" && request.method === "POST")
     return addInboxItem(request, env, access)
   if (url.pathname === "/api/v1/inbox" && request.method === "GET")

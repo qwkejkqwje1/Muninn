@@ -1,0 +1,217 @@
+import { useState, useEffect, useMemo } from "react"
+import { tasksFromNote } from "../core/models"
+import { sortNotes } from "../core/note-display"
+import { formatDate } from "../core/quick-parse"
+import {
+  notesForTasks, groupTasks, toggleTask as toggleTaskBody, type TaskPatch,
+  updateTask as updateTaskBody, deleteTask as deleteTaskBody,
+  appendTaskToBody, rescheduleOverdueInNote
+} from "../core/tasks"
+import { useVaultStore } from "./sync/use-vault-store"
+import { useNotesIndex } from "./use-notes-index"
+import { useToast } from "./use-toast"
+
+// Задачи из заметок: выборки, «сегодня» и правки строк.
+type Deps =
+  Pick<ReturnType<typeof useNotesIndex>,
+    "active"> &
+  Pick<ReturnType<typeof useVaultStore>,
+    "run" | "change"> &
+  Pick<ReturnType<typeof useToast>,
+    "setToast">
+
+export function useTasks({
+  active, run, change, setToast
+}: Deps) {
+  const [taskFilter, setTaskFilter] = useState<
+    "all" | "today" | "overdue" | "priority" | "done"
+  >("all")
+  const [tasksView, setTasksView] = useState<"list" | "kanban" | "calendar">(() => {
+    const v = localStorage.getItem("muninn.tasksView")
+    return v === "kanban" || v === "calendar" ? v : "list"
+  })
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
+  const [inlineTaskDraft, setInlineTaskDraft] = useState<Record<string, string>>({})
+  const [showDoneTasks, setShowDoneTasks] = useState(false)
+  // Чек-листы импорта/шаблонов в задачах: по умолчанию скрыты.
+  const [showImportChecklists, setShowImportChecklists] = useState(
+    () => localStorage.getItem("muninn.showImportChecklists") === "1"
+  )
+  useEffect(() => {
+    localStorage.setItem(
+      "muninn.showImportChecklists", showImportChecklists ? "1" : "0")
+  }, [showImportChecklists])
+
+  useEffect(() => {
+    localStorage.setItem("muninn.tasksView", tasksView)
+  }, [tasksView])
+
+  const tasks = useMemo(() => {
+    // Сортируем заметки по дате создания (сначала новые), сохраняя
+    // точный порядок строк внутри каждого чеклиста (например, из Keep).
+    const ordered = sortNotes(
+      notesForTasks(active, showImportChecklists), {
+        field: "created",
+        dir: "desc",
+        pinnedFirst: true
+      })
+    return ordered.flatMap(tasksFromNote)
+  }, [active, showImportChecklists])
+
+  const openTasks = useMemo(
+    () => tasks.filter(t => !t.done),
+    [tasks]
+  )
+
+  const doneTasks = useMemo(
+    () => tasks.filter(t => t.done),
+    [tasks]
+  )
+
+  // Дата обновляется в полночь, а не только при перерисовке: иначе
+  // приложение, оставленное открытым на ночь, продолжает считать
+  // «Сегодня» и «Просрочено» по вчерашней дате.
+  const [todayStr, setTodayStr] = useState(() => formatDate(new Date()))
+  useEffect(() => {
+    let timer = 0
+    const tick = () => {
+      const next = formatDate(new Date())
+      setTodayStr(prev => (prev === next ? prev : next))
+      // Следующая полночь по местному времени.
+      const now = new Date()
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      timer = window.setTimeout(tick, Math.max(1000, midnight.getTime() - now.getTime() + 250))
+    }
+    tick()
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const taskGroups = useMemo(
+    () => groupTasks(tasks, todayStr),
+    [tasks, todayStr]
+  )
+
+  useEffect(() => {
+    const urgent = taskGroups.overdue.length + taskGroups.today.length
+    document.title = urgent > 0 ? `(${urgent}) Muninn` : "Muninn"
+    return () => {
+      document.title = "Muninn"
+    }
+  }, [taskGroups.overdue.length, taskGroups.today.length])
+
+  function toggleTask(noteId: string, taskId: string) {
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: toggleTaskBody(n, taskId, todayStr),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
+  }
+
+  function editTask(noteId: string, taskId: string, update: TaskPatch) {
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: updateTaskBody(n, taskId, update),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
+    setEditingTaskId(null)
+  }
+
+  function removeTask(noteId: string, taskId: string) {
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: deleteTaskBody(n, taskId),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
+  }
+
+  function addTaskToNote(noteId: string, rawText: string) {
+    const clean = rawText.trim()
+    if (!clean) return
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          n.id === noteId
+            ? {
+                ...n,
+                body: appendTaskToBody(n.body, clean),
+                updated: Date.now()
+              }
+            : n
+        )
+      }))
+    )
+    setInlineTaskDraft(prev => ({ ...prev, [noteId]: "" }))
+  }
+
+  function rescheduleAllOverdue() {
+    let totalMoved = 0
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n => {
+          if (n.deleted || n.archived) return n
+          const res = rescheduleOverdueInNote(n, todayStr)
+          if (!res.moved) return n
+          totalMoved += res.moved
+          return { ...n, body: res.body, updated: Date.now() }
+        })
+      }))
+    )
+    setToast({
+      text: `Просроченные задачи перенесены на сегодня (${totalMoved || taskGroups.overdue.length})`
+    })
+  }
+
+  return {
+    taskFilter,
+    setTaskFilter,
+    tasksView,
+    setTasksView,
+    editingTaskId,
+    setEditingTaskId,
+    inlineTaskDraft,
+    setInlineTaskDraft,
+    showDoneTasks,
+    setShowDoneTasks,
+    showImportChecklists,
+    setShowImportChecklists,
+    tasks,
+    openTasks,
+    doneTasks,
+    todayStr,
+    taskGroups,
+    toggleTask,
+    editTask,
+    removeTask,
+    addTaskToNote,
+    rescheduleAllOverdue
+  }
+}

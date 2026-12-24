@@ -1,8 +1,8 @@
 import { base64, bytes64 } from "./crypto"
 import type { ImageData } from "./models"
 
-export const THUMBNAIL_MAX_SIDE = 320
-export const THUMBNAIL_MAX_BYTES = 30000
+export const THUMBNAIL_MAX_SIDE = 640
+export const THUMBNAIL_MAX_BYTES = 60000
 
 // Чистый расчёт размера миниатюры: длинная сторона не больше max,
 // пропорции сохраняются, увеличение не делается.
@@ -61,7 +61,7 @@ async function renderThumbnail(
       }
     }
 
-    throw new Error("Не удалось сделать миниатюру до 30 КБ.")
+    throw new Error("Не удалось сделать миниатюру до 60 КБ.")
   } finally {
     bitmap.close()
   }

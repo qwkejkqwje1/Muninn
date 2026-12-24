@@ -1,0 +1,169 @@
+import { useState, useRef, useEffect } from "react"
+import { base64 } from "../core/crypto"
+import { imageMarkdown } from "../core/editor/inline-images"
+import { processImage } from "../core/image-processing"
+import { newNote, type ImageData } from "../core/models"
+import { allFolderPaths } from "../core/organization/folder-ops"
+import { installImagePaste } from "../core/paste"
+import { buildCapture } from "../core/quick-parse"
+import { createThumbnailSafe } from "../core/thumbnails"
+import { useVaultStore } from "./sync/use-vault-store"
+import { useEditorTabs } from "./use-editor-tabs"
+import { useNavigation } from "./use-navigation"
+import { useToast } from "./use-toast"
+
+// Быстрый ввод: поле, «Поделиться» из других приложений, вставка картинок.
+type Deps =
+  Pick<ReturnType<typeof useNavigation>,
+    "setPage" | "folder"> &
+  Pick<ReturnType<typeof useVaultStore>,
+    "vault" | "put" | "setError" | "busy" | "run"> &
+  Pick<ReturnType<typeof useToast>,
+    "setToast"> &
+  Pick<ReturnType<typeof useEditorTabs>,
+    "editor">
+
+export function useQuickCapture({
+  setPage, folder, vault, put, setError, setToast, editor, busy, run
+}: Deps) {
+  const [quick, setQuick] = useState("")
+
+  const shareHandled = useRef(false)
+
+  useEffect(() => {
+    if (shareHandled.current) return
+    shareHandled.current = true
+
+    const params = new URLSearchParams(location.search)
+    const parts = [
+      params.get("title"),
+      params.get("text"),
+      params.get("url")
+    ].filter((v): v is string => Boolean(v?.trim()))
+
+    if (!parts.length) return
+
+    history.replaceState(null, "", location.pathname)
+    setQuick([...new Set(parts)].join("\n"))
+    setPage("home")
+  }, [setPage])
+
+  const activeFolder =
+    folder && folder !== "__inbox__" ? folder : "Входящие"
+
+  async function addQuick(mode: "note" | "task" | "checklist" = "note") {
+    if (!quick.trim()) return
+
+    // Срок, приоритет и @папка разбираются прямо из текста:
+    // «Купить молоко завтра @Дом !!».
+    const capture = buildCapture(
+      mode,
+      quick,
+      new Date(),
+      allFolderPaths({ notes: vault.notes, folders: vault.folders })
+    )
+    if (!capture) return
+
+    const n = newNote(capture.body)
+    n.title = capture.title
+    n.folder = capture.folder || activeFolder
+
+    setQuick("")
+    await put(n)
+  }
+
+  async function addQuickImages(files: FileList | File[]) {
+    const images: ImageData[] = []
+    for (const file of [...files].slice(0, 10)) {
+      try {
+        const img = await processImage(file, {
+          quality: "balanced",
+          maxOutputBytes: 2 * 1024 * 1024
+        })
+        const image: ImageData = {
+          id: crypto.randomUUID(),
+          type: img.mime,
+          name: file.name.slice(0, 255),
+          data: base64(new Uint8Array(await img.blob.arrayBuffer())),
+          size: img.storedBytes
+        }
+        const thumb = await createThumbnailSafe(image)
+        if (thumb) {
+          image.thumb = thumb
+          image.thumbType = "image/webp"
+        }
+        images.push(image)
+      } catch {
+        setError("Не удалось обработать изображение. Допустимы JPG, PNG, WebP.")
+      }
+    }
+    if (!images.length) return
+
+    // Текст из поля быстрого ввода + картинки на своих местах.
+    const text = quick.trim()
+    const capture = text
+      ? buildCapture(
+          "note", text, new Date(),
+          allFolderPaths({ notes: vault.notes, folders: vault.folders }))
+      : null
+    const n = newNote([
+      capture?.body ?? "",
+      images.map(imageMarkdown).join("\n\n")
+    ].filter(Boolean).join("\n\n"))
+    n.folder = capture?.folder || folder || "Входящие"
+    n.images = images
+    await put(n)
+    setQuick("")
+    setToast({
+      text: images.length > 1
+        ? `Сохранено картинок: ${images.length}`
+        : "Картинка сохранена в новую заметку",
+      note: n
+    })
+  }
+
+  // Картинка из буфера обмена кнопкой: на телефоне Ctrl+V нет.
+  async function pasteFromClipboard() {
+    try {
+      const files: File[] = []
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith("image/"))
+        if (type) {
+          const blob = await item.getType(type)
+          files.push(new File([blob], "буфер." + type.split("/")[1], { type }))
+        }
+      }
+      if (!files.length) {
+        setError("В буфере обмена нет картинки.")
+        return
+      }
+      await addQuickImages(files)
+    } catch {
+      setError("Нет доступа к буферу обмена. Разрешите его в браузере.")
+    }
+  }
+
+  // Ctrl+V и перетаскивание картинок в любом месте страницы, пока не
+  // открыта заметка (там их принимает редактор): создаётся новая
+  // заметка с картинкой, без предварительного клика.
+  const dropRef = useRef<(files: File[]) => boolean>(() => false)
+  dropRef.current = files => {
+    // Открыта заметка: картинку примет её редактор.
+    if (editor || !files.length) return false
+    if (!busy) run(addQuickImages(files))
+    return true
+  }
+  useEffect(
+    () => installImagePaste(files => dropRef.current(files)),
+    []
+  )
+
+  return {
+    quick,
+    setQuick,
+    activeFolder,
+    addQuick,
+    addQuickImages,
+    pasteFromClipboard
+  }
+}

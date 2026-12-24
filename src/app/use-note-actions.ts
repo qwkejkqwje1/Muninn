@@ -1,0 +1,365 @@
+import { useState, useRef, useMemo } from "react"
+import type { FolderDialogState } from "../components/organization/FolderDialog"
+import { type Vault, type Note, newNote } from "../core/models"
+import { moveFolderInto } from "../core/organization/folder-ops"
+import { useNoteSelection, updateSelectedNotes } from "../core/organization/selection"
+import { normalizeTag, isValidTag } from "../core/organization/tags"
+import { rebaseDraft } from "../core/reconcile"
+import {
+  findDaily, dailyName, dailyTemplate, fillTemplate, DAILY_FOLDER,
+  TEMPLATES_FOLDER
+} from "../core/templates"
+import { useVaultStore } from "./sync/use-vault-store"
+import { useEditorTabs } from "./use-editor-tabs"
+import { useLayout } from "./use-layout"
+import { useNavigation } from "./use-navigation"
+import { useNotesIndex } from "./use-notes-index"
+import { usePreferences } from "./use-preferences"
+import { useToast } from "./use-toast"
+
+// Всё, что пользователь делает с заметками и папками.
+type Deps =
+  Pick<ReturnType<typeof useNotesIndex>,
+    "notesById" | "active"> &
+  Pick<ReturnType<typeof useToast>,
+    "setToast"> &
+  Pick<ReturnType<typeof useVaultStore>,
+    "sessionRef" | "run" | "change" | "setError" | "put" | "busy" | "vault"> &
+  Pick<ReturnType<typeof useNavigation>,
+    "folder" | "setFolder"> &
+  Pick<ReturnType<typeof useEditorTabs>,
+    "editor" | "closeEditor" | "openEditor"> &
+  Pick<ReturnType<typeof useLayout>,
+    "setDrawer"> &
+  Pick<ReturnType<typeof usePreferences>,
+    "dailyFormat">
+
+export function useNoteActions({
+  notesById, setToast, sessionRef, run, change, folder, setFolder, editor,
+  setError, put, busy, closeEditor, setDrawer, openEditor, vault,
+  dailyFormat, active
+}: Deps) {
+  const [templateMenu, setTemplateMenu] = useState(false)
+
+  const bulk = useNoteSelection()
+  const [selectMode, setSelectMode] = useState(false)
+  const [folderDialog, setFolderDialog] =
+    useState<FolderDialogState | null>(null)
+
+  const [colorMenuId, setColorMenuId] = useState<string | null>(null)
+
+  const [bulkTag, setBulkTag] = useState("")
+
+  function assignNoteToSection(noteId: string, sectionPath: string) {
+    const target = notesById.get(noteId)
+    if (!target) return
+    const clean = sectionPath.replace(/^#+/, "").trim()
+    if (!clean) return
+    const nextTags = [...new Set([...target.tags, clean])].slice(0, 100)
+    patch(target, { tags: nextTags })
+    setToast({ text: `Добавлено в раздел «${clean}»`, note: target })
+  }
+
+  // Операция над папками: сначала пробный прогон на текущем
+  // хранилище (понятная ошибка прямо в диалоге), затем одно
+  // атомарное сохранение.
+  function folderOp(op: (v: Vault) => Vault) {
+    op(sessionRef.current.vault)
+    run(change(op))
+  }
+
+  // Выбранная папка переехала вместе с содержимым.
+  function followFolder(from: string, to: string) {
+    if (folder === from || folder.startsWith(from + "/")) {
+      setFolder(to + folder.slice(from.length))
+    }
+  }
+
+  // Версия заметки, которую видел открытый редактор.
+  const editorBaseRef = useRef<Note | null>(null)
+  if (editorBaseRef.current?.id !== editor?.id) {
+    editorBaseRef.current = editor
+  }
+
+  function applyDraft(notes: Note[], draft: Note): Note[] {
+    const base = editorBaseRef.current
+    const { note, copy } = rebaseDraft(
+      base?.id === draft.id ? base : undefined,
+      draft,
+      notes.find(x => x.id === draft.id),
+      new Date().toLocaleDateString("ru-RU"))
+    const next = notes.some(x => x.id === note.id)
+      ? notes.map(x => x.id === note.id ? note : x)
+      : [note, ...notes]
+    return copy ? [copy, ...next] : next
+  }
+
+  async function putNow(n: Note) {
+    run(change(v => {
+      const notes = applyDraft(v.notes, n)
+      if (editorBaseRef.current?.id === n.id) editorBaseRef.current = n
+      return { ...v, notes }
+    }))
+  }
+
+  // Переименование заметки вместе с обновлением [[ссылок]] в
+  // других заметках — одним change(), чтобы синхронизация
+  // Huginn видела одно атомарное изменение.
+  async function renameNow(n: Note, renamed: { id: string; body: string }[]) {
+    run(saveWithRename(n, renamed))
+  }
+
+  function moveToFolder(ids: string[], target: string) {
+    // Тянем выбранную заметку: переезжает всё выделение.
+    const all = new Set(ids.some(id => bulk.selected.has(id)) ? [...bulk.selected] : ids)
+    run(change(v => ({
+      ...v,
+      notes: v.notes.map(n => all.has(n.id)
+        ? { ...n, folder: target, updated: Date.now() } : n)
+    })))
+    setToast({ text: `Перемещено в «${target}»: ${all.size}` })
+  }
+
+  function dropFolder(path: string, parent: string) {
+    const target = parent + "/" + path.split("/").pop()!
+    try {
+      folderOp(v => moveFolderInto(v, path, parent))
+      followFolder(path, target)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось переместить папку.")
+    }
+  }
+
+  async function saveWithRename(
+    n: Note,
+    renamed: { id: string; body: string }[]
+  ) {
+    const bodies = new Map(renamed.map(item => [item.id, item.body]))
+    const saved = change(v => ({
+      ...v,
+      notes: applyDraft(v.notes, n).map(x => {
+        const body = bodies.get(x.id)
+        return body === undefined
+          ? x
+          : { ...x, body, updated: Date.now() }
+      })
+    }))
+    if (editorBaseRef.current?.id === n.id) editorBaseRef.current = n
+    await saved
+  }
+
+  function patch(n: Note, update: Partial<Note>) {
+    const contentChanged =
+      "title" in update ||
+      "body" in update ||
+      "images" in update
+    run(put({
+      ...n,
+      ...update,
+      updated: contentChanged ? Date.now() : n.updated
+    }))
+  }
+
+  // Массовые действия: одна операция сохранения на все выбранные
+  // заметки, а не отдельная загрузка на каждую (план 0.1.5, §15).
+  function bulkApply(update: (n: Note) => Partial<Note>) {
+    if (!bulk.count || busy) return
+    const ids = bulk.selected
+    run((async () => {
+      await change(v => ({
+        ...v,
+        notes: updateSelectedNotes(v.notes, ids, n => ({
+          ...n,
+          ...update(n),
+          updated: Date.now()
+        }))
+      }))
+      bulk.clear()
+      setSelectMode(false)
+      setBulkTag("")
+    })())
+  }
+
+  function bulkDeleteForever() {
+    if (!bulk.count || busy) return
+    if (!confirm(
+      `Удалить безвозвратно выбранные заметки (${bulk.count})?`
+    )) return
+    const ids = bulk.selected
+    run((async () => {
+      await change(v => ({
+        ...v,
+        notes: v.notes.filter(n => !ids.has(n.id))
+      }))
+      bulk.clear()
+      setSelectMode(false)
+    })())
+  }
+
+  function bulkAddTag() {
+    const tag = normalizeTag(bulkTag)
+    if (!isValidTag(tag)) {
+      setError("Недопустимый тег. Пример: работа/проекты")
+      return
+    }
+    bulkApply(n => ({
+      tags: [...new Set([...n.tags, tag])].slice(0, 100)
+    }))
+  }
+
+  function cleanImportFolders() {
+    if (!importFolderCount) return
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          !n.deleted && !n.archived && (n.folder || "").startsWith("Импорт/")
+            ? { ...n, folder: "Входящие" }
+            : n
+        ),
+        folders: v.folders.filter(
+          f => f.path !== "Импорт" && !f.path.startsWith("Импорт/")
+        )
+      }))
+    )
+    setToast({ text: `Очищена папка «Импорт/…» (${importFolderCount})` })
+  }
+
+  function trashEmptyNotes() {
+    if (!emptyNoteCount) return
+    run(
+      change(v => ({
+        ...v,
+        notes: v.notes.map(n =>
+          !n.deleted &&
+          !n.archived &&
+          !n.title.trim() &&
+          !n.body.trim() &&
+          n.images.length === 0 &&
+          (n.files?.length ?? 0) === 0
+            ? { ...n, deleted: true }
+            : n
+        )
+      }))
+    )
+    setToast({ text: `Пустые заметки отправлены в корзину (${emptyNoteCount})` })
+  }
+
+  function deleteForever(id: string) {
+    run(change(v => ({
+      ...v,
+      notes: v.notes.filter(item => item.id !== id)
+    })))
+    if (editor?.id === id) closeEditor()
+  }
+
+  function create() {
+    setDrawer(false)
+    setTemplateMenu(false)
+
+    const n = newNote()
+    n.folder = folder || "Входящие"
+
+    openEditor(n)
+  }
+
+  // Daily Notes: заметка дня в папке «Дневник». Существующая
+  // открывается, новая создаётся из шаблона «Дневник», если он
+  // есть в папке «Шаблоны».
+  function openDaily() {
+    setDrawer(false)
+    setTemplateMenu(false)
+    const today = new Date()
+    const existing = findDaily(vault.notes, today, dailyFormat)
+    if (existing) {
+      openEditor(existing)
+      return
+    }
+    const title = dailyName(today, dailyFormat)
+    const template = dailyTemplate(vault.notes)
+    const n = newNote(
+      template
+        ? fillTemplate(template.body, title, today, dailyFormat)
+        : ""
+    )
+    n.title = title
+    n.folder = DAILY_FOLDER
+    if (template) n.tags = [...template.tags]
+    openEditor(n)
+  }
+
+  function createFromTemplate(template: Note) {
+    setDrawer(false)
+    setTemplateMenu(false)
+    const n = newNote(
+      fillTemplate(template.body, "", new Date(), dailyFormat)
+    )
+    n.folder = folder && folder !== TEMPLATES_FOLDER
+      ? folder
+      : "Входящие"
+    n.tags = [...template.tags]
+    openEditor(n)
+  }
+
+  // Новая заметка по несуществующей [[ссылке]]: заголовок уже
+  // задан, сохранение — обычным автосейвом редактора.
+  function createTitled(title: string) {
+    const n = newNote()
+    n.title = title
+    n.folder = folder || "Входящие"
+    openEditor(n)
+  }
+
+  const importFolderCount = useMemo(
+    () =>
+      active.filter(n => (n.folder || "").startsWith("Импорт/")).length,
+    [active]
+  )
+
+  const emptyNoteCount = useMemo(
+    () =>
+      active.filter(
+        n =>
+          !n.title.trim() &&
+          !n.body.trim() &&
+          n.images.length === 0 &&
+          (n.files?.length ?? 0) === 0
+      ).length,
+    [active]
+  )
+
+  return {
+    templateMenu,
+    setTemplateMenu,
+    bulk,
+    selectMode,
+    setSelectMode,
+    folderDialog,
+    setFolderDialog,
+    colorMenuId,
+    setColorMenuId,
+    bulkTag,
+    setBulkTag,
+    assignNoteToSection,
+    folderOp,
+    followFolder,
+    editorBaseRef,
+    putNow,
+    renameNow,
+    moveToFolder,
+    dropFolder,
+    patch,
+    bulkApply,
+    bulkDeleteForever,
+    bulkAddTag,
+    cleanImportFolders,
+    trashEmptyNotes,
+    deleteForever,
+    create,
+    openDaily,
+    createFromTemplate,
+    createTitled,
+    importFolderCount,
+    emptyNoteCount
+  }
+}

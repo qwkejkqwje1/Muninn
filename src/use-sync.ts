@@ -1,10 +1,10 @@
 import { useEffect, useRef } from "react"
 import { SignalClient } from "./core/signal"
 
-// Расписание подтягивания чужих правок, вынесенное из App.tsx:
+// Расписание подтягивания чужих правок:
 // polling (10 с без signal-канала, 60 с при живом сокете),
 // мгновенный сигнал о чужой generation, online/visibilitychange.
-// Сам pullRemote остаётся в App: он замыкается на сессию и
+// Сам pullRemote живёт в app/sync/use-vault-store.ts: он замыкается на сессию и
 // состояние интерфейса; здесь только когда дёргать и guard от
 // параллельных вызовов.
 export function useSyncPull(

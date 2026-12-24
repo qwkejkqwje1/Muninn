@@ -796,3 +796,5 @@ export async function getUsage(): Promise<{ store: string; writes: number }[]> {
   )
   return data.usage ?? []
 }
+
+export const currentCloudToken = () => accessToken

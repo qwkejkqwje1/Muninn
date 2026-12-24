@@ -1,4 +1,6 @@
 import { Thumb } from "./Thumb"
+import { LinkPreviews } from "./LinkPreviews"
+import { isOnlyLink, noteLinks } from "../core/link-preview"
 import { memo, useMemo } from "react"
 import {
   Archive,
@@ -132,7 +134,15 @@ const NoteCard = memo(function NoteCard({
       }
     }, [note, isList])
 
-  const cover = note.images[0]
+  const links = useMemo(() => noteLinks(note.body), [note.body])
+  // Заметка из одной ссылки без названия — это сама строка превью.
+  const linkOnly = !note.title.trim() && !note.images.length &&
+    !tasks.length && isOnlyLink(note.body)
+  // Несколько картинок показываются плиткой, не больше трёх.
+  const shown = note.images.slice(0, 3)
+  const extra = note.images.length - shown.length
+  const bare = note.images.length > 0 && !note.title.trim() &&
+    !note.body.replace(/!?\[[^\]]*\]\(muninn-img:[^)]+\)/gi, "").trim()
   const fileCount = note.files?.length ?? 0
 
   return (
@@ -175,19 +185,23 @@ const NoteCard = memo(function NoteCard({
         }}
         onClick={e => onOpen(note, e.shiftKey)}
       >
-        {cover && (
-          <div className="card-cover-wrap">
-            <Thumb image={cover} className="cover" />
-            {note.images.length > 1 && (
-              <span className="card-cover-count">+{note.images.length - 1}</span>
+        {shown.length > 0 && (
+          <div className={"card-cover-wrap covers-" + shown.length}>
+            {shown.map(image => (
+              <Thumb key={image.id} image={image} className="cover" />
+            ))}
+            {extra > 0 && (
+              <span className="card-cover-count">+{extra}</span>
             )}
           </div>
         )}
 
-        <div className="card-head">
-          <strong className="card-title">{renderSegments(title)}</strong>
-          {note.pinned && <Pin size={13} className="pin-mark" />}
-        </div>
+        {!linkOnly && !bare && (
+          <div className="card-head">
+            <strong className="card-title">{renderSegments(title)}</strong>
+            {note.pinned && <Pin size={13} className="pin-mark" />}
+          </div>
+        )}
 
         {visibleTasks.length > 0 ? (
           <div
@@ -228,10 +242,12 @@ const NoteCard = memo(function NoteCard({
             )}
           </div>
         ) : (
-          excerpt.length > 0 && (
+          !linkOnly && excerpt.length > 0 && (
             <p className="excerpt">{renderSegments(excerpt)}</p>
           )
         )}
+
+        <LinkPreviews links={links} />
 
         {(note.tags.length > 0 || fileCount > 0 || tasks.length > 0) && (
           <div className="card-tags">
@@ -262,7 +278,9 @@ const NoteCard = memo(function NoteCard({
         )}
 
         <div className="card-meta" title={dateTooltip}>
-          <span className="card-folder">{note.folder || "Входящие"}</span>
+          <span className="card-folder" title={note.folder || "Входящие"}>
+            {note.folder === "Входящие" ? "" : note.folder.split("/").pop()}
+          </span>
           <span className="card-date">
             <Clock size={12} />
             {createdLabel}

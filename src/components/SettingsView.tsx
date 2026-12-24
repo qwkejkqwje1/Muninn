@@ -1,3 +1,4 @@
+import { setLinkPreviews, useLinkPreviewsEnabled } from "../core/link-preview"
 import { ocrEnabled, setOcrEnabled } from "../core/ocr"
 import { useState } from "react"
 import {
@@ -93,6 +94,7 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
 ]
 
 export default function SettingsView(props: SettingsViewProps) {
+  const linkPreviews = useLinkPreviewsEnabled()
   const [showRekey, setShowRekey] = useState(false)
   const [oldPass, setOldPass] = useState("")
   const [newPass, setNewPass] = useState("")
@@ -142,7 +144,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.53-alpha</p>
+        <p className="muted">Muninn 0.6.54-alpha</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -163,6 +165,23 @@ export default function SettingsView(props: SettingsViewProps) {
 
       {props.tab === "general" && (
         <div className="settings-grid">
+          <section className="panel">
+            <h3>Превью ссылок</h3>
+            <label>
+              <input
+                type="checkbox"
+                checked={linkPreviews}
+                onChange={e => setLinkPreviews(e.target.checked)}
+              />{" "}
+              Показывать заголовок и картинку страницы
+            </label>
+            <p className="muted">
+              Для этого адрес ссылки из заметки уходит на ваш сервер, а он
+              открывает страницу. Сайт увидит запрос от сервера. Адреса с
+              паролями и токенами не отправляются. Настройка действует на
+              этом устройстве.
+            </p>
+          </section>
           <section className="panel">
             <h3>Текст на картинках</h3>
             <label>
@@ -452,7 +471,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.53-alpha · AES-256-GCM ·{" "}
+              Muninn 0.6.54-alpha · AES-256-GCM ·{" "}
               {props.kdf === "Argon2id"
                 ? "Argon2id (32 МиБ, memory-hard)"
                 : "PBKDF2-SHA256 (600 000 итераций — при смене пароля обновится до Argon2id)"}
