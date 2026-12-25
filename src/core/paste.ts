@@ -31,6 +31,11 @@ export function installImagePaste(
 
   const onDrop = (event: DragEvent) => {
     if (event.defaultPrevented) return
+    // Внутренний drag (карточка/папка Muninn): браузер заодно кладёт
+    // картинку карточки в Files, но это перенос заметки, а не новая
+    // заметка из файла.
+    const types = event.dataTransfer?.types ?? []
+    if (types.some(t => t.startsWith("application/x-muninn-"))) return
     const files = imageFiles(event.dataTransfer?.files)
     if (!files.length) return
     if (onFiles(files) === false) return

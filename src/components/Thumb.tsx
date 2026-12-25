@@ -16,6 +16,7 @@ export function Thumb({
   if (image.thumb) {
     return (
       <img
+        draggable={false}
         className={className}
         alt={image.name}
         loading="lazy"
@@ -27,6 +28,7 @@ export function Thumb({
   if (image.data) {
     return (
       <img
+        draggable={false}
         className={className}
         alt={image.name}
         loading="lazy"

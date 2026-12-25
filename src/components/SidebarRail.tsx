@@ -149,7 +149,18 @@ export function SidebarRail({
 
         {visibleFolders.length > 0 && (
           <div className="rail-folders">
-            <div className="rail-section"><span>Папки</span></div>
+            <div className="rail-section">
+              <span>Папки</span>
+              <button
+                className="rail-add-btn"
+                title="Новая папка"
+                aria-label="Создать папку"
+                disabled={busy}
+                onClick={() => setFolderDialog({ mode: "create", node: null })}
+              >
+                <Plus size={15} />
+              </button>
+            </div>
             <FolderTree
               nodes={visibleFolders}
               selected={folder || null}
@@ -183,8 +194,8 @@ export function SidebarRail({
             </button>
             <button
               className="rail-add-btn"
-              title="Новый раздел"
-              aria-label="Создать раздел"
+              title="Новая папка"
+              aria-label="Создать папку"
               disabled={busy}
               onClick={() => setFolderDialog({ mode: "create", node: null })}
             >

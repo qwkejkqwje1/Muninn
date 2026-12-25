@@ -60,6 +60,20 @@ describe("вставка картинок на уровне страницы", (
     expect(onFiles.mock.calls[0][0].map((f: File) => f.name)).toEqual(["a.png"])
   })
 
+  it("внутренний drag карточки с картинкой не создаёт заметку из файла", () => {
+    const onFiles = vi.fn()
+    cleanup = installImagePaste(onFiles)
+    const event = new Event("drop", { bubbles: true, cancelable: true })
+    Object.defineProperty(event, "dataTransfer", {
+      value: {
+        files: [png()],
+        types: ["Files", "application/x-muninn-notes"]
+      }
+    })
+    document.body.dispatchEvent(event)
+    expect(onFiles).not.toHaveBeenCalled()
+  })
+
   it("dragover с файлами разрешает drop", () => {
     cleanup = installImagePaste(() => {})
     const event = new Event("dragover", { bubbles: true, cancelable: true })
