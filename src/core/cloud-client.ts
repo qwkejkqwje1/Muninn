@@ -488,7 +488,7 @@ async function download(path: string): Promise<Uint8Array> {
       return new Uint8Array(await response.arrayBuffer())
     } catch (error) {
       const status = error instanceof CloudError ? error.status : 0
-      if (status > 0 && status < 500 && status !== 429) throw error
+      if (status > 0 && status < 500) throw error
       if (attempt >= 3) {
         if (error instanceof CloudError) throw error
         throw new CloudError("Нет связи с облаком.", "NETWORK_ERROR", 0)

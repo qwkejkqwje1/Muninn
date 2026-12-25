@@ -1,4 +1,5 @@
 import { linkPreview } from "./link-preview.js"
+import { limitAuthFailures } from "./rate-limit.js"
 import type { Access, Bytes, Env } from "./env.js"
 import type { BlobStoreSet } from "./blobstore.js"
 import { createBlobStore, webdavStore } from "./blobstore.js"
@@ -1885,19 +1886,22 @@ export default {
     const url = new URL(request.url)
 
     if (url.pathname.startsWith("/api/")) {
-      try {
-        return await api(request, env, ctx)
-      } catch (error) {
-        if (/daily .*limit|limit exceeded/i.test(String((error as Error)?.message))) {
-          return failure(503, "QUOTA_EXCEEDED",
-            "Исчерпан дневной лимит Cloudflare. Сброс в 00:00 UTC.")
+      return limitAuthFailures(request, async () => {
+        try {
+          return await api(request, env, ctx)
+        } catch (error) {
+          if (/daily .*limit|limit exceeded/i.test(
+            String((error as Error)?.message))) {
+            return failure(503, "QUOTA_EXCEEDED",
+              "Исчерпан дневной лимит Cloudflare. Сброс в 00:00 UTC.")
+          }
+          return failure(
+            500,
+            "SERVER_ERROR",
+            "Внутренняя ошибка облачного хранилища."
+          )
         }
-        return failure(
-          500,
-          "SERVER_ERROR",
-          "Внутренняя ошибка облачного хранилища."
-        )
-      }
+      })
     }
 
     return env.ASSETS!.fetch(request)
