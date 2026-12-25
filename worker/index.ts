@@ -818,7 +818,8 @@ async function putObject(
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(object_id) DO UPDATE SET
         encrypted_size = excluded.encrypted_size,
-        content_sha256 = excluded.content_sha256`)
+        content_sha256 = excluded.content_sha256,
+        created_at = excluded.created_at`)
       .bind(id, kind, bytes.byteLength, checksum, Date.now()).run()
     if (kind === "header") {
       // До миграции 0006 колонки нет: заголовок живёт только в KV.
@@ -900,6 +901,10 @@ async function getObject(
   }})
 }
 
+// Обращения к KV/S3/WebDAV за один вызов /exists. Бесплатный воркер
+// даёт 50 подзапросов; на 500 id уже уходит около 22 на D1.
+const EXISTS_PROBE_BUDGET = 20
+
 async function checkObjectsExist(request: Request, env: Env): Promise<Response> {
   let body: { ids?: unknown } | null
   try { body = await request.json() } catch {
@@ -917,22 +922,33 @@ async function checkObjectsExist(request: Request, env: Env): Promise<Response> 
 
   // D1 ограничивает число bind-параметров на один запрос (~100),
   // поэтому проверяем чанками по 80 ID за один round-trip.
-  const present: string[] = []
+  const registered: { key: string; kind: string }[] = []
   const CHUNK = 80
   for (let i = 0; i < valid.length; i += CHUNK) {
     const slice = valid.slice(i, i + CHUNK)
     const placeholders = slice.map(() => "?").join(",")
     const { results } = await env.DB.prepare(
-      `SELECT object_id FROM cloud_objects WHERE object_id IN (${placeholders})`
-    ).bind(...slice).all<{ object_id: string }>()
+      `SELECT object_id, kind FROM cloud_objects WHERE object_id IN (${placeholders})`
+    ).bind(...slice).all<{ object_id: string; kind: string }>()
     await env.DB.prepare(
       `UPDATE cloud_objects SET created_at = ? WHERE object_id IN (${placeholders}) AND created_at < ?`
     ).bind(Date.now(), ...slice, Date.now() - 300000).run()
     for (const row of results ?? []) {
-      if (row?.object_id) present.push(row.object_id)
+      if (row?.object_id) {
+        registered.push({ key: "objects/" + row.object_id, kind: row.kind })
+      }
     }
   }
-  return json({ present })
+  // Строка реестра ещё не значит, что объект на месте. Строку без
+  // объекта не удаляем: при неверной настройке хранилища (чужой
+  // префикс, отвечающий 404) это стёрло бы реестр. Клиент получает
+  // «нет», а PUT с dedup перезаписывает объект и чинит строку.
+  const found = await store(env).locate(registered, EXISTS_PROBE_BUDGET)
+  const idOf = (key: string): string => key.slice("objects/".length)
+  return json({
+    present: [...found.present].map(idOf),
+    remaining: found.deferred.map(idOf)
+  })
 }
 
 async function testBackendConnection(env: Env): Promise<Response> {

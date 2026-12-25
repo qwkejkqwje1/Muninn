@@ -435,17 +435,25 @@ export async function checkObjectsExist(
   if (!unique.length) return present
   const BATCH = 500
   for (let i = 0; i < unique.length; i += BATCH) {
-    const slice = unique.slice(i, i + BATCH)
+    // Воркер проверяет хранилище порциями: что не успел, отдаёт в
+    // remaining. Старый воркер этого поля не присылает.
+    let pending = unique.slice(i, i + BATCH)
     try {
-      const res = await request<{ present: string[] }>(
-        "/api/v1/objects/exists",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ids: slice })
-        }
-      )
-      for (const id of res.present ?? []) present.add(id)
+      while (pending.length) {
+        const res = await request<{ present: string[]; remaining?: string[] }>(
+          "/api/v1/objects/exists",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids: pending })
+          }
+        )
+        for (const id of res.present ?? []) present.add(id)
+        const rest = res.remaining ?? []
+        // Без продвижения не зацикливаемся: остаток просто перезальётся.
+        if (rest.length >= pending.length) break
+        pending = rest
+      }
     } catch {
       // Старый воркер без /exists — безопасно продолжаем без предпроверки.
       break

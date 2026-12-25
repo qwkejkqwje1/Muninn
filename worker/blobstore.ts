@@ -511,6 +511,11 @@ function d1Store(db: D1Database): BlobStore {
 
 export interface BlobStoreSet {
   describe(): { primary: string; bulk: string | null; mirror: string | null }
+  // Физическое наличие пачки объектов в пределах budget обращений
+  // к KV/S3/WebDAV. deferred — на что бюджета не хватило.
+  locate(
+    items: { key: string; kind: string }[], budget: number
+  ): Promise<{ present: Set<string>; deferred: string[] }>
   has(key: string, kind?: string): Promise<boolean>
   get(
     key: string, kind?: string,
@@ -577,6 +582,55 @@ export function createBlobStore(
       }
       if (failure) throw failure
       return false
+    },
+
+    // Не подтверждённое (нет нигде или хранилище не ответило) не
+    // попадает ни в present, ни в deferred: клиент зальёт объект, а
+    // PUT с dedup проверит его ещё раз.
+    async locate(items: { key: string; kind: string }[], budget: number) {
+      const present = new Set<string>()
+      const deferred: string[] = []
+      // D1 отвечает про всю пачку разом (до 100 параметров на запрос).
+      if (d1) {
+        for (let i = 0; i < items.length; i += 80) {
+          const keys = items.slice(i, i + 80).map(item => item.key)
+          const { results } = await env.DB.prepare(
+            "SELECT key FROM blobs WHERE key IN (" +
+            keys.map(() => "?").join(",") + ")"
+          ).bind(...keys).all<{ key: string }>()
+          for (const row of results ?? []) present.add(row.key)
+        }
+      }
+      const rest = items.filter(item => !present.has(item.key))
+      // Не ответившее хранилище больше не спрашиваем: у WebDAV это
+      // повторы и таймауты на каждый объект.
+      const down = new Set<string>()
+      let left = budget
+      let next = 0
+      const worker = async () => {
+        while (next < rest.length) {
+          const { key, kind } = rest[next++]
+          // bulk и mirror на одном провайдере — это один и тот же файл.
+          const stores = [...new Map(readOrder(kind)
+            .filter(s => s !== d1 && !down.has(s.name))
+            .map(s => [s.name, s] as const)).values()]
+          if (stores.length > left) { deferred.push(key); continue }
+          left -= stores.length
+          let asked = 0
+          for (const store of stores) {
+            asked++
+            try {
+              if (await store.has(key)) { present.add(key); break }
+            } catch {
+              down.add(store.name)
+            }
+          }
+          left += stores.length - asked
+        }
+      }
+      await Promise.all(Array.from(
+        { length: Math.min(6, rest.length) }, worker))
+      return { present, deferred }
     },
 
     // verify(bytes) → boolean: проверка SHA-256 из D1. Повреждённая
