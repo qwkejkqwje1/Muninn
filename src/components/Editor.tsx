@@ -184,10 +184,11 @@ function snapshot(n: Note): string {
   })
 }
 
-function isEmpty(n: Note): boolean {
+export function isEmpty(n: Note): boolean {
   return !n.title.trim()
     && !n.body.trim()
     && n.images.length === 0
+    && (n.files?.length ?? 0) === 0
 }
 
 export default function Editor({

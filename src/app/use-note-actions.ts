@@ -24,7 +24,7 @@ type Deps =
   Pick<ReturnType<typeof useToast>,
     "setToast"> &
   Pick<ReturnType<typeof useVaultStore>,
-    "sessionRef" | "run" | "change" | "setError" | "put" | "busy" | "vault"> &
+    "sessionRef" | "run" | "change" | "setError" | "put" | "busy" | "vault" | "commit" | "removedIdsRef"> &
   Pick<ReturnType<typeof useNavigation>,
     "folder" | "setFolder"> &
   Pick<ReturnType<typeof useEditorTabs>,
@@ -35,7 +35,7 @@ type Deps =
     "dailyFormat">
 
 export function useNoteActions({
-  notesById, setToast, sessionRef, run, change, folder, setFolder, editor,
+  notesById, setToast, sessionRef, run, change, commit, removedIdsRef, folder, setFolder, editor,
   setError, put, busy, closeEditor, setDrawer, openEditor, vault,
   dailyFormat, active
 }: Deps) {
@@ -95,18 +95,32 @@ export function useNoteActions({
   }
 
   async function putNow(n: Note) {
-    run(change(v => {
+    if (removedIdsRef.current.has(n.id)) return
+    const { stored, synced } = commit(v => {
       const notes = applyDraft(v.notes, n)
       if (editorBaseRef.current?.id === n.id) editorBaseRef.current = n
       return { ...v, notes }
-    }))
+    })
+    run(synced)
+    await stored
   }
 
-  // Переименование заметки вместе с обновлением [[ссылок]] в
-  // других заметках — одним change(), чтобы синхронизация
-  // Huginn видела одно атомарное изменение.
+  // Переименование и обновление [[ссылок]] одним атомарным изменением.
   async function renameNow(n: Note, renamed: { id: string; body: string }[]) {
-    run(saveWithRename(n, renamed))
+    if (removedIdsRef.current.has(n.id)) return
+    const bodies = new Map(renamed.map(item => [item.id, item.body]))
+    const { stored, synced } = commit(v => ({
+      ...v,
+      notes: applyDraft(v.notes, n).map(x => {
+        const body = bodies.get(x.id)
+        return body === undefined
+          ? x
+          : { ...x, body, updated: Date.now() }
+      })
+    }))
+    if (editorBaseRef.current?.id === n.id) editorBaseRef.current = n
+    run(synced)
+    await stored
   }
 
   function moveToFolder(ids: string[], target: string) {
@@ -128,24 +142,6 @@ export function useNoteActions({
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось переместить папку.")
     }
-  }
-
-  async function saveWithRename(
-    n: Note,
-    renamed: { id: string; body: string }[]
-  ) {
-    const bodies = new Map(renamed.map(item => [item.id, item.body]))
-    const saved = change(v => ({
-      ...v,
-      notes: applyDraft(v.notes, n).map(x => {
-        const body = bodies.get(x.id)
-        return body === undefined
-          ? x
-          : { ...x, body, updated: Date.now() }
-      })
-    }))
-    if (editorBaseRef.current?.id === n.id) editorBaseRef.current = n
-    await saved
   }
 
   function patch(n: Note, update: Partial<Note>) {

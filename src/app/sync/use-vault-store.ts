@@ -30,6 +30,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
 
   const writing = useRef(false)
   const localMutationSeqRef = useRef(0)
+  const removedIdsRef = useRef(new Set<string>())
 
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
@@ -81,6 +82,11 @@ export function useVaultStore(initial: Session, trusted: boolean) {
       vault: remote.vault,
       v2: remote.state,
       envelope: { ...cur.envelope, revision: remote.generation }
+    }
+    // Заметка, вернувшаяся с другого устройства, снова обычная:
+    // блокировка сохранения после удаления навсегда снимается.
+    for (const note of remote.vault.notes) {
+      removedIdsRef.current.delete(note.id)
     }
     setLocalSession(next)
     setSyncInfo({
@@ -336,12 +342,8 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     })
   }
 
-  async function change(
-    transform: (v: Vault) => Vault
-  ) {
-    // 0 мс оптимистичное обновление UI: чекбоксы, закрепление, цвета и
-    // перетаскивание реагируют мгновенно в тот же кадр, а облако
-    // догоняет в фоне последовательной очередью.
+  // stored: правка записана на устройстве. synced: отработала отправка.
+  function commit(transform: (v: Vault) => Vault) {
     const before = sessionRef.current
     const transformed = transform(before.vault)
 
@@ -357,21 +359,28 @@ export function useVaultStore(initial: Session, trusted: boolean) {
       )
     }
 
+    const kept = new Set(nextVault.notes.map(n => n.id))
+    for (const id of kept) removedIdsRef.current.delete(id)
+    for (const note of before.vault.notes) {
+      if (!kept.has(note.id)) removedIdsRef.current.add(note.id)
+    }
+
     const mySeq = ++localMutationSeqRef.current
     awaitingOfferRef.current = false
     setPendingOffer(0)
     setLocalSession({ ...before, vault: nextVault })
 
-    // Сначала копия на устройстве, потом сеть: закрытая вкладка
-    // или обрыв не должны уносить правку с собой.
-    const stored = outboxRef.current = outboxRef.current
+    const stored = outboxRef.current
       .then(() => queueSnapshot(nextVault))
-      .then(() => {}, () => {})
+      .then(() => {}, () => {
+        throw new Error(
+          "Не удалось сохранить на устройстве. Проверьте свободное место.")
+      })
+    const settled = stored.catch(() => {})
+    outboxRef.current = settled
 
-    await withWriting(async () => {
-      await stored
-      // Если уже есть более свежая локальная мутация — её синхронизирует
-      // последний элемент очереди, не тратим лишний PUT.
+    const synced = withWriting(async () => {
+      await settled
       if (localMutationSeqRef.current !== mySeq) return
       await attemptSync(
         sessionRef.current.vault,
@@ -379,6 +388,14 @@ export function useVaultStore(initial: Session, trusted: boolean) {
         mySeq
       )
     })
+
+    return { stored, synced }
+  }
+
+  async function change(
+    transform: (v: Vault) => Vault
+  ) {
+    await commit(transform).synced
   }
 
   async function applyConflicts() {
@@ -396,6 +413,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
         ...sessionRef.current.vault,
         notes
       }
+      for (const note of notes) removedIdsRef.current.delete(note.id)
 
       // База для публикации — удалённое состояние, поверх которого
       // владелец принял решение.
@@ -475,6 +493,8 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     registerThisDevice,
     withWriting,
     change,
+    commit,
+    removedIdsRef,
     applyConflicts,
     retryPending,
     run,

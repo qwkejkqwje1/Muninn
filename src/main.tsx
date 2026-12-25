@@ -2,6 +2,7 @@ import React from "react"
 import ReactDOM from "react-dom/client"
 
 import App from "./App"
+import SingleTabGate from "./components/SingleTabGate"
 import CloudAccess from "./components/CloudAccess"
 import UpdateBanner from "./components/UpdateBanner"
 import { ErrorBoundary } from "./components/ErrorBoundary"
@@ -24,9 +25,11 @@ ReactDOM.createRoot(
 ).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <CloudAccess>
-        <App />
-      </CloudAccess>
+      <SingleTabGate>
+        <CloudAccess>
+          <App />
+        </CloudAccess>
+      </SingleTabGate>
     </ErrorBoundary>
     <UpdateBanner />
   </React.StrictMode>
