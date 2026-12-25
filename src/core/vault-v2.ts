@@ -12,7 +12,9 @@ import {
 import {
   CloudError, checkObjectsExist, getHead2, getObject, putObject, publishHead, publishRekey
 } from "./cloud-client"
-import { deleteCachedObject, putCachedObject } from "./object-cache"
+import {
+  deleteCachedObject, getCachedObjects, putCachedObject
+} from "./object-cache"
 import { assertNoRollback, recordGeneration } from "./rollback-guard"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
@@ -297,6 +299,25 @@ export async function notePayloadHash(note: Note): Promise<string> {
   return hash
 }
 
+// Все вложения заметки уже лежат в облаке ровно под теми ссылками,
+// что записаны в ней, и несохранённых байтов в памяти нет. Второе
+// важно: data в payload не входит, поэтому по одному хэшу заметки
+// не видно, что картинку перерисовали.
+function storedAsIs(note: Note, state: V2State): boolean {
+  const same = (objectId?: string, hash?: string, ref?: string) =>
+    Boolean(objectId && hash && ref &&
+      (ref === objectId + ":" + hash || ref === objectId + ":unknown"))
+  return note.images.every(image =>
+    !image.data &&
+    same(image.objectId, image.hash, state.attachments[image.id]) &&
+    (image.thumb || image.thumbObjectId
+      ? Boolean(image.thumbObjectId && image.thumbHash)
+      : true)
+  ) && (note.files ?? []).every(file =>
+    !file.data &&
+    same(file.objectId, file.hash, state.attachments[file.id]))
+}
+
 export async function loadHeader(): Promise<Envelope | null> {
   const head = await getHead2()
   if (!head.exists) return null
@@ -317,22 +338,24 @@ export async function persistV2(
   }
 
   // Метаданные хранилища валидируются схемой как раньше (с
-  // дефолтами), а заметки — по одной. Untouched fast path: заметка
-  // без images/files, чей хэш payload равен сохранённому в базе,
-  // уже была провалидирована при той записи, поэтому zod parse
+  // дефолтами), а заметки — по одной. Untouched fast path: заметка,
+  // чей хэш payload равен сохранённому в базе (а вложения уже в
+  // облаке), была провалидирована при той записи, поэтому zod parse
   // пропускается и исходный объект переиспользуется как есть —
-  // identity-кэши хэша, задач и поиска по нему не сносятся.
+  // identity-кэши и memo карточек не сбрасываются.
   // Остальные заметки проходят noteSchema.parse (клон), и только
   // клоны мутируются ниже ссылками на объекты вложений: входное
   // хранилище вызывающего не меняется.
   const meta = vaultSchema.parse({ ...input, notes: [] })
   const outputNotes: Note[] = new Array(input.notes.length)
   const parsedAt: { index: number; note: Note }[] = []
+  const untouched: Note[] = []
   await Promise.all(input.notes.map(async (note, index) => {
     const existing = state.noteObjects[note.id]
-    if (!note.images.length && !note.files?.length && existing &&
+    if (existing && storedAsIs(note, state) &&
         existing.hash === await notePayloadHash(note)) {
       outputNotes[index] = note
+      untouched.push(note)
     } else {
       const parsed = noteSchema.parse(note)
       outputNotes[index] = parsed
@@ -387,9 +410,20 @@ export async function persistV2(
     ? await checkObjectsExist(attachCandidates)
     : undefined
 
-  // Вложения обрабатываются только у распарсенных клонов:
-  // untouched заметок без images/files здесь нет, и карты
-  // attachments/thumbs от этого не теряют записей.
+  // Ссылки нетронутых заметок переносятся без обращения к байтам.
+  for (const note of untouched) {
+    for (const image of note.images) {
+      attachments[image.id] = state.attachments[image.id]
+      if (image.thumbObjectId) {
+        thumbs[image.id] = image.thumbObjectId + ":" + image.thumbHash
+      }
+    }
+    for (const file of note.files ?? []) {
+      attachments[file.id] = state.attachments[file.id]
+    }
+  }
+
+  // Вложения обрабатываются только у распарсенных клонов.
   for (const note of toProcess) {
     for (const image of note.images) {
       const previous = previousImages.get(image.id)
@@ -780,6 +814,10 @@ export async function loadRemoteState(
   if (!known) decrypted.set(key, known = new Map())
   let parsed = parsedNotes.get(key)
   if (!parsed) parsedNotes.set(key, parsed = new Map())
+  // Тёплый кэш читается одной транзакцией, а не по одной на заметку.
+  const local = await getCachedObjects(manifest.notes
+    .map(n => n.objectId)
+    .filter(id => !parsed.has(id) && !known.has(id)))
   const loaded = await Promise.all(
     manifest.notes.map(async entry => {
       try {
@@ -792,7 +830,8 @@ export async function loadRemoteState(
       let text = known.get(entry.objectId)
       if (text === undefined) {
         text = dec.decode(await decryptObject(
-          key, entry.objectId, "note", await getObject(entry.objectId)))
+          key, entry.objectId, "note",
+          local.get(entry.objectId) ?? await getObject(entry.objectId)))
         known.set(entry.objectId, text)
       }
       const payload = JSON.parse(text)

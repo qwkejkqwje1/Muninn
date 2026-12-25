@@ -2,6 +2,7 @@ import { openDB, type IDBPDatabase } from "idb"
 import type { Envelope, V2State } from "./crypto"
 import { decryptObject, encryptObject } from "./vault-v2"
 import type { Vault } from "./models"
+import { cachedObjectIds } from "./object-cache"
 
 // Зашифрованный локальный снимок последнего состояния хранилища
 // для мгновенного запуска доверенного устройства (<150 мс) без
@@ -50,14 +51,22 @@ export async function saveFastSnapshot(
   // Не блокируем отрисовку сериализацией всего хранилища.
   await new Promise(r => setTimeout(r, 0))
   try {
-    // Храним без полных оригиналов вложений (только миниатюры и тексты)
+    // Без оригиналов и без миниатюр, которые уже лежат в object-cache:
+    // они догрузятся оттуда по мере показа и без сети. Остальные
+    // миниатюры остаются в снимке, чтобы не пропасть офлайн.
+    const cached = await cachedObjectIds()
     const lean: FastSnapshot = {
       ...snapshot,
       vault: {
         ...snapshot.vault,
         notes: snapshot.vault.notes.map(n => ({
           ...n,
-          images: n.images.map(i => ({ ...i, data: undefined }))
+          images: n.images.map(i => ({
+            ...i,
+            data: undefined,
+            thumb: i.thumbObjectId && cached.has(i.thumbObjectId)
+              ? undefined : i.thumb
+          }))
         }))
       }
     }

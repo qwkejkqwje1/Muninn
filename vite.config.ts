@@ -49,7 +49,17 @@ export default defineConfig({
       workbox: {
         cleanupOutdatedCaches: true,
         navigateFallback: "/index.html",
-        globIgnores: ["ocr/**"],
+        // Редкие подмножества Manrope браузер скачает сам, если
+        // встретит такие буквы; заранее всем их качать незачем.
+        globIgnores: [
+          "ocr/**",
+          "**/manrope-{greek,vietnamese,latin-ext}-*.woff2"
+        ],
+        runtimeCaching: [{
+          urlPattern: /\/assets\/manrope-.*\.woff2$/,
+          handler: "CacheFirst",
+          options: { cacheName: "muninn-fonts" }
+        }],
         globPatterns: [
           "**/*.{js,css,html,png,svg,webmanifest,woff2}"
         ],
@@ -60,6 +70,9 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
-    chunkSizeWarningLimit: 1200
+    chunkSizeWarningLimit: 1200,
+    // Шрифт, вшитый в CSS как data:, блокирует CSP (font-src 'self').
+    assetsInlineLimit: (file: string) =>
+      file.endsWith(".woff2") ? false : undefined
   }
 })

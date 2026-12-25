@@ -44,6 +44,35 @@ export async function getCachedObject(
   }
 }
 
+export async function getCachedObjects(
+  objectIds: string[]
+): Promise<Map<string, Uint8Array>> {
+  const found = new Map<string, Uint8Array>()
+  if (!hasIndexedDB() || !objectIds.length) return found
+  try {
+    const tx = (await getDb()).transaction(STORE, "readonly")
+    await Promise.all(objectIds.map(async id => {
+      const raw = await tx.store.get(id)
+      if (raw instanceof Uint8Array) found.set(id, raw)
+      else if (raw instanceof ArrayBuffer) found.set(id, new Uint8Array(raw))
+    }))
+    await tx.done
+  } catch {
+    // недостающее скачается по одному
+  }
+  return found
+}
+
+export async function cachedObjectIds(): Promise<Set<string>> {
+  if (!hasIndexedDB()) return new Set()
+  try {
+    const keys = await (await getDb()).getAllKeys(STORE)
+    return new Set(keys.map(String))
+  } catch {
+    return new Set()
+  }
+}
+
 export async function putCachedObject(
   objectId: string,
   bytes: Uint8Array

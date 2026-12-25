@@ -15,7 +15,12 @@ export function useLayout() {
 
   // Редактор догружается в простое, чтобы первая заметка открылась сразу.
   useEffect(() => {
-    const timer = setTimeout(() => void loadEditor().catch(() => {}), 1500)
+    // В режиме экономии трафика редактор загрузится при открытии.
+    const saving = (navigator as { connection?: { saveData?: boolean } })
+      .connection?.saveData
+    const timer = setTimeout(() => {
+      if (!saving) void loadEditor().catch(() => {})
+    }, 1500)
     return () => clearTimeout(timer)
   }, [])
 

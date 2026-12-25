@@ -1,14 +1,4 @@
-import {
-  fromMarkdown,
-} from "mdast-util-from-markdown";
-
-import {
-  gfmFromMarkdown,
-} from "mdast-util-gfm";
-
-import {
-  gfm,
-} from "micromark-extension-gfm";
+import { visibleText } from "./markdown-text";
 
 export interface TagDefinition {
   id: string;
@@ -28,35 +18,11 @@ export interface TagStat {
   count: number;
 }
 
-interface MarkdownNode {
-  type: string;
-  value?: string;
-
-  children?: MarkdownNode[];
-
-  position?: {
-    start: {
-      offset?: number;
-    };
-  };
-}
-
 const TAG_PATTERN =
   /(^|[\s([{"'«])#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/gu;
 
 const HEX_PATTERN =
   /^(?:[a-fA-F0-9]{3}|[a-fA-F0-9]{4}|[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$/;
-
-const EXCLUDED_NODES = new Set([
-  "code",
-  "inlineCode",
-  "html",
-  "link",
-  "linkReference",
-  "image",
-  "imageReference",
-  "definition",
-]);
 
 export function normalizeTag(
   source: string,
@@ -113,47 +79,13 @@ function readTagsFromText(
   return [...result];
 }
 
+// Без markdown-парсера: он весил 108 КБ стартового чанка и на 1800
+// заметках блокировал первый рендер на сотни миллисекунд. Сверка со
+// старым разбором — в hashtags.test.ts.
 export function extractHashtags(
   markdown: string,
 ): string[] {
-  const ast = fromMarkdown(markdown, {
-    extensions: [gfm()],
-
-    mdastExtensions: [
-      gfmFromMarkdown(),
-    ],
-  });
-
-  const result = new Set<string>();
-
-  function visit(node: MarkdownNode) {
-    if (EXCLUDED_NODES.has(node.type)) {
-      return;
-    }
-
-    if (
-      node.type === "text" &&
-      node.value
-    ) {
-      for (
-        const tag of readTagsFromText(
-          node.value,
-        )
-      ) {
-        result.add(tag);
-      }
-    }
-
-    if (node.children) {
-      for (const child of node.children) {
-        visit(child);
-      }
-    }
-  }
-
-  visit(ast as MarkdownNode);
-
-  return [...result];
+  return readTagsFromText(visibleText(markdown));
 }
 
 const hashtagCache = new Map<string, string[]>();

@@ -493,7 +493,9 @@ async function download(path: string): Promise<Uint8Array> {
 // Объекты, кроме заголовка, неизменяемы: берём из локального кэша шифротекста.
 export async function getObject(id: string): Promise<Uint8Array> {
   const immutable = id !== "header"
-  if (immutable && accessToken) {
+  // Кэш доступен и без сети: это шифротекст, без ключа он бесполезен,
+  // а при выходе очищается.
+  if (immutable) {
     const cached = await getCachedObject(id)
     if (cached) return cached
   }

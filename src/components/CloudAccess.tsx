@@ -65,7 +65,11 @@ export default function CloudAccess({
               await clearTrust()
               await clearFastSnapshot()
               location.reload()
+              return
             }
+            // Сети нет: connectCloud забыл токен, а без него после
+            // возвращения интернета ничего бы не синхронизировалось.
+            primeCloudToken(trust.token)
           })
           return
         }
@@ -219,7 +223,7 @@ export default function CloudAccess({
         </div>
 
         <small>
-          Muninn Cloud · 0.6.55-alpha
+          Muninn Cloud · 0.6.56-alpha
         </small>
       </form>
     </main>

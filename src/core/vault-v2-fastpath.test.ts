@@ -108,3 +108,50 @@ describe("persistV2 untouched fast path", () => {
     expect(byId(load3.vault.notes, b.id).body).toBe("вторая, чужая правка")
   })
 })
+
+describe("persistV2: заметки с вложениями", () => {
+  const png = btoa("picture-1")
+  const withImage = () => {
+    const note = newNote("с картинкой")
+    note.images = [{
+      id: crypto.randomUUID(), name: "a.png", type: "image/png", data: png
+    }]
+    return note
+  }
+  const saved = async () => {
+    const created = (await createV2("пароль-для-теста")).session
+    const first = await persistV2(created, {
+      ...created.vault, notes: [withImage()]
+    })
+    const remote = await loadRemoteState(first.key)
+    return { ...first, vault: remote.vault, v2: remote.state }
+  }
+
+  it("неизменённая переиспользуется объектом и не теряет ссылку", async () => {
+    const session = await saved()
+    const note = session.vault.notes[0]
+    const next = await persistV2(session, {
+      ...session.vault, notes: [note, newNote("новая")]
+    })
+    expect(byId(next.vault.notes, note.id)).toBe(note)
+    expect(next.v2!.attachments).toEqual(session.v2!.attachments)
+    const again = await loadRemoteState(next.key)
+    expect(byId(again.vault.notes, note.id).images[0].objectId)
+      .toBe(note.images[0].objectId)
+  })
+
+  it("новые байты при прежнем хэше заметки всё равно загружаются", async () => {
+    const session = await saved()
+    const note = session.vault.notes[0]
+    const before = session.v2!.attachments[note.images[0].id]
+    // Ссылки и payload прежние, изменились только сами байты.
+    const redrawn = {
+      ...note,
+      images: [{ ...note.images[0], data: btoa("picture-2") }]
+    }
+    const next = await persistV2(session, {
+      ...session.vault, notes: [redrawn]
+    })
+    expect(next.v2!.attachments[note.images[0].id]).not.toBe(before)
+  })
+})

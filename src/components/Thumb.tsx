@@ -19,6 +19,7 @@ export function Thumb({
         className={className}
         alt={image.name}
         loading="lazy"
+        decoding="async"
         src={"data:image/webp;base64," + image.thumb}
       />
     )
@@ -29,6 +30,7 @@ export function Thumb({
         className={className}
         alt={image.name}
         loading="lazy"
+        decoding="async"
         src={`data:${image.type};base64,${image.data}`}
       />
     )
