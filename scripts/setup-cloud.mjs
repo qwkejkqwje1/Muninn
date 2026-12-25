@@ -66,7 +66,7 @@ try {
 
     name: "muninn-cloud",
 
-    main: "worker/index.js",
+    main: "worker/index.ts",
 
     compatibility_date: "2025-06-01",
 

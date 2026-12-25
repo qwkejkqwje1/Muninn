@@ -28,38 +28,65 @@
 // Целостность проверяет вызывающий (SHA-256 из D1): если реплика
 // повреждена или отсутствует, читается следующая.
 
+import type { Bytes, Env } from "./env.js"
+
 const enc = new TextEncoder()
 
-function hex(bytes) {
+// Одно хранилище шифротекста: primary, bulk, mirror или D1.
+export interface BlobStore {
+  name: string
+  provider?: string
+  endpoint?: string
+  get(key: string): Promise<Bytes | null>
+  put(key: string, bytes: Bytes): Promise<void>
+  has(key: string): Promise<boolean>
+  delete(key: string): Promise<void>
+  probe?(): Promise<ProbeResult>
+}
+
+export interface ProbeResult {
+  ok: boolean
+  provider: string
+  endpoint: string
+  status: number
+  latencyMs: number
+  message: string
+}
+
+type Fetcher = (input: string, init?: RequestInit) => Promise<Response>
+
+function hex(bytes: ArrayBuffer | Uint8Array): string {
   return Array.from(new Uint8Array(bytes))
     .map(b => b.toString(16).padStart(2, "0"))
     .join("")
 }
 
-async function sha256Hex(data) {
+async function sha256Hex(data: BufferSource): Promise<string> {
   return hex(await crypto.subtle.digest("SHA-256", data))
 }
 
-async function hmac(key, data) {
+async function hmac(
+  key: Uint8Array, data: string | Uint8Array
+): Promise<Uint8Array> {
   const imported = await crypto.subtle.importKey(
     "raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
   return new Uint8Array(await crypto.subtle.sign(
     "HMAC", imported, typeof data === "string" ? enc.encode(data) : data))
 }
 
-function encodeKey(key) {
+function encodeKey(key: string): string {
   return key.split("/").map(part =>
     encodeURIComponent(part).replace(
       /[!'()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase())
   ).join("/")
 }
 
-function cleanPrefix(prefix, fallback) {
+function cleanPrefix(prefix: string | undefined, fallback: string): string {
   const value = (prefix ?? fallback).replace(/^\/+/, "")
   return value && !value.endsWith("/") ? value + "/" : value
 }
 
-function requireHttps(url, name) {
+function requireHttps(url: string, name: string): URL {
   const parsed = new URL(url)
   const local = parsed.hostname === "localhost" ||
     parsed.hostname === "127.0.0.1"
@@ -71,15 +98,27 @@ function requireHttps(url, name) {
 
 // ───────────────────────── AWS Signature V4 ─────────────────────────
 
+export interface SignV4Options {
+  method: string
+  url: string
+  headers?: Record<string, string>
+  payloadHash: string
+  accessKeyId: string
+  secretAccessKey: string
+  region: string
+  service?: string
+  now?: Date
+}
+
 export async function signV4({
   method, url, headers = {}, payloadHash,
   accessKeyId, secretAccessKey, region, service = "s3", now = new Date()
-}) {
+}: SignV4Options): Promise<Record<string, string>> {
   const target = new URL(url)
   const stamp = now.toISOString().replace(/[:-]|\.\d{3}/g, "")
   const day = stamp.slice(0, 8)
 
-  const all = {
+  const all: Record<string, string> = {
     ...headers,
     host: target.host,
     "x-amz-content-sha256": payloadHash,
@@ -126,24 +165,27 @@ export async function signV4({
 // ───────────────────────── S3-совместимое ─────────────────────────
 // Cloudflare R2 (S3 API), Backblaze B2, Wasabi, MinIO, Storj и т.д.
 
-export function s3Store(env, fetcher = fetch) {
+export function s3Store(env: Env, fetcher: Fetcher = fetch): BlobStore {
   const needed = [
+    // имена полей Env для проверки заполненности
     "S3_ENDPOINT", "S3_BUCKET",
     "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"
   ]
-  const missing = needed.filter(name => !env[name])
+  const missing = needed.filter(name => !env[name as keyof Env])
   if (missing.length) {
     throw new Error("S3: не заданы " + missing.join(", "))
   }
-  const endpoint = requireHttps(env.S3_ENDPOINT, "S3").origin
+  const endpoint = requireHttps(env.S3_ENDPOINT!, "S3").origin
   const region = env.S3_REGION || "auto"
   const prefix = cleanPrefix(env.S3_PREFIX, "muninn/")
 
-  const urlFor = key =>
-    `${endpoint}/${encodeURIComponent(env.S3_BUCKET)}/` +
+  const urlFor = (key: string): string =>
+    `${endpoint}/${encodeURIComponent(env.S3_BUCKET!)}/` +
     encodeKey(prefix + key)
 
-  async function call(method, key, body) {
+  async function call(
+    method: string, key: string, body?: Bytes
+  ): Promise<Response> {
     const url = urlFor(key)
     const payloadHash = body
       ? await sha256Hex(body)
@@ -151,36 +193,36 @@ export function s3Store(env, fetcher = fetch) {
     const headers = await signV4({
       method, url, payloadHash, region,
       headers: body ? { "content-type": "application/octet-stream" } : {},
-      accessKeyId: env.S3_ACCESS_KEY_ID,
-      secretAccessKey: env.S3_SECRET_ACCESS_KEY
+      accessKeyId: env.S3_ACCESS_KEY_ID!,
+      secretAccessKey: env.S3_SECRET_ACCESS_KEY!
     })
     delete headers.host
-    return fetcher(url, { method, headers, body })
+    return fetcher(url, { method, headers, body: body as BodyInit })
   }
 
   return {
     name: "s3",
 
-    async get(key) {
+    async get(key: string) {
       const response = await call("GET", key)
       if (response.status === 404) return null
       if (!response.ok) throw new Error("S3 GET " + response.status)
       return response.arrayBuffer()
     },
 
-    async put(key, bytes) {
+    async put(key: string, bytes: Bytes) {
       const response = await call("PUT", key, bytes)
       if (!response.ok) throw new Error("S3 PUT " + response.status)
     },
 
-    async has(key) {
+    async has(key: string) {
       const response = await call("HEAD", key)
       if (response.status === 404) return false
       if (!response.ok) throw new Error("S3 HEAD " + response.status)
       return true
     },
 
-    async delete(key) {
+    async delete(key: string) {
       const response = await call("DELETE", key)
       if (!response.ok && response.status !== 404) {
         throw new Error("S3 DELETE " + response.status)
@@ -197,7 +239,7 @@ export function s3Store(env, fetcher = fetch) {
 // записи. Используются только PUT/GET/HEAD/DELETE/MKCOL + Basic
 // auth, PROPFIND не нужен.
 
-function normalizeWebdavBase(rawUrl) {
+function normalizeWebdavBase(rawUrl: string): string {
   const parsed = requireHttps(rawUrl, "WebDAV")
   let href = parsed.href.replace(/\/+$/, "")
   // Частая опечатка у Koofr: /dav/koofr вместо /dav/Koofr (регистр важен).
@@ -209,29 +251,31 @@ function normalizeWebdavBase(rawUrl) {
 
 const RETRYABLE_WEBDAV = new Set([429, 500, 502, 503, 504])
 
-function sleepMs(ms) {
+function sleepMs(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-export function webdavStore(env, fetcher = fetch) {
+export function webdavStore(env: Env, fetcher: Fetcher = fetch): BlobStore {
   const missing = ["WEBDAV_URL", "WEBDAV_USER", "WEBDAV_PASSWORD"]
-    .filter(name => !env[name])
+    .filter(name => !env[name as keyof Env])
   if (missing.length) {
     throw new Error("WebDAV: не заданы " + missing.join(", "))
   }
-  const base = normalizeWebdavBase(env.WEBDAV_URL)
+  const base = normalizeWebdavBase(env.WEBDAV_URL!)
   const isKoofr = base.includes("app.koofr.net")
   const prefix = cleanPrefix(env.WEBDAV_PREFIX, "muninn/")
   const auth = "Basic " + btoa(
     String.fromCharCode(...enc.encode(
       env.WEBDAV_USER + ":" + env.WEBDAV_PASSWORD)))
-  const made = new Set()
-  const inFlightDirs = new Map()
+  const made = new Set<string>()
+  const inFlightDirs = new Map<string, Promise<void>>()
 
-  const urlFor = key => `${base}/${encodeKey(prefix + key)}`
+  const urlFor = (key: string): string => `${base}/${encodeKey(prefix + key)}`
 
-  async function call(method, url, body) {
-    let lastError = null
+  async function call(
+    method: string, url: string, body?: Bytes
+  ): Promise<Response> {
+    let lastError: unknown = null
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const response = await fetcher(url, {
@@ -240,7 +284,7 @@ export function webdavStore(env, fetcher = fetch) {
             Authorization: auth,
             ...(body ? { "Content-Type": "application/octet-stream" } : {})
           },
-          body,
+          body: body as BodyInit,
           signal: AbortSignal.timeout(20000)
         })
         if (!RETRYABLE_WEBDAV.has(response.status) || attempt === 2) {
@@ -262,7 +306,7 @@ export function webdavStore(env, fetcher = fetch) {
 
   // WebDAV не создаёт родительские каталоги сам: 409 на PUT —
   // создаём цепочку MKCOL (с дедупликацией параллельных вызовов) и повторяем.
-  async function ensureDirs(key) {
+  async function ensureDirs(key: string): Promise<void> {
     const parts = (prefix + key).split("/").slice(0, -1)
     let path = ""
     for (const part of parts) {
@@ -292,14 +336,14 @@ export function webdavStore(env, fetcher = fetch) {
     provider: isKoofr ? "koofr" : "webdav",
     endpoint: base,
 
-    async get(key) {
+    async get(key: string) {
       const response = await call("GET", urlFor(key))
       if (response.status === 404) return null
       if (!response.ok) throw new Error("WebDAV GET " + response.status)
       return response.arrayBuffer()
     },
 
-    async put(key, bytes) {
+    async put(key: string, bytes: Bytes) {
       let response = await call("PUT", urlFor(key), bytes)
       if (response.status === 409 || response.status === 404) {
         await ensureDirs(key)
@@ -308,14 +352,14 @@ export function webdavStore(env, fetcher = fetch) {
       if (!response.ok) throw new Error("WebDAV PUT " + response.status)
     },
 
-    async has(key) {
+    async has(key: string) {
       const response = await call("HEAD", urlFor(key))
       if (response.status === 404) return false
       if (!response.ok) throw new Error("WebDAV HEAD " + response.status)
       return true
     },
 
-    async delete(key) {
+    async delete(key: string) {
       const response = await call("DELETE", urlFor(key))
       if (!response.ok && response.status !== 404) {
         throw new Error("WebDAV DELETE " + response.status)
@@ -379,36 +423,36 @@ export function webdavStore(env, fetcher = fetch) {
 
 // ───────────────────────── primary: KV / R2 ─────────────────────────
 
-export function bindingStore(binding) {
+export function bindingStore(binding: KVNamespace | R2Bucket): BlobStore {
   return {
     name: "primary",
 
-    async get(key) {
-      const value = await binding.get(key, "arrayBuffer")
-        .catch(() => binding.get(key))
+    async get(key: string) {
+      const value = await (binding as KVNamespace).get(key, "arrayBuffer")
+        .catch(() => (binding as R2Bucket).get(key))
       if (!value) return null
       if (value instanceof ArrayBuffer) return value
-      if (typeof value.arrayBuffer === "function") {
-        return value.arrayBuffer()
+      if (typeof (value as R2ObjectBody).arrayBuffer === "function") {
+        return (value as R2ObjectBody).arrayBuffer()
       }
       return null
     },
 
-    async put(key, bytes) {
+    async put(key: string, bytes: Bytes) {
       try {
-        await binding.put(key, bytes, {
+        await binding.put(key, bytes as Uint8Array, {
           httpMetadata: { contentType: "application/octet-stream" }
         })
       } catch {
-        await binding.put(key, bytes)
+        await binding.put(key, bytes as Uint8Array)
       }
     },
 
-    async has(key) {
+    async has(key: string) {
       return (await this.get(key)) !== null
     },
 
-    async delete(key) {
+    async delete(key: string) {
       await binding.delete(key)
     }
   }
@@ -416,9 +460,12 @@ export function bindingStore(binding) {
 
 // ───────────────────────── сборка из окружения ─────────────────────────
 
-const BUILDERS = { s3: s3Store, webdav: webdavStore }
+const BUILDERS: Record<string, (env: Env, fetcher: Fetcher) => BlobStore> =
+  { s3: s3Store, webdav: webdavStore }
 
-function external(env, role, fetcher) {
+function external(
+  env: Env, role: "BLOB_BULK" | "BLOB_MIRROR" | "BLOB_PRIMARY", fetcher: Fetcher
+): BlobStore | null {
   const choice = String(env[role] || "").toLowerCase()
   if (!choice) return null
   const build = BUILDERS[choice]
@@ -428,62 +475,89 @@ function external(env, role, fetcher) {
 
 // Порог для bulk: мелкие объекты (заметки, манифест) остаются
 // в primary — там они читаются быстрее всего.
-export function isBulkKind(kind) {
+export function isBulkKind(kind: string | undefined): boolean {
   return kind === "attachment"
 }
 
 // Заметки и манифесты в D1: 100 000 записей строк в сутки против
 // 1 000 записей KV. Предел строки 2 МБ: крупнее уйдёт в запасное место.
-function d1Store(db) {
-  let ready
+function d1Store(db: D1Database): BlobStore {
+  let ready: Promise<D1Result> | undefined
   const table = () => ready ??= db.prepare(
     "CREATE TABLE IF NOT EXISTS blobs (key TEXT PRIMARY KEY, data BLOB NOT NULL)"
   ).run().catch(error => { ready = undefined; throw error })
-  const query = async (sql, ...args) => {
+  const query = async (
+    sql: string, ...args: unknown[]
+  ): Promise<D1PreparedStatement> => {
     await table()
     return db.prepare(sql).bind(...args)
   }
   return {
     name: "d1",
-    async get(key) {
+    async get(key: string) {
       const row = await (await query(
-        "SELECT data FROM blobs WHERE key = ?", key)).first()
+        "SELECT data FROM blobs WHERE key = ?", key)).first<{ data: ArrayBuffer }>()
       return row ? new Uint8Array(row.data) : null
     },
-    async has(key) {
+    async has(key: string) {
       const row = await (await query(
         "SELECT 1 AS present FROM blobs WHERE key = ?", key)).first()
       return Boolean(row)
     },
-    async put(key, bytes) {
+    async put(key: string, bytes: Bytes) {
       if (bytes.byteLength > 1_900_000) throw new Error("Объект велик для D1.")
       await (await query(
         "INSERT OR REPLACE INTO blobs (key, data) VALUES (?, ?)",
-        key, bytes.slice().buffer)).run()
+        key, (bytes as Uint8Array).slice().buffer)).run()
     },
-    async delete(key) {
+    async delete(key: string) {
       await (await query("DELETE FROM blobs WHERE key = ?", key)).run()
     }
   }
 }
 
-export function createBlobStore(env, fetcher = fetch) {
+export interface BlobStoreSet {
+  describe(): { primary: string; bulk: string | null; mirror: string | null }
+  get(
+    key: string, kind?: string,
+    verify?: (bytes: Bytes) => Promise<boolean>
+  ): Promise<{ bytes: Bytes | null; from: string | null; failedIntegrity: boolean }>
+  put(
+    key: string, bytes: Bytes, kind?: string
+  ): Promise<{ mirrorOk: boolean; wrote: string; spilled: boolean }>
+  deleteDetailed(key: string): Promise<{
+    ok: boolean
+    failed: { store: string; message: string }[]
+  }>
+  delete(key: string): Promise<void>
+  syncMirror(
+    entries: { key: string; kind: string; sha: string }[],
+    verifyFor: (sha: string) => (bytes: Bytes) => Promise<boolean>
+  ): Promise<{
+    enabled: boolean; copied: number; present: number
+    failed: number; firstError: string | null
+  }>
+}
+
+export function createBlobStore(
+  env: Env, fetcher: Fetcher = fetch
+): BlobStoreSet {
   const primary = bindingStore(env.VAULT)
   const bulk = external(env, "BLOB_BULK", fetcher)
   const mirror = external(env, "BLOB_MIRROR", fetcher)
   const externalPrimary = external(env, "BLOB_PRIMARY", fetcher)
   const d1 = env.NOTES_DB === "d1" && env.DB ? d1Store(env.DB) : null
   const notesStore = externalPrimary || primary
-  const storeFor = kind =>
+  const storeFor = (kind: string | undefined): BlobStore =>
     d1 && (kind === "note" || kind === "manifest") ? d1 : notesStore
 
   // Порядок чтения: где объект должен лежать по правилам, затем
   // всё остальное. Так старые объекты (до включения bulk) находятся.
-  function readOrder(kind) {
-    const order = isBulkKind(kind) && bulk
+  function readOrder(kind: string | undefined): BlobStore[] {
+    const order: (BlobStore | null)[] = isBulkKind(kind) && bulk
       ? [bulk, primary, mirror]
       : [storeFor(kind), d1, notesStore, primary, bulk, mirror]
-    return [...new Set(order.filter(Boolean))]
+    return [...new Set(order.filter((s): s is BlobStore => Boolean(s)))]
   }
 
   return {
@@ -498,8 +572,8 @@ export function createBlobStore(env, fetcher = fetch) {
 
     // verify(bytes) → boolean: проверка SHA-256 из D1. Повреждённая
     // или отсутствующая реплика не останавливает чтение.
-    async get(key, kind, verify) {
-      let last = null
+    async get(key: string, kind?: string, verify?: (bytes: Bytes) => Promise<boolean>) {
+      let last: string | null = null
       for (const store of readOrder(kind)) {
         try {
           const bytes = await store.get(key)
@@ -524,10 +598,10 @@ export function createBlobStore(env, fetcher = fetch) {
     // синхронизация не вставала целиком: чтение и так проверяет все
     // хранилища по очереди. Копия в primary при этом отсутствует,
     // пока объект не перезапишут.
-    async put(key, bytes, kind) {
+    async put(key: string, bytes: Bytes, kind?: string) {
       const main = isBulkKind(kind) && bulk ? bulk : storeFor(kind)
-      let wrote = null
-      let mainError = null
+      let wrote: BlobStore | null = null
+      let mainError: unknown = null
       // Зеркало пишем параллельно с основным, а не после него:
       // последовательный PUT в Koofr удваивал время каждой заметки.
       const mirrorPromise = mirror && mirror.name !== main.name
@@ -538,7 +612,7 @@ export function createBlobStore(env, fetcher = fetch) {
         wrote = main
       } catch (error) {
         mainError = error
-        for (const fallback of [bulk, mirror, notesStore, primary]) {
+        for (const fallback of [bulk, mirror, notesStore, primary] as (BlobStore | null)[]) {
           if (!fallback || fallback === main) continue
           if (wrote && fallback.name === wrote.name) continue
           try {
@@ -555,21 +629,21 @@ export function createBlobStore(env, fetcher = fetch) {
       } else if (mirror && mirror.name !== wrote.name) {
         try { await mirror.put(key, bytes) } catch { mirrorOk = false }
       }
-      return { mirrorOk, wrote: wrote.name, spilled: wrote !== main }
+      return { mirrorOk, wrote: wrote!.name, spilled: wrote !== main }
     },
 
     // Удаление с отчётом: сборка мусора должна знать, какое
     // хранилище отказало, чтобы вернуть объект в реестр и
     // повторить позже, а не потерять сироту навсегда.
-    async deleteDetailed(key) {
+    async deleteDetailed(key: string) {
       // bulk/mirror/primary могут быть одним провайдером (Koofr):
       // удаляем по одному разу на провайдера и параллельно, иначе
       // сборка мусора тысяч объектов идёт по два DELETE в Koofr
       // на каждый объект строго последовательно.
       const stores = [...new Map(
         [d1, primary, bulk, mirror, externalPrimary]
-          .filter(Boolean)
-          .map(store => [store.name, store])
+          .filter((s): s is BlobStore => Boolean(s))
+          .map(store => [store.name, store] as const)
       ).values()]
       const results = await Promise.all(stores.map(async store => {
         try {
@@ -578,24 +652,29 @@ export function createBlobStore(env, fetcher = fetch) {
         } catch (error) {
           return {
             store: store.name,
-            message: String(error?.message || error).slice(0, 160)
+            message: String((error as Error)?.message || error).slice(0, 160)
           }
         }
       }))
-      const failed = results.filter(Boolean)
+      const failed = results.filter(
+        (r): r is { store: string; message: string } => Boolean(r))
       return { ok: failed.length === 0, failed }
     },
 
-    async delete(key) {
+    async delete(key: string) {
       await this.deleteDetailed(key)
     },
 
     // Догнать зеркало: копирует только то, чего в нём нет.
-    async syncMirror(entries, verifyFor) {
+    async syncMirror(
+      entries: { key: string; kind: string; sha: string }[],
+      verifyFor: (sha: string) => (bytes: Bytes) => Promise<boolean>
+    ) {
       if (!mirror) {
         return { enabled: false, copied: 0, present: 0, failed: 0, firstError: null }
       }
-      let copied = 0, present = 0, failed = 0, firstError = null
+      let copied = 0, present = 0, failed = 0
+      let firstError: string | null = null
       let next = 0
       const worker = async () => {
         while (next < entries.length) {
@@ -624,7 +703,7 @@ export function createBlobStore(env, fetcher = fetch) {
           } catch (error) {
             failed++
             if (!firstError) {
-              firstError = String(error?.message || error).slice(0, 160)
+              firstError = String((error as Error)?.message || error).slice(0, 160)
             }
           }
         }

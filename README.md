@@ -137,7 +137,7 @@ HTTPS или localhost (Web Crypto и Service Worker).
 
 Заголовки безопасности берутся из `public/_headers`.
 Cloudflare раздаёт приложение и хранит зашифрованные объекты
-через Pages Functions (`worker/index.js`), D1 и KV/R2:
+через Pages Functions (`worker/index.ts`), D1 и KV/R2:
 открытый текст заметок на сервер не отправляется.
 
 ## Docker

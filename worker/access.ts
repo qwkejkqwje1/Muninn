@@ -12,22 +12,24 @@ export const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000
 const TOUCH_AFTER_MS = 60 * 60 * 1000
 export const TOKEN_PREFIX = "mdt_"
 
+import type { Access, Env } from "./env.js"
+
 const encoder = new TextEncoder()
 
-export async function sha256Hex(text) {
+export async function sha256Hex(text: string): Promise<string> {
   const hash = new Uint8Array(
     await crypto.subtle.digest("SHA-256", encoder.encode(text)))
   return Array.from(hash).map(b => b.toString(16).padStart(2, "0")).join("")
 }
 
-export function newToken() {
+export function newToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32))
   const text = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
   return TOKEN_PREFIX + text
 }
 
-export function bearer(request) {
+export function bearer(request: Request): string | null {
   const header = request.headers.get("Authorization")
   if (!header?.startsWith("Bearer ")) return null
   const value = header.slice(7)
@@ -35,7 +37,16 @@ export function bearer(request) {
 }
 
 // → { scope, deviceId } | null. Главный ключ проверяет вызывающий.
-export async function authenticateDevice(request, env, now = Date.now()) {
+interface DeviceTokenRow {
+  device_id: string
+  scope: "full" | "inbox"
+  last_used: number
+  expires_at: number
+}
+
+export async function authenticateDevice(
+  request: Request, env: Env, now: number = Date.now()
+): Promise<Access | null> {
   const provided = bearer(request)
   if (!provided || !provided.startsWith(TOKEN_PREFIX)) return null
 
@@ -43,7 +54,7 @@ export async function authenticateDevice(request, env, now = Date.now()) {
   const row = await env.DB.prepare(
     "SELECT device_id, scope, last_used, expires_at " +
     "FROM device_tokens WHERE token_hash = ?"
-  ).bind(hash).first()
+  ).bind(hash).first<DeviceTokenRow>()
 
   if (!row) return null
 
@@ -71,7 +82,11 @@ export async function authenticateDevice(request, env, now = Date.now()) {
 
 // Выдача токена. Прежний токен этого устройства и области
 // заменяется: одно устройство — один действующий токен.
-export async function issueDeviceToken(env, { deviceId, name, scope }, now = Date.now()) {
+export async function issueDeviceToken(
+  env: Env,
+  { deviceId, name, scope }: { deviceId: string; name: string; scope: "full" | "inbox" },
+  now: number = Date.now()
+): Promise<{ token: string; expiresAt: number }> {
   const token = newToken()
   const hash = await sha256Hex(token)
 
@@ -95,7 +110,7 @@ export async function issueDeviceToken(env, { deviceId, name, scope }, now = Dat
   return { token, expiresAt: now + TOKEN_TTL_MS }
 }
 
-export async function revokeDeviceTokens(env, deviceId) {
+export async function revokeDeviceTokens(env: Env, deviceId: string): Promise<void> {
   await env.DB.prepare(
     "DELETE FROM device_tokens WHERE device_id = ?"
   ).bind(deviceId).run()
@@ -107,7 +122,7 @@ export async function revokeDeviceTokens(env, deviceId) {
 // не нужна. В базе только SHA-256 токена, TTL 90 дней скользящий.
 export const WIDGET_TOKEN_PREFIX = "mwt_"
 
-export async function ensureWidgetTables(env) {
+export async function ensureWidgetTables(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE TABLE IF NOT EXISTS widget_tokens (" +
     "token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, " +
@@ -121,7 +136,7 @@ export async function ensureWidgetTables(env) {
   ).run()
 }
 
-function newWidgetToken() {
+function newWidgetToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32))
   const text = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
@@ -130,7 +145,9 @@ function newWidgetToken() {
 
 // Выпуск/перевыпуск: прежний токен виджета умирает сразу,
 // действует ровно один.
-export async function issueWidgetToken(env, now = Date.now()) {
+export async function issueWidgetToken(
+  env: Env, now: number = Date.now()
+): Promise<{ token: string; expiresAt: number }> {
   await ensureWidgetTables(env)
   const token = newWidgetToken()
   const hash = await sha256Hex(token)
@@ -144,14 +161,16 @@ export async function issueWidgetToken(env, now = Date.now()) {
 
 // Отзыв: токен и фид удаляются вместе — отключённый виджет не
 // должен оставлять на сервере даже шифротекст задач.
-export async function revokeWidgetToken(env) {
+export async function revokeWidgetToken(env: Env): Promise<void> {
   await ensureWidgetTables(env)
   await env.DB.prepare("DELETE FROM widget_tokens").run()
   await env.DB.prepare("DELETE FROM widget_feed").run()
 }
 
 // → { scope: "widget", deviceId: null } | null
-export async function authenticateWidget(request, env, now = Date.now()) {
+export async function authenticateWidget(
+  request: Request, env: Env, now: number = Date.now()
+): Promise<Access | null> {
   const provided = bearer(request)
   if (!provided || !provided.startsWith(WIDGET_TOKEN_PREFIX)) return null
 
@@ -159,7 +178,7 @@ export async function authenticateWidget(request, env, now = Date.now()) {
   const hash = await sha256Hex(provided)
   const row = await env.DB.prepare(
     "SELECT last_used, expires_at FROM widget_tokens WHERE token_hash = ?"
-  ).bind(hash).first()
+  ).bind(hash).first<{ last_used: number; expires_at: number }>()
   if (!row) return null
 
   if (Number(row.expires_at) <= now) {
@@ -179,7 +198,18 @@ export async function authenticateWidget(request, env, now = Date.now()) {
   return { scope: "widget", deviceId: null }
 }
 
-export async function putWidgetFeed(env, { generation, updatedAt, payload }) {
+export interface WidgetFeed {
+  v: 1
+  generation: number
+  updatedAt: number
+  payload: string
+}
+
+export async function putWidgetFeed(
+  env: Env,
+  { generation, updatedAt, payload }:
+    { generation: number; updatedAt: number; payload: string }
+): Promise<void> {
   await ensureWidgetTables(env)
   await env.DB.prepare(
     "INSERT INTO widget_feed (id, generation, updated_at, payload) " +
@@ -189,11 +219,11 @@ export async function putWidgetFeed(env, { generation, updatedAt, payload }) {
   ).bind(generation, updatedAt, payload).run()
 }
 
-export async function getWidgetFeed(env) {
+export async function getWidgetFeed(env: Env): Promise<WidgetFeed | null> {
   await ensureWidgetTables(env)
   const row = await env.DB.prepare(
     "SELECT generation, updated_at, payload FROM widget_feed WHERE id = 1"
-  ).first()
+  ).first<{ generation: number; updated_at: number; payload: string }>()
   if (!row) return null
   return {
     v: 1,

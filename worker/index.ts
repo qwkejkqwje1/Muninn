@@ -1,4 +1,6 @@
 import { linkPreview } from "./link-preview.js"
+import type { Access, Bytes, Env } from "./env.js"
+import type { BlobStoreSet } from "./blobstore.js"
 import { createBlobStore, webdavStore } from "./blobstore.js"
 import {
   authenticateDevice, authenticateWidget, getWidgetFeed,
@@ -18,7 +20,10 @@ const UUID_PATTERN =
 const BASE64_PATTERN =
   /^[A-Za-z0-9+/]+={0,2}$/
 
-function json(data, status = 200, additional = {}) {
+function json(
+  data: unknown, status: number = 200,
+  additional: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(data), {
     status,
 
@@ -34,7 +39,7 @@ function json(data, status = 200, additional = {}) {
   })
 }
 
-function failure(status, code, message) {
+function failure(status: number, code: string, message: string): Response {
   return json({
     ok: false,
     code,
@@ -42,13 +47,14 @@ function failure(status, code, message) {
   }, status)
 }
 
-async function digest(bytes) {
+async function digest(bytes: BufferSource): Promise<Uint8Array> {
   return new Uint8Array(
     await crypto.subtle.digest("SHA-256", bytes)
   )
 }
 
-async function sha256(bytes) {
+async function sha256(bytes: Bytes): Promise<string> {
+  bytes = bytes as Uint8Array
   const hash = await digest(bytes)
 
   return Array.from(hash)
@@ -56,7 +62,7 @@ async function sha256(bytes) {
     .join("")
 }
 
-async function authorized(request, env) {
+async function authorized(request: Request, env: Env): Promise<boolean> {
   const header = request.headers.get("Authorization")
 
   if (!header?.startsWith("Bearer ")) {
@@ -90,7 +96,7 @@ async function authorized(request, env) {
   )
 }
 
-function hasExactKeys(value, allowed) {
+function hasExactKeys(value: unknown, allowed: string[]): value is Record<string, unknown> {
   if (
     !value ||
     typeof value !== "object" ||
@@ -107,7 +113,7 @@ function hasExactKeys(value, allowed) {
   )
 }
 
-function validBase64(value, maxLength) {
+function validBase64(value: unknown, maxLength: number): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
@@ -117,7 +123,12 @@ function validBase64(value, maxLength) {
   )
 }
 
-function validBox(box, wrappedKey = false) {
+interface CryptoBox {
+  iv: string
+  cipher: string
+}
+
+function validBox(box: unknown, wrappedKey: boolean = false): box is CryptoBox {
   if (!hasExactKeys(box, ["iv", "cipher"])) {
     return false
   }
@@ -152,7 +163,19 @@ function validBox(box, wrappedKey = false) {
   return box.cipher.length >= 24
 }
 
-function validEnvelope(value) {
+interface Envelope {
+  format: string
+  vaultId: string
+  revision: number
+  kdf: string
+  iterations: number
+  salt: string
+  passwordBox: CryptoBox
+  recoveryBox: CryptoBox
+  dataBox: CryptoBox
+}
+
+function validEnvelope(value: unknown): value is Envelope {
   if (
     !hasExactKeys(value, [
       "format",
@@ -181,9 +204,9 @@ function validEnvelope(value) {
   }
 
   if (
-    !Number.isSafeInteger(value.revision) ||
-    value.revision < 1 ||
-    value.revision > 1000000000
+    !Number.isSafeInteger(value.revision as number) ||
+    (value.revision as number) < 1 ||
+    (value.revision as number) > 1000000000
   ) {
     return false
   }
@@ -218,16 +241,21 @@ function validEnvelope(value) {
 // Хранилище шифротекста: primary (биндинг VAULT — Workers KV или R2)
 // плюс необязательные bulk и mirror на S3/WebDAV (см. blobstore.js).
 // Формат объектов и клиента от выбора не зависят.
-function store(env) {
+function store(env: Env): BlobStoreSet {
   return createBlobStore(env)
 }
 
-async function vaultGet(env, key, kind, verify) {
+async function vaultGet(
+  env: Env, key: string, kind?: string,
+  verify?: (bytes: Bytes) => Promise<boolean>
+): Promise<Bytes | null> {
   const found = await store(env).get(key, kind, verify)
   return found.bytes
 }
 
-async function vaultPut(env, key, bytes, kind) {
+async function vaultPut(
+  env: Env, key: string, bytes: Bytes, kind?: string
+): Promise<{ mirrorOk: boolean; wrote: string; spilled: boolean }> {
   const result = await store(env).put(key, bytes, kind)
   await countUsage(env, result?.wrote || "other")
   return result
@@ -237,7 +265,7 @@ async function vaultPut(env, key, bytes, kind) {
 const USAGE_TABLE = "CREATE TABLE IF NOT EXISTS usage_daily " +
   "(day TEXT, store TEXT, writes INTEGER, PRIMARY KEY (day, store))"
 
-async function countUsage(env, name) {
+async function countUsage(env: Env, name: string): Promise<void> {
   try {
     await env.DB.prepare(USAGE_TABLE).run()
     await env.DB.prepare(
@@ -247,7 +275,7 @@ async function countUsage(env, name) {
   } catch { /* счётчик не должен ломать запись */ }
 }
 
-async function getUsage(env) {
+async function getUsage(env: Env): Promise<Response> {
   await env.DB.prepare(USAGE_TABLE).run()
   const { results } = await env.DB.prepare(
     "SELECT store, writes FROM usage_daily WHERE day = ?"
@@ -255,11 +283,21 @@ async function getUsage(env) {
   return json({ ok: true, usage: results ?? [] })
 }
 
-async function vaultDelete(env, key) {
+async function vaultDelete(env: Env, key: string): Promise<void> {
   await store(env).delete(key)
 }
 
-async function latestSnapshot(env) {
+interface SnapshotRow {
+  snapshot_id: string
+  vault_id: string
+  revision: number
+  object_key: string
+  encrypted_size: number
+  content_sha256: string
+  created_at: number
+}
+
+async function latestSnapshot(env: Env): Promise<SnapshotRow | null> {
   return env.DB.prepare(`
     SELECT
       snapshot_id,
@@ -272,10 +310,10 @@ async function latestSnapshot(env) {
     FROM cloud_snapshots
     ORDER BY sequence DESC
     LIMIT 1
-  `).first()
+  `).first<SnapshotRow>()
 }
 
-async function getVault(env) {
+async function getVault(env: Env): Promise<Response> {
   const current = await latestSnapshot(env)
 
   if (!current) {
@@ -307,8 +345,8 @@ async function getVault(env) {
     )
   }
 
-  const envelope = JSON.parse(
-    new TextDecoder().decode(bytes)
+  const envelope: unknown = JSON.parse(
+    new TextDecoder().decode(bytes as Uint8Array)
   )
 
   if (!validEnvelope(envelope)) {
@@ -328,7 +366,7 @@ async function getVault(env) {
   })
 }
 
-async function getHead(env) {
+async function getHead(env: Env): Promise<Response> {
   const current = await latestSnapshot(env)
 
   return json({
@@ -346,7 +384,7 @@ async function getHead(env) {
   })
 }
 
-async function readLimitedBody(request) {
+async function readLimitedBody(request: Request): Promise<Uint8Array> {
   const length = Number(
     request.headers.get("Content-Length")
   )
@@ -361,7 +399,7 @@ async function readLimitedBody(request) {
 
   const reader = request.body.getReader()
 
-  const chunks = []
+  const chunks: Uint8Array[] = []
 
   let size = 0
 
@@ -396,7 +434,7 @@ async function readLimitedBody(request) {
   return result
 }
 
-async function saveVault(request, env) {
+async function saveVault(request: Request, env: Env): Promise<Response> {
   const contentType =
     request.headers.get("Content-Type") || ""
 
@@ -424,8 +462,8 @@ async function saveVault(request, env) {
     )
   }
 
-  let bytes
-  let envelope
+  let bytes: Uint8Array
+  let envelope: unknown
 
   try {
     bytes = await readLimitedBody(request)
@@ -506,7 +544,7 @@ async function saveVault(request, env) {
 
   await vaultPut(env, objectKey, storedBytes)
 
-  let result
+  let result: D1Result
 
   try {
     result = await env.DB.prepare(`
@@ -576,8 +614,8 @@ async function saveVault(request, env) {
 }
 
 
-let storageStatsCache = null
-async function getStorageStats(env) {
+let storageStatsCache: { at: number; body: unknown } | null = null
+async function getStorageStats(env: Env): Promise<Response> {
   // Статистика сканирует все объекты; без кэша частые вызовы
   // съедают бесплатный лимит чтений D1 (5 млн строк/сутки).
   if (storageStatsCache && Date.now() - storageStatsCache.at < 300000) {
@@ -588,7 +626,9 @@ async function getStorageStats(env) {
       COALESCE(SUM(encrypted_size),0) AS accounted_bytes,
       COALESCE((SELECT encrypted_size FROM cloud_snapshots
         ORDER BY sequence DESC LIMIT 1),0) AS active_bytes
-    FROM cloud_snapshots`).first()
+    FROM cloud_snapshots`).first<{
+      object_count: number; accounted_bytes: number; active_bytes: number
+    }>()
   const v1Accounted = Number(row?.accounted_bytes ?? 0)
   const v1Active = Number(row?.active_bytes ?? 0)
   const v1Count = Number(row?.object_count ?? 0)
@@ -596,7 +636,8 @@ async function getStorageStats(env) {
   const byKind = await env.DB.prepare(
     "SELECT kind, COUNT(*) AS c, COALESCE(SUM(encrypted_size),0) AS b " +
     "FROM cloud_objects GROUP BY kind"
-  ).all().catch(() => ({ results: [] }))
+  ).all<{ kind: string; c: number; b: number }>()
+    .catch(() => ({ results: [] as { kind: string; c: number; b: number }[] }))
 
   let v2Bytes = 0
   let v2Count = 0
@@ -639,10 +680,11 @@ async function getStorageStats(env) {
 
 // История v1: текущий снимок + два предыдущих. Старые объекты
 // удаляются только после подтверждённой записи нового снимка.
-async function pruneHistory(env, keep = 3) {
+async function pruneHistory(env: Env, keep: number = 3): Promise<void> {
   const { results } = await env.DB.prepare(`
     SELECT snapshot_id, object_key FROM cloud_snapshots
-    ORDER BY sequence DESC LIMIT -1 OFFSET ?`).bind(keep).all()
+    ORDER BY sequence DESC LIMIT -1 OFFSET ?`).bind(keep)
+    .all<{ snapshot_id: string; object_key: string }>()
   for (const row of results ?? []) {
     await vaultDelete(env, row.object_key).catch(() => {})
     await env.DB.prepare(
@@ -655,10 +697,10 @@ async function pruneHistory(env, keep = 3) {
 const OBJECT_ID = /^[A-Za-z0-9-]{1,80}$/
 const KINDS = ["header","manifest","note","attachment"]
 
-async function getHead2(env) {
+async function getHead2(env: Env): Promise<Response> {
   const row = await env.DB.prepare(
     "SELECT manifest_id, generation, saved_at FROM cloud_head WHERE id = 1"
-  ).first()
+  ).first<{ manifest_id: string; generation: number; saved_at: number }>()
   return json({ ok: true, exists: Boolean(row),
     manifestId: row?.manifest_id ?? null,
     generation: row?.generation ?? null,
@@ -670,14 +712,16 @@ async function getHead2(env) {
 // обслуживаются с ближайшего Edge-узла за ~10 мс вместо 300–600 мс
 // WebDAV-запроса до Koofr. В кэш попадает только шифротекст, доступ
 // к ручке всё равно закрыт проверкой токена в api().
-function edgeCacheRequest(id, checksum) {
+function edgeCacheRequest(id: string, checksum: string): Request {
   return new Request(
     `https://muninn-edge-cache.internal/v2/objects/${encodeURIComponent(id)}/${encodeURIComponent(checksum)}`,
     { method: "GET" }
   )
 }
 
-async function edgeCacheGet(id, checksum) {
+async function edgeCacheGet(
+  id: string, checksum: string
+): Promise<ArrayBuffer | null> {
   try {
     if (typeof caches === "undefined" || !caches.default) return null
     const hit = await caches.default.match(edgeCacheRequest(id, checksum))
@@ -687,10 +731,13 @@ async function edgeCacheGet(id, checksum) {
   }
 }
 
-function edgeCachePut(ctx, id, checksum, bytes) {
+function edgeCachePut(
+  ctx: ExecutionContext | null | undefined,
+  id: string, checksum: string, bytes: Bytes
+): void {
   try {
     if (typeof caches === "undefined" || !caches.default) return
-    const resp = new Response(bytes.slice(0), {
+    const resp = new Response((bytes as Uint8Array).slice(0) as BodyInit, {
       headers: {
         "Content-Type": "application/octet-stream",
         "Cache-Control": "public, max-age=31536000, immutable"
@@ -705,18 +752,21 @@ function edgeCachePut(ctx, id, checksum, bytes) {
   }
 }
 
-async function putObject(request, env, id, ctx) {
+async function putObject(
+  request: Request, env: Env, id: string,
+  ctx?: ExecutionContext | null
+): Promise<Response> {
   const kind = request.headers.get("X-Muninn-Kind") || ""
   if (!OBJECT_ID.test(id) || !KINDS.includes(kind))
     return failure(400, "INVALID_OBJECT", "Некорректный объект.")
-  let bytes
+  let bytes: Uint8Array
   try { bytes = await readLimitedBody(request) }
   catch { return failure(413, "TOO_LARGE", "Объект слишком большой.") }
   const checksum = await sha256(bytes)
   const dedup = request.headers.get("X-Muninn-Dedup") === "1"
   const existing = await env.DB.prepare(
     "SELECT content_sha256 FROM cloud_objects WHERE object_id = ?"
-  ).bind(id).first()
+  ).bind(id).first<{ content_sha256: string }>()
   if (existing && kind !== "header") {
     if (dedup) {
       await env.DB.prepare(
@@ -745,7 +795,7 @@ async function putObject(request, env, id, ctx) {
       // голого 500 (например, дневной лимит записей KV).
       return failure(503, "STORAGE_WRITE_FAILED",
         "Хранилище отказало в записи: " +
-        String(error?.message || error).slice(0, 160))
+        String((error as Error)?.message || error).slice(0, 160))
     }
     await env.DB.prepare(`INSERT INTO cloud_objects
       (object_id, kind, encrypted_size, content_sha256, created_at)
@@ -768,14 +818,18 @@ async function putObject(request, env, id, ctx) {
   return json({ ok: true, objectId: id, size: bytes.byteLength }, 201)
 }
 
-async function getObject(request, env, id, ctx) {
+async function getObject(
+  request: Request, env: Env, id: string,
+  ctx?: ExecutionContext | null
+): Promise<Response> {
   if (!OBJECT_ID.test(id))
     return failure(400, "INVALID_OBJECT", "Некорректный объект.")
   if (id === "header") {
-    let head = null
+    let head: { header: string | null } | null = null
     try {
       head = await env.DB.prepare(
-        "SELECT header FROM cloud_head WHERE id = 1").first()
+        "SELECT header FROM cloud_head WHERE id = 1")
+        .first<{ header: string | null }>()
     } catch {}
     if (head?.header) return new Response(head.header, {
       headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" }
@@ -783,7 +837,7 @@ async function getObject(request, env, id, ctx) {
   }
   const row = await env.DB.prepare(
     "SELECT kind, content_sha256 FROM cloud_objects WHERE object_id = ?"
-  ).bind(id).first()
+  ).bind(id).first<{ kind: string; content_sha256: string }>()
   if (!row) return failure(404, "NOT_FOUND", "Объект не найден.")
 
   const immutable = row.kind !== "header"
@@ -798,7 +852,7 @@ async function getObject(request, env, id, ctx) {
     })
   }
 
-  let bytes = null
+  let bytes: Bytes | null = null
   let cacheState = "BYPASS"
   if (immutable) {
     bytes = await edgeCacheGet(id, row.content_sha256)
@@ -820,7 +874,7 @@ async function getObject(request, env, id, ctx) {
     }
   }
 
-  return new Response(bytes, { headers: {
+  return new Response(bytes as BodyInit, { headers: {
     "Content-Type": "application/octet-stream",
     "Cache-Control": immutable
       ? "private, max-age=31536000, immutable"
@@ -830,8 +884,8 @@ async function getObject(request, env, id, ctx) {
   }})
 }
 
-async function checkObjectsExist(request, env) {
-  let body
+async function checkObjectsExist(request: Request, env: Env): Promise<Response> {
+  let body: { ids?: unknown } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
@@ -840,20 +894,21 @@ async function checkObjectsExist(request, env) {
     return failure(400, "INVALID_IDS", "Ожидается массив ids (до 500 элементов).")
   }
   const valid = [...new Set(
-    rawIds.filter(id => typeof id === "string" && OBJECT_ID.test(id))
+    rawIds.filter((id): id is string =>
+      typeof id === "string" && OBJECT_ID.test(id))
   )]
   if (!valid.length) return json({ present: [] })
 
   // D1 ограничивает число bind-параметров на один запрос (~100),
   // поэтому проверяем чанками по 80 ID за один round-trip.
-  const present = []
+  const present: string[] = []
   const CHUNK = 80
   for (let i = 0; i < valid.length; i += CHUNK) {
     const slice = valid.slice(i, i + CHUNK)
     const placeholders = slice.map(() => "?").join(",")
     const { results } = await env.DB.prepare(
       `SELECT object_id FROM cloud_objects WHERE object_id IN (${placeholders})`
-    ).bind(...slice).all()
+    ).bind(...slice).all<{ object_id: string }>()
     await env.DB.prepare(
       `UPDATE cloud_objects SET created_at = ? WHERE object_id IN (${placeholders}) AND created_at < ?`
     ).bind(Date.now(), ...slice, Date.now() - 300000).run()
@@ -864,7 +919,7 @@ async function checkObjectsExist(request, env) {
   return json({ present })
 }
 
-async function testBackendConnection(env) {
+async function testBackendConnection(env: Env): Promise<Response> {
   if (!env.WEBDAV_URL || !env.WEBDAV_USER || !env.WEBDAV_PASSWORD) {
     return json({
       ok: false,
@@ -875,7 +930,7 @@ async function testBackendConnection(env) {
     })
   }
   try {
-    const result = await webdavStore(env).probe()
+    const result = await webdavStore(env).probe!()
     return json(result)
   } catch (err) {
     return json({
@@ -883,21 +938,21 @@ async function testBackendConnection(env) {
       provider: String(env.WEBDAV_URL).includes("app.koofr.net") ? "koofr" : "webdav",
       latencyMs: 0,
       status: 0,
-      message: "Ошибка соединения WebDAV: " + String(err?.message || err).slice(0, 180)
+      message: "Ошибка соединения WebDAV: " + String((err as Error)?.message || err).slice(0, 180)
     })
   }
 }
 
 // Старые манифесты быстро заполнили бы 500 МБ D1: оставляем
 // несколько последних. По 3 за раз из-за лимита подзапросов.
-async function pruneManifests(env, currentId) {
+async function pruneManifests(env: Env, currentId: string): Promise<void> {
   if (env.NOTES_DB !== "d1") return
   try {
     const { results } = await env.DB.prepare(
       "SELECT object_id FROM cloud_objects WHERE kind = 'manifest' " +
       "AND object_id != ? AND created_at < ? " +
       "ORDER BY created_at DESC LIMIT 3 OFFSET 5"
-    ).bind(currentId, Date.now() - 600000).all()
+    ).bind(currentId, Date.now() - 600000).all<{ object_id: string }>()
     for (const { object_id } of results ?? []) {
       await vaultDelete(env, "objects/" + object_id)
       await env.DB.prepare("DELETE FROM cloud_objects WHERE object_id = ?")
@@ -913,18 +968,22 @@ async function pruneManifests(env, currentId) {
 // durable_objects с script_name (env.SIGNAL — namespace DO) или
 // service binding (env.SIGNAL.fetch, помечаем запросы внутренним
 // заголовком — прямой fetch signal-воркера без него получает 404).
-function signalFetch(env, path, init = {}) {
-  const binding = env.SIGNAL
+function signalFetch(
+  env: Env, path: string, init: RequestInit = {}
+): Promise<Response> | null {
+  const binding = env.SIGNAL as
+    (Partial<DurableObjectNamespace> & Partial<Fetcher>) | undefined
   if (!binding) return null
   if (typeof binding.idFromName === "function" &&
       typeof binding.get === "function") {
-    const stub = binding.get(binding.idFromName("muninn"))
+    const stub = (binding as DurableObjectNamespace)
+      .get((binding as DurableObjectNamespace).idFromName("muninn"))
     return stub.fetch("https://muninn-signal.internal" + path, init)
   }
   if (typeof binding.fetch === "function") {
     const headers = new Headers(init.headers)
     headers.set("X-Muninn-Signal", "1")
-    return binding.fetch(
+    return (binding as Fetcher).fetch(
       "https://muninn-signal.internal" + path, { ...init, headers })
   }
   return null
@@ -933,8 +992,10 @@ function signalFetch(env, path, init = {}) {
 // Уведомление о новой generation после publish head. Best-effort:
 // сигнал не должен задерживать или ломать публикацию. Без ctx
 // (тесты) — просто запускаем и не ждём.
-function notifySignal(env, ctx, generation) {
-  let pending
+function notifySignal(
+  env: Env, ctx: ExecutionContext | null | undefined, generation: number
+): void {
+  let pending: Promise<Response> | null
   try {
     pending = signalFetch(env, "/notify", {
       method: "POST",
@@ -953,21 +1014,21 @@ function notifySignal(env, ctx, generation) {
 
 // Одноразовый билет для WebSocket: выдаётся только авторизованным
 // POST с полным доступом (область проверяет api()).
-async function signalTicket(env) {
+async function signalTicket(env: Env): Promise<Response> {
   const pending = signalFetch(env, "/ticket", { method: "POST" })
   if (!pending) {
     return failure(
       501, "SIGNAL_UNAVAILABLE",
       "Мгновенные уведомления не подключены.")
   }
-  let response
+  let response: Response
   try {
     response = await pending
   } catch {
     return failure(
       502, "SIGNAL_ERROR", "Signal-воркер недоступен.")
   }
-  let data = null
+  let data: { ticket?: unknown; expiresAt?: unknown } | null = null
   try { data = await response.json() } catch { /* ниже 502 */ }
   if (!response.ok || typeof data?.ticket !== "string" || !data.ticket) {
     return failure(
@@ -986,7 +1047,7 @@ async function signalTicket(env) {
 // в URL (выдан авторизованным POST, живёт ~30 с, сгорает в DO).
 // Поэтому маршрут идёт мимо проверки Authorization в api(), но с
 // теми же проверками origin.
-async function signalSocket(request, env) {
+async function signalSocket(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url)
   const origin = request.headers.get("Origin")
   if (origin && origin !== url.origin) {
@@ -1015,25 +1076,35 @@ async function signalSocket(request, env) {
   }
 }
 
-async function publishHead(request, env, rekey = false, ctx = null) {
-  let body
+async function publishHead(
+  request: Request, env: Env, rekey: boolean = false,
+  ctx: ExecutionContext | null = null
+): Promise<Response> {
+  let body: {
+    expectedManifestId?: unknown; manifestId?: unknown
+    generation?: unknown; header?: unknown
+  } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
-  const { expectedManifestId, manifestId, generation, header } = body ?? {}
+  const { expectedManifestId, manifestId, generation, header } =
+    (body ?? {}) as {
+      expectedManifestId?: string | null; manifestId?: string
+      generation?: number; header?: string
+    }
   if (rekey && (typeof header !== "string" || !header || header.length > 16384 ||
       !expectedManifestId))
     return failure(400, "INVALID_PUBLISH", "Некорректная смена ключа.")
   if (!OBJECT_ID.test(manifestId || "") ||
       !(expectedManifestId === null || OBJECT_ID.test(expectedManifestId || "")) ||
-      !Number.isSafeInteger(generation) || generation < 1)
+      !Number.isSafeInteger(generation) || (generation as number) < 1)
     return failure(400, "INVALID_PUBLISH", "Некорректная публикация.")
   const manifest = await env.DB.prepare(
     "SELECT object_id FROM cloud_objects WHERE object_id = ? AND kind = 'manifest'"
   ).bind(manifestId).first()
   if (!manifest) return failure(400, "MANIFEST_MISSING", "Манифест не загружен.")
   const now = Date.now()
-  let result
+  let result: D1Result
   if (rekey) {
     result = await env.DB.prepare(`UPDATE cloud_head
       SET manifest_id = ?, generation = ?, saved_at = ?, header = ?
@@ -1051,16 +1122,20 @@ async function publishHead(request, env, rekey = false, ctx = null) {
   }
   if (result.meta.changes !== 1)
     return failure(409, "REVISION_CONFLICT", "Хранилище изменено на другом устройстве.")
-  if (!rekey) await pruneManifests(env, manifestId)
-  notifySignal(env, ctx, generation)
+  if (!rekey) await pruneManifests(env, manifestId!)
+  notifySignal(env, ctx, generation!)
   return json({ ok: true, manifestId, generation, savedAt: now })
 }
 
-async function listObjects(env) {
+async function listObjects(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(`
     SELECT object_id, kind, encrypted_size, created_at
     FROM cloud_objects
-    ORDER BY created_at, object_id`).all()
+    ORDER BY created_at, object_id`)
+    .all<{
+      object_id: string; kind: string
+      encrypted_size: number; created_at: number
+    }>()
   const objects = (results ?? []).map(row => ({
     id: row.object_id,
     kind: row.kind,
@@ -1078,13 +1153,15 @@ async function listObjects(env) {
 // generation манифеста, от которого считал. Header и текущий
 // манифест не удаляются никогда, отсутствующие id пропускаются,
 // повторный запрос идемпотентен.
-async function cleanupObjects(request, env) {
-  let body
+async function cleanupObjects(request: Request, env: Env): Promise<Response> {
+  let body: { deleteIds?: unknown; generation?: unknown } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
 
-  const { deleteIds, generation } = body ?? {}
+  const { deleteIds, generation } = (body ?? {}) as {
+    deleteIds?: string[]; generation?: number
+  }
   // Пачка маленькая намеренно: бесплатный Workers/Pages даёт
   // 50 подзапросов на вызов, а один объект — это DELETE в KV,
   // DELETE в Koofr и доля запросов реестра/D1. Пачка из 500
@@ -1104,7 +1181,7 @@ async function cleanupObjects(request, env) {
 
   const head = await env.DB.prepare(
     "SELECT manifest_id, generation FROM cloud_head WHERE id = 1"
-  ).first()
+  ).first<{ manifest_id: string; generation: number }>()
 
   if (generation !== undefined && generation !== head?.generation) {
     return failure(
@@ -1143,13 +1220,16 @@ async function cleanupObjects(request, env) {
     ? [...ids, cutoff]
     : [...ids, cutoff, generation]
   const { results: claimed } = await env.DB.prepare(claimSql)
-    .bind(...claimArgs).all()
+    .bind(...claimArgs).all<{
+      object_id: string; kind: string; encrypted_size: number
+      content_sha256: string; created_at: number
+    }>()
   const rows = claimed ?? []
 
   if (!rows.length && generation !== undefined) {
     const current = await env.DB.prepare(
       "SELECT generation FROM cloud_head WHERE id = 1"
-    ).first()
+    ).first<{ generation: number }>()
     if (current?.generation !== generation) {
       return failure(
         409,
@@ -1164,7 +1244,7 @@ async function cleanupObjects(request, env) {
   // раньше vaultDelete создавал хранилище на каждый объект и
   // d1Store каждый раз гонял CREATE TABLE — лишний подзапрос.
   const blob = store(env)
-  const failedRows = []
+  const failedRows: typeof rows = []
   let deleted = 0
   let freedBytes = 0
   let next = 0
@@ -1211,13 +1291,13 @@ async function cleanupObjects(request, env) {
 // Устройства (0.3.0, Huginn): только реестр имён и last_seen.
 // Доступ по-прежнему даёт общий серверный ключ; удаление записи
 // доступ не отзывает, о чём честно сказано в интерфейсе.
-async function registerDevice(request, env) {
-  let body
+async function registerDevice(request: Request, env: Env): Promise<Response> {
+  let body: { id?: unknown; name?: unknown } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
 
-  const { id, name } = body ?? {}
+  const { id, name } = (body ?? {}) as { id?: string; name?: string }
   if (
     !UUID_PATTERN.test(id || "") ||
     typeof name !== "string" ||
@@ -1238,13 +1318,16 @@ async function registerDevice(request, env) {
   return json({ ok: true })
 }
 
-async function listDevices(env) {
+async function listDevices(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
     "SELECT id, name, created, last_seen, " +
     "(SELECT scope FROM device_tokens t WHERE t.device_id = devices.id " +
     "LIMIT 1) AS scope FROM devices " +
     "ORDER BY last_seen DESC"
-  ).all()
+  ).all<{
+    id: string; name: string; created: number
+    last_seen: number; scope: string | null
+  }>()
 
   return json({
     ok: true,
@@ -1258,7 +1341,7 @@ async function listDevices(env) {
   })
 }
 
-async function deleteDevice(env, id) {
+async function deleteDevice(env: Env, id: string): Promise<Response> {
   if (!UUID_PATTERN.test(id || ""))
     return failure(400, "INVALID_DEVICE", "Некорректный ID устройства.")
 
@@ -1274,12 +1357,14 @@ async function deleteDevice(env, id) {
 // Выдача токена доверенному устройству или расширению. Вызывается
 // только с полным доступом: токен нельзя получить из другого токена
 // ограниченной области.
-async function trustDevice(request, env) {
-  let body
+async function trustDevice(request: Request, env: Env): Promise<Response> {
+  let body: { id?: unknown; name?: unknown; scope?: unknown } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
-  const { id, name, scope = "full" } = body ?? {}
+  const { id, name, scope = "full" } = (body ?? {}) as {
+    id?: string; name?: string; scope?: "full" | "inbox"
+  }
   if (
     !UUID_PATTERN.test(id || "") ||
     typeof name !== "string" || !name.trim() || name.trim().length > 80 ||
@@ -1288,16 +1373,16 @@ async function trustDevice(request, env) {
     return failure(400, "INVALID_DEVICE", "Проверьте имя, ID и область доступа.")
   }
   const issued = await issueDeviceToken(
-    env, { deviceId: id, name: name.trim(), scope })
+    env, { deviceId: id!, name: name.trim(), scope })
   return json({ ok: true, token: issued.token, expiresAt: issued.expiresAt })
 }
 
 // Состояние хранилищ: что подключено (без доступов и адресов).
-function backendsInfo(env) {
+function backendsInfo(env: Env): Response {
   try {
     return json({ ok: true, backends: createBlobStore(env).describe() })
   } catch (error) {
-    return failure(500, "BACKEND_CONFIG", String(error.message || error))
+    return failure(500, "BACKEND_CONFIG", String((error as Error).message || error))
   }
 }
 
@@ -1306,8 +1391,8 @@ function backendsInfo(env) {
 // перед копированием проверяется по SHA-256 из D1.
 const MIRROR_BATCH = 100
 
-async function syncMirror(request, env) {
-  let body
+async function syncMirror(request: Request, env: Env): Promise<Response> {
+  let body: { cursor?: unknown }
   try { body = await request.json() } catch { body = {} }
   // Курсор по object_id вместо OFFSET: OFFSET на каждой пачке
   // перечитывает все предыдущие строки, а COUNT(*) сканирует всю
@@ -1321,7 +1406,7 @@ async function syncMirror(request, env) {
   if (!cursor) {
     const totalRow = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM cloud_objects"
-    ).first().catch(() => null)
+    ).first<{ total: number }>().catch(() => null)
     total = Number(totalRow?.total ?? 0)
   }
 
@@ -1330,11 +1415,13 @@ async function syncMirror(request, env) {
         SELECT object_id, kind, content_sha256
         FROM cloud_objects WHERE object_id > ?
         ORDER BY object_id LIMIT ?`)
-        .bind(cursor, MIRROR_BATCH).all()
+        .bind(cursor, MIRROR_BATCH)
+        .all<{ object_id: string; kind: string; content_sha256: string }>()
     : await env.DB.prepare(`
         SELECT object_id, kind, content_sha256
         FROM cloud_objects ORDER BY object_id LIMIT ?`)
-        .bind(MIRROR_BATCH).all()
+        .bind(MIRROR_BATCH)
+        .all<{ object_id: string; kind: string; content_sha256: string }>()
   const rows = results ?? []
 
   const blobs = createBlobStore(env)
@@ -1345,7 +1432,7 @@ async function syncMirror(request, env) {
   }))
   const result = await blobs.syncMirror(
     entries,
-    sha => async bytes => await sha256(bytes) === sha)
+    sha => async (bytes: Bytes) => await sha256(bytes) === sha)
 
   return json({
     ok: true,
@@ -1364,7 +1451,7 @@ async function syncMirror(request, env) {
 const INBOX_MAX_ITEMS = 200
 const INBOX_MAX_TEXT = 64_000
 
-async function ensureInboxTable(env) {
+async function ensureInboxTable(env: Env): Promise<void> {
   await env.DB.prepare(
     "CREATE TABLE IF NOT EXISTS inbox_items (" +
     "id TEXT PRIMARY KEY, device_id TEXT, kind TEXT NOT NULL, " +
@@ -1373,8 +1460,10 @@ async function ensureInboxTable(env) {
   ).run()
 }
 
-async function addInboxItem(request, env, access) {
-  let payload
+async function addInboxItem(
+  request: Request, env: Env, access: Access
+): Promise<Response> {
+  let payload: Record<string, unknown>
   try {
     payload = await request.json()
   } catch {
@@ -1385,8 +1474,8 @@ async function addInboxItem(request, env, access) {
     return failure(400, "INVALID_JSON", "Ожидался JSON-объект.")
   }
 
-  const mode = ["note", "task", "checklist"].includes(payload.mode)
-    ? payload.mode
+  const mode = ["note", "task", "checklist"].includes(payload.mode as string)
+    ? payload.mode as string
     : "note"
   const rawText = typeof payload.text === "string" ? payload.text : ""
   const title = typeof payload.title === "string" ? payload.title.trim().slice(0, 300) : ""
@@ -1394,7 +1483,7 @@ async function addInboxItem(request, env, access) {
   const folder = typeof payload.folder === "string" ? payload.folder.trim().slice(0, 100) : ""
   const tags = Array.isArray(payload.tags)
     ? payload.tags
-        .filter(t => typeof t === "string" && t.trim())
+        .filter((t): t is string => typeof t === "string" && Boolean(t.trim()))
         .map(t => t.trim().replace(/^#/, "").slice(0, 60))
         .slice(0, 30)
     : []
@@ -1412,7 +1501,7 @@ async function addInboxItem(request, env, access) {
 
   const countRow = await env.DB.prepare(
     "SELECT COUNT(*) AS cnt FROM inbox_items"
-  ).first()
+  ).first<{ cnt: number }>()
   if (Number(countRow?.cnt ?? 0) >= INBOX_MAX_ITEMS) {
     return failure(
       429,
@@ -1441,20 +1530,24 @@ async function addInboxItem(request, env, access) {
   return json({ ok: true, id, mode, createdAt: now }, 201)
 }
 
-async function listInboxItems(env) {
+async function listInboxItems(env: Env): Promise<Response> {
   await ensureInboxTable(env)
   const { results } = await env.DB.prepare(
     "SELECT id, device_id, kind, title, body, folder, tags, created_at " +
     "FROM inbox_items ORDER BY created_at ASC LIMIT 200"
-  ).all()
+  ).all<{
+    id: string; device_id: string | null; kind: string; title: string
+    body: string; folder: string; tags: string; created_at: number
+  }>()
 
   return json({
     ok: true,
     items: (results ?? []).map(row => {
-      let parsedTags = []
+      let parsedTags: string[] = []
       try {
         const raw = JSON.parse(row.tags || "[]")
-        if (Array.isArray(raw)) parsedTags = raw.filter(t => typeof t === "string")
+        if (Array.isArray(raw)) parsedTags = raw.filter(
+          (t): t is string => typeof t === "string")
       } catch {
         parsedTags = []
       }
@@ -1472,8 +1565,8 @@ async function listInboxItems(env) {
   })
 }
 
-async function ackInboxItems(request, env) {
-  let payload
+async function ackInboxItems(request: Request, env: Env): Promise<Response> {
+  let payload: { ids?: unknown } | null
   try {
     payload = await request.json()
   } catch {
@@ -1481,7 +1574,8 @@ async function ackInboxItems(request, env) {
   }
 
   const ids = Array.isArray(payload?.ids)
-    ? payload.ids.filter(id => typeof id === "string" && UUID_PATTERN.test(id))
+    ? payload.ids.filter((id): id is string =>
+        typeof id === "string" && UUID_PATTERN.test(id))
     : []
 
   if (!ids.length) {
@@ -1505,7 +1599,7 @@ async function ackInboxItems(request, env) {
 // виджета. Сервер хранит один актуальный шифротекст фида.
 const WIDGET_FEED_MAX_PAYLOAD = 512 * 1024
 
-async function widgetToken(request, env) {
+async function widgetToken(request: Request, env: Env): Promise<Response> {
   if (request.method === "POST") {
     const issued = await issueWidgetToken(env)
     return json({ ok: true, token: issued.token, expiresAt: issued.expiresAt })
@@ -1514,7 +1608,9 @@ async function widgetToken(request, env) {
   return json({ ok: true })
 }
 
-async function widgetTasks(request, env, access) {
+async function widgetTasks(
+  request: Request, env: Env, access: Access
+): Promise<Response> {
   if (request.method === "GET") {
     if (access.scope !== "widget") {
       return failure(403, "SCOPE_DENIED", "Фид читает только виджет.")
@@ -1529,7 +1625,9 @@ async function widgetTasks(request, env, access) {
   }
   // PUT — только полный доступ, это гарантирует проверка области
   // в api(): токен виджета сюда не проходит.
-  let body
+  let body: {
+    v?: unknown; generation?: unknown; updatedAt?: unknown; payload?: unknown
+  } | null
   try {
     body = await request.json()
   } catch {
@@ -1538,8 +1636,8 @@ async function widgetTasks(request, env, access) {
   if (
     !body || typeof body !== "object" || Array.isArray(body) ||
     body.v !== 1 ||
-    !Number.isSafeInteger(body.generation) || body.generation < 0 ||
-    !Number.isSafeInteger(body.updatedAt) || body.updatedAt < 0 ||
+    !Number.isSafeInteger(body.generation) || (body.generation as number) < 0 ||
+    !Number.isSafeInteger(body.updatedAt) || (body.updatedAt as number) < 0 ||
     typeof body.payload !== "string" || !body.payload
   ) {
     return failure(400, "INVALID_FEED", "Некорректный фид виджета.")
@@ -1555,14 +1653,16 @@ async function widgetTasks(request, env, access) {
     return failure(400, "INVALID_FEED", "payload должен быть base64.")
   }
   await putWidgetFeed(env, {
-    generation: body.generation,
-    updatedAt: body.updatedAt,
-    payload: body.payload
+    generation: body.generation as number,
+    updatedAt: body.updatedAt as number,
+    payload: body.payload as string
   })
   return json({ ok: true })
 }
 
-async function api(request, env, ctx) {
+async function api(
+  request: Request, env: Env, ctx?: ExecutionContext
+): Promise<Response> {
   const url = new URL(request.url)
 
   // WebSocket сигнала: заголовком не авторизуется, доступ — одноразовый
@@ -1602,7 +1702,7 @@ async function api(request, env, ctx) {
   // Главный ключ или токен доверенного устройства. Токен области
   // inbox пускает только в приём вырезок, токен виджета — в приём
   // команд через inbox и чтение своего фида, больше никуда.
-  const access = await authorized(request, env)
+  const access: Access | null = await authorized(request, env)
     ? { scope: "full", deviceId: null }
     : await authenticateDevice(request, env) ??
       await authenticateWidget(request, env)
@@ -1639,7 +1739,8 @@ async function api(request, env, ctx) {
 
   // Только полный доступ: ограниченные токены отсечены выше.
   if (url.pathname === "/api/v1/link-preview" && request.method === "POST") {
-    const body = await request.json().catch(() => null)
+    const body: { url?: unknown } | null =
+      await request.json().catch(() => null)
     const href = typeof body?.url === "string" ? body.url.slice(0, 2000) : ""
     return json({ ok: true, preview: await linkPreview(href) })
   }
@@ -1725,14 +1826,16 @@ async function api(request, env, ctx) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(
+    request: Request, env: Env, ctx: ExecutionContext
+  ): Promise<Response> {
     const url = new URL(request.url)
 
     if (url.pathname.startsWith("/api/")) {
       try {
         return await api(request, env, ctx)
       } catch (error) {
-        if (/daily .*limit|limit exceeded/i.test(String(error?.message))) {
+        if (/daily .*limit|limit exceeded/i.test(String((error as Error)?.message))) {
           return failure(503, "QUOTA_EXCEEDED",
             "Исчерпан дневной лимит Cloudflare. Сброс в 00:00 UTC.")
         }
@@ -1744,6 +1847,6 @@ export default {
       }
     }
 
-    return env.ASSETS.fetch(request)
+    return env.ASSETS!.fetch(request)
   }
 }

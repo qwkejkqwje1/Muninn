@@ -8,8 +8,8 @@ const TIMEOUT_MS = 7000
 const AGENT = "Mozilla/5.0 (compatible; MuninnLinkPreview/1.0)"
 
 // Только обычные публичные адреса: без логина, порта и IP.
-export function publicUrl(raw) {
-  let url
+export function publicUrl(raw: string): URL | null {
+  let url: URL
   try {
     url = new URL(raw)
   } catch {
@@ -29,8 +29,12 @@ export function publicUrl(raw) {
 }
 
 // Переадресации проверяются так же, как первый адрес.
-async function get(start, accept, signal, fetcher) {
-  let url = start
+type Fetcher = (input: string, init?: RequestInit) => Promise<Response>
+
+async function get(
+  start: URL, accept: string, signal: AbortSignal, fetcher: Fetcher
+): Promise<{ response: Response; url: URL } | null> {
+  let url: URL | null = start
   for (let hop = 0; hop < 5; hop++) {
     const response = await fetcher(url.href, {
       redirect: "manual",
@@ -48,10 +52,12 @@ async function get(start, accept, signal, fetcher) {
   return null
 }
 
-async function readUpTo(response, limit) {
+async function readUpTo(
+  response: Response, limit: number
+): Promise<{ bytes: Uint8Array; whole: boolean }> {
   if (!response.body) return { bytes: new Uint8Array(0), whole: true }
   const reader = response.body.getReader()
-  const parts = []
+  const parts: Uint8Array[] = []
   let size = 0
   let whole = true
   for (;;) {
@@ -74,7 +80,7 @@ async function readUpTo(response, limit) {
   return { bytes, whole }
 }
 
-function decodeHtml(bytes, type) {
+function decodeHtml(bytes: Uint8Array, type: string): string {
   const head = new TextDecoder().decode(bytes.subarray(0, 4096))
   const charset =
     /charset=["']?([\w-]+)/i.exec(type)?.[1] ??
@@ -86,21 +92,26 @@ function decodeHtml(bytes, type) {
   }
 }
 
-const NAMED = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'",
+const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'",
   nbsp: " ", mdash: "—", ndash: "–", laquo: "«", raquo: "»" }
 
-const unescape = text => text.replace(
-  /&(#x[\da-f]+|#\d+|\w+);/gi, (all, code) => {
+const unescape = (text: string): string => text.replace(
+  /&(#x[\da-f]+|#\d+|\w+);/gi, (all: string, code: string) => {
     if (code[0] !== "#") return NAMED[code.toLowerCase()] ?? all
     const n = code[1] === "x" || code[1] === "X"
       ? parseInt(code.slice(2), 16) : Number(code.slice(1))
     return n <= 0x10ffff ? String.fromCodePoint(n) : all
   })
 
-export function parsePage(html) {
-  const meta = new Map()
+export interface ParsedPage {
+  title: string
+  image: string
+}
+
+export function parsePage(html: string): ParsedPage {
+  const meta = new Map<string, string>()
   for (const [tag] of html.matchAll(/<meta\s[^>]*>/gi)) {
-    const attrs = {}
+    const attrs: Record<string, string> = {}
     for (const [, name, a, b] of tag.matchAll(
       /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
       attrs[name.toLowerCase()] = a ?? b
@@ -116,7 +127,7 @@ export function parsePage(html) {
   }
 }
 
-function toBase64(bytes) {
+function toBase64(bytes: Uint8Array): string {
   let binary = ""
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
@@ -124,7 +135,15 @@ function toBase64(bytes) {
   return btoa(binary)
 }
 
-export async function linkPreview(raw, fetcher = fetch) {
+export interface LinkPreview {
+  title: string
+  image?: string
+  imageType?: string
+}
+
+export async function linkPreview(
+  raw: string, fetcher: Fetcher = fetch
+): Promise<LinkPreview | null> {
   const start = publicUrl(raw)
   if (!start) return null
   const signal = AbortSignal.timeout(TIMEOUT_MS)
@@ -135,16 +154,17 @@ export async function linkPreview(raw, fetcher = fetch) {
     const { bytes } = await readUpTo(page.response, PAGE_LIMIT)
     const { title, image } = parsePage(decodeHtml(bytes, type))
     if (!title) return null
-    const preview = { title }
+    const preview: LinkPreview = { title }
 
     // Картинка необязательна: без неё остаётся заголовок.
     try {
-      const src = image && publicUrl(new URL(image, page.url).href)
-      const picture = src && await get(src, "image/*", signal, fetcher)
+      const src: URL | null = image
+        ? publicUrl(new URL(image, page.url).href) : null
+      const picture = src ? await get(src, "image/*", signal, fetcher) : null
       const mime = picture?.response.headers
         .get("Content-Type")?.split(";")[0].trim().toLowerCase()
       if (/^image\/(jpeg|png|webp|gif)$/.test(mime ?? "")) {
-        const body = await readUpTo(picture.response, IMAGE_LIMIT)
+        const body = await readUpTo(picture!.response, IMAGE_LIMIT)
         if (body.whole) {
           preview.image = toBase64(body.bytes)
           preview.imageType = mime
