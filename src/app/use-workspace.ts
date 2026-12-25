@@ -92,6 +92,8 @@ export function useWorkspace(
     if (action === "new") create()
     else if (action === "daily") openDaily()
     else if (action === "tasks") go("tasks")
+    // Однократно при открытии приложения.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const { renderTask } = useTaskRenderer(parts)

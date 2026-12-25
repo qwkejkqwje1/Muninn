@@ -581,6 +581,7 @@ export interface DeviceRecord {
   // расширение браузера, null — токена нет (устройство со старым
   // общим ключом).
   access?: "full" | "inbox" | null
+  scopes?: ("full" | "inbox")[]
 }
 
 export async function registerDevice(

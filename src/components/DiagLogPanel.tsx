@@ -2,6 +2,7 @@ import { useState } from "react"
 import {
   clearDiagLog, formatDiagLog, readDiagLog
 } from "../core/diag-log"
+import { APP_VERSION } from "../core/version"
 
 export default function DiagLogPanel() {
   const [entries, setEntries] = useState(readDiagLog)
@@ -38,6 +39,29 @@ export default function DiagLogPanel() {
           }}
         >
           {copied ? "Скопировано" : "Копировать журнал"}
+        </button>
+        <button
+          type="button"
+          className="outlined"
+          onClick={() => {
+            const report = [
+              "Muninn " + APP_VERSION,
+              "Время: " + new Date().toISOString(),
+              "Браузер: " + navigator.userAgent,
+              "Сеть: " + (navigator.onLine ? "есть" : "нет"),
+              "",
+              formatDiagLog(readDiagLog())
+            ].join("\n")
+            const url = URL.createObjectURL(
+              new Blob([report], { type: "text/plain;charset=utf-8" }))
+            const link = document.createElement("a")
+            link.href = url
+            link.download = "muninn-diagnostics.txt"
+            link.click()
+            setTimeout(() => URL.revokeObjectURL(url), 1000)
+          }}
+        >
+          Скачать отчёт
         </button>
         <button
           type="button"

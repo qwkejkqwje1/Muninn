@@ -118,23 +118,8 @@ export async function revokeDeviceTokens(env: Env, deviceId: string): Promise<vo
 
 // Виджет задач Pogodel (0.6.43): отдельный токен mwt_… в своей
 // таблице (CHECK device_tokens не трогаем) и одна строка
-// зашифрованного фида. Таблицы создаёт воркер, ручная миграция
-// не нужна. В базе только SHA-256 токена, TTL 90 дней скользящий.
+// зашифрованного фида. Таблицы создаёт миграция 0008. В базе только SHA-256 токена, TTL 90 дней скользящий.
 export const WIDGET_TOKEN_PREFIX = "mwt_"
-
-export async function ensureWidgetTables(env: Env): Promise<void> {
-  await env.DB.prepare(
-    "CREATE TABLE IF NOT EXISTS widget_tokens (" +
-    "token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, " +
-    "last_used INTEGER NOT NULL, expires_at INTEGER NOT NULL)"
-  ).run()
-  await env.DB.prepare(
-    "CREATE TABLE IF NOT EXISTS widget_feed (" +
-    "id INTEGER PRIMARY KEY CHECK (id = 1), " +
-    "generation INTEGER NOT NULL, updated_at INTEGER NOT NULL, " +
-    "payload TEXT NOT NULL)"
-  ).run()
-}
 
 function newWidgetToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32))
@@ -148,7 +133,6 @@ function newWidgetToken(): string {
 export async function issueWidgetToken(
   env: Env, now: number = Date.now()
 ): Promise<{ token: string; expiresAt: number }> {
-  await ensureWidgetTables(env)
   const token = newWidgetToken()
   const hash = await sha256Hex(token)
   await env.DB.prepare("DELETE FROM widget_tokens").run()
@@ -162,7 +146,6 @@ export async function issueWidgetToken(
 // Отзыв: токен и фид удаляются вместе — отключённый виджет не
 // должен оставлять на сервере даже шифротекст задач.
 export async function revokeWidgetToken(env: Env): Promise<void> {
-  await ensureWidgetTables(env)
   await env.DB.prepare("DELETE FROM widget_tokens").run()
   await env.DB.prepare("DELETE FROM widget_feed").run()
 }
@@ -174,7 +157,6 @@ export async function authenticateWidget(
   const provided = bearer(request)
   if (!provided || !provided.startsWith(WIDGET_TOKEN_PREFIX)) return null
 
-  await ensureWidgetTables(env)
   const hash = await sha256Hex(provided)
   const row = await env.DB.prepare(
     "SELECT last_used, expires_at FROM widget_tokens WHERE token_hash = ?"
@@ -210,7 +192,6 @@ export async function putWidgetFeed(
   { generation, updatedAt, payload }:
     { generation: number; updatedAt: number; payload: string }
 ): Promise<void> {
-  await ensureWidgetTables(env)
   await env.DB.prepare(
     "INSERT INTO widget_feed (id, generation, updated_at, payload) " +
     "VALUES (1, ?, ?, ?) " +
@@ -220,7 +201,6 @@ export async function putWidgetFeed(
 }
 
 export async function getWidgetFeed(env: Env): Promise<WidgetFeed | null> {
-  await ensureWidgetTables(env)
   const row = await env.DB.prepare(
     "SELECT generation, updated_at, payload FROM widget_feed WHERE id = 1"
   ).first<{ generation: number; updated_at: number; payload: string }>()

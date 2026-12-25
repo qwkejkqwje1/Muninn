@@ -183,3 +183,34 @@ describe("Keyed-CAS worker PUT idempotency and batch /objects/exists", () => {
     expect(json.present).toEqual([ID_A])
   })
 })
+
+describe("Dedup не подтверждает то, чего нет (0.4)", () => {
+  const put = (env, kind, body) => worker.fetch(
+    new Request("https://muninn.test/api/v1/objects/" + ID_A, {
+      method: "PUT",
+      headers: authHeaders({ "X-Muninn-Kind": kind, "X-Muninn-Dedup": "1" }),
+      body
+    }), env)
+
+  it("исчезнувший объект записывается заново и отвечает не 200", async () => {
+    const env = makeEnv()
+    await put(env, "note", new Uint8Array([1, 2, 3]))
+    kvData.clear()
+    const res = await put(env, "note", new Uint8Array([4, 5, 6]))
+    expect(res.status).toBe(201)
+    expect(kvData.size).toBe(1)
+  })
+
+  it("объект другого размера перезаписывается, а не подтверждается", async () => {
+    const env = makeEnv()
+    await put(env, "note", new Uint8Array([1, 2, 3]))
+    expect((await put(env, "note", new Uint8Array([1, 2]))).status).toBe(201)
+    expect(objects.get(ID_A).encrypted_size).toBe(2)
+  })
+
+  it("чужой kind — 409", async () => {
+    const env = makeEnv()
+    await put(env, "note", new Uint8Array([1, 2, 3]))
+    expect((await put(env, "attachment", new Uint8Array([1, 2, 3]))).status).toBe(409)
+  })
+})

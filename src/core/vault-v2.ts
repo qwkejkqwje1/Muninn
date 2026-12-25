@@ -15,12 +15,19 @@ import {
 import {
   deleteCachedObject, getCachedObjects, putCachedObject
 } from "./object-cache"
-import { assertNoRollback, recordGeneration } from "./rollback-guard"
+import {
+  assertNoRollback, hydrateRollbackWatermark, recordGeneration
+} from "./rollback-guard"
+import { logDiag } from "./diag-log"
+import {
+  checkManifest, chunkedRootSchema, manifestPartSchema, manifestSchema
+} from "./manifest-schema"
 import { createThumbnailSafe } from "./thumbnails"
 import { base64PayloadBytes } from "./storage-usage"
 import type { FolderMeta } from "./organization/folder-ops"
 import {
-  SETTLE_MS, nextHistory, sanitizeHistory, takeCheckpoint,
+  SETTLE_MS, countDamagedVersions, nextHistory, sanitizeHistory,
+  takeCheckpoint,
   type VersionEntry
 } from "./history"
 
@@ -304,14 +311,17 @@ export async function notePayloadHash(note: Note): Promise<string> {
 // важно: data в payload не входит, поэтому по одному хэшу заметки
 // не видно, что картинку перерисовали.
 function storedAsIs(note: Note, state: V2State): boolean {
+  // Ссылка старого манифеста без хэша тоже «уже в облаке»: иначе такая
+  // заметка клонировалась при каждом сохранении и карточка мигала.
   const same = (objectId?: string, hash?: string, ref?: string) =>
-    Boolean(objectId && hash && ref &&
-      (ref === objectId + ":" + hash || ref === objectId + ":unknown"))
+    Boolean(objectId && ref &&
+      (ref === objectId + ":unknown" ||
+        (hash && ref === objectId + ":" + hash)))
   return note.images.every(image =>
     !image.data &&
     same(image.objectId, image.hash, state.attachments[image.id]) &&
     (image.thumb || image.thumbObjectId
-      ? Boolean(image.thumbObjectId && image.thumbHash)
+      ? Boolean(image.thumbObjectId)
       : true)
   ) && (note.files ?? []).every(file =>
     !file.data &&
@@ -415,7 +425,8 @@ export async function persistV2(
     for (const image of note.images) {
       attachments[image.id] = state.attachments[image.id]
       if (image.thumbObjectId) {
-        thumbs[image.id] = image.thumbObjectId + ":" + image.thumbHash
+        thumbs[image.id] =
+          image.thumbObjectId + ":" + (image.thumbHash ?? "unknown")
       }
     }
     for (const file of note.files ?? []) {
@@ -678,6 +689,7 @@ export async function reencryptHistory(
   }
 
   const result: Record<string, VersionEntry[]> = {}
+  let skipped = 0
   for (const [noteId, list] of Object.entries(old.v2?.history ?? {})) {
     for (const entry of list) {
       try {
@@ -707,8 +719,13 @@ export async function reencryptHistory(
             error.code !== "OBJECT_MISSING" && error.code !== "INTEGRITY_ERROR") {
           throw error
         }
+        skipped++
       }
     }
+  }
+  if (skipped) {
+    logDiag("error",
+      "Смена ключа: пропущено повреждённых версий истории: " + skipped)
   }
   return result
 }
@@ -722,6 +739,7 @@ export async function reencryptHistory(
 // манифеста, чтобы старые версии не копились в памяти вечно.
 const decrypted = new WeakMap<CryptoKey, Map<string, string>>()
 const parsedNotes = new WeakMap<CryptoKey, Map<string, Note>>()
+const reportedManifest = new WeakMap<CryptoKey, string>()
 
 // Можно ли переиспользовать распарсенную заметку при текущем
 // манифесте: ссылки на вложения в манифесте не должны противоречить
@@ -786,20 +804,20 @@ export async function loadRemoteState(
   if (!head.exists || !head.manifestId)
     throw new Error("Облачное хранилище не найдено.")
   const read = async (id: string) => decodeManifestBytes(
-    await decryptObject(key, id, "manifest", await getObject(id))) as any
-  let manifest = await read(head.manifestId) as Manifest
-  const root = manifest as any
-  const chunks: string[] | undefined =
-    root.schemaVersion === 3 ? root.chunks : undefined
-  if (chunks) manifest = joinManifest(root, await Promise.all(chunks.map(read)))
-  if (
-    manifest.schemaVersion !== 2 ||
-    !Array.isArray(manifest.notes) ||
-    typeof manifest.attachments !== "object" ||
-    manifest.attachments === null
-  ) {
-    throw new Error("Некорректный манифест облачного хранилища.")
+    await decryptObject(key, id, "manifest", await getObject(id)))
+  const root = await read(head.manifestId)
+  let chunks: string[] | undefined
+  let joined: unknown = root
+  if ((root as { schemaVersion?: unknown } | null)?.schemaVersion === 3) {
+    const chunked = checkManifest<{ chunks: string[] }>(
+      chunkedRootSchema, root, "корень")
+    chunks = chunked.chunks
+    const parts = await Promise.all(chunks.map(async id =>
+      checkManifest<Parameters<typeof joinManifest>[1][number]>(
+        manifestPartSchema, await read(id), "часть")))
+    joined = joinManifest(chunked, parts)
   }
+  const manifest = checkManifest<Manifest>(manifestSchema, joined, "содержимое")
   // Предел проверяем до скачивания заметок, а не схемой в конце:
   // повреждённый или чужой манифест не должен тянуть за собой
   // десятки тысяч объектов.
@@ -807,6 +825,7 @@ export async function loadRemoteState(
     throw new Error(
       "В манифесте слишком много заметок: " + manifest.notes.length +
       " при пределе " + MAX_NOTES + ".")
+  await hydrateRollbackWatermark(manifest.vaultId)
   assertNoRollback(manifest.vaultId, manifest.generation)
 
   const damaged: NonNullable<V2State["damaged"]> = []
@@ -899,6 +918,16 @@ export async function loadRemoteState(
     for (const objectId of cache.keys()) {
       if (!liveObjectIds.has(objectId)) cache.delete(objectId)
     }
+  }
+
+  // Повреждённые версии истории не теряются молча. Один раз на
+  // манифест: pull каждые 30 с не должен забивать журнал.
+  const badVersions = countDamagedVersions(
+    manifest.history, new Set(manifest.notes.map(n => n.id)))
+  if (badVersions && reportedManifest.get(key) !== head.manifestId) {
+    reportedManifest.set(key, head.manifestId)
+    logDiag("error",
+      "Пропущено повреждённых версий истории: " + badVersions)
   }
 
   // Метаданные валидируются схемой, заметки подставляются объектами

@@ -481,43 +481,37 @@ export function isBulkKind(kind: string | undefined): boolean {
 
 // Заметки и манифесты в D1: 100 000 записей строк в сутки против
 // 1 000 записей KV. Предел строки 2 МБ: крупнее уйдёт в запасное место.
+// Таблица blobs создаётся миграцией 0007.
 function d1Store(db: D1Database): BlobStore {
-  let ready: Promise<D1Result> | undefined
-  const table = () => ready ??= db.prepare(
-    "CREATE TABLE IF NOT EXISTS blobs (key TEXT PRIMARY KEY, data BLOB NOT NULL)"
-  ).run().catch(error => { ready = undefined; throw error })
-  const query = async (
-    sql: string, ...args: unknown[]
-  ): Promise<D1PreparedStatement> => {
-    await table()
-    return db.prepare(sql).bind(...args)
-  }
+  const query = (sql: string, ...args: unknown[]): D1PreparedStatement =>
+    db.prepare(sql).bind(...args)
   return {
     name: "d1",
     async get(key: string) {
-      const row = await (await query(
+      const row = await (query(
         "SELECT data FROM blobs WHERE key = ?", key)).first<{ data: ArrayBuffer }>()
       return row ? new Uint8Array(row.data) : null
     },
     async has(key: string) {
-      const row = await (await query(
+      const row = await (query(
         "SELECT 1 AS present FROM blobs WHERE key = ?", key)).first()
       return Boolean(row)
     },
     async put(key: string, bytes: Bytes) {
       if (bytes.byteLength > 1_900_000) throw new Error("Объект велик для D1.")
-      await (await query(
+      await (query(
         "INSERT OR REPLACE INTO blobs (key, data) VALUES (?, ?)",
         key, (bytes as Uint8Array).slice().buffer)).run()
     },
     async delete(key: string) {
-      await (await query("DELETE FROM blobs WHERE key = ?", key)).run()
+      await (query("DELETE FROM blobs WHERE key = ?", key)).run()
     }
   }
 }
 
 export interface BlobStoreSet {
   describe(): { primary: string; bulk: string | null; mirror: string | null }
+  has(key: string, kind?: string): Promise<boolean>
   get(
     key: string, kind?: string,
     verify?: (bytes: Bytes) => Promise<boolean>
@@ -568,6 +562,21 @@ export function createBlobStore(
         bulk: bulk ? bulk.name : null,
         mirror: mirror ? mirror.name : null
       }
+    },
+
+    // Есть ли объект хоть в одном месте. Если ни одно хранилище его
+    // не подтвердило и хотя бы одно не ответило — это ошибка, а не «нет».
+    async has(key: string, kind?: string) {
+      let failure: unknown = null
+      for (const store of readOrder(kind)) {
+        try {
+          if (await store.has(key)) return true
+        } catch (error) {
+          failure = error
+        }
+      }
+      if (failure) throw failure
+      return false
     },
 
     // verify(bytes) → boolean: проверка SHA-256 из D1. Повреждённая

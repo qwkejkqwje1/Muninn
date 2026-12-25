@@ -3,7 +3,34 @@
 // для каждого vaultId. Если сервер внезапно вернёт старый
 // манифест с меньшим generation, клиент откажется молча его принять.
 
+import { openDB, type IDBPDatabase } from "idb"
+
 const PREFIX = "muninn.maxGen."
+
+// Дубль отметки в IndexedDB переживает чистку localStorage. Любой
+// сбой базы не должен мешать открытию хранилища.
+let database: Promise<IDBPDatabase> | null = null
+const guardDb = async () => database ??= openDB("muninn-guard", 1, {
+  upgrade(db) { db.createObjectStore("generations") }
+})
+
+async function mirror(vaultId: string, generation: number): Promise<void> {
+  try {
+    const tx = (await guardDb()).transaction("generations", "readwrite")
+    const prev = Number(await tx.store.get(vaultId) ?? 0)
+    if (generation > prev) await tx.store.put(generation, vaultId)
+    await tx.done
+  } catch { /* остаётся localStorage */ }
+}
+
+// Вызывается до assertNoRollback: поднимает отметку из IndexedDB.
+export async function hydrateRollbackWatermark(vaultId: string): Promise<void> {
+  try {
+    const stored = Number(
+      await (await guardDb()).get("generations", vaultId) ?? 0)
+    if (stored > getLastSeenGeneration(vaultId)) recordGeneration(vaultId, stored)
+  } catch { /* IndexedDB недоступна */ }
+}
 
 export class RollbackError extends Error {
   constructor(
@@ -40,6 +67,7 @@ export function recordGeneration(vaultId: string, generation: number): void {
   if (!Number.isSafeInteger(generation) || generation < 1) return
   const prev = getLastSeenGeneration(vaultId)
   if (generation <= prev) return
+  void mirror(vaultId, generation)
   const st = safeStorage()
   if (!st) {
     memoryFallback.set(vaultId, generation)
@@ -62,6 +90,7 @@ export function assertNoRollback(vaultId: string, remoteGeneration: number): voi
 
 export function clearRollbackWatermark(vaultId: string): void {
   memoryFallback.delete(vaultId)
+  void guardDb().then(db => db.delete("generations", vaultId)).catch(() => {})
   const st = safeStorage()
   if (!st) return
   try {

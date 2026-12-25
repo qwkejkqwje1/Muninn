@@ -154,4 +154,22 @@ describe("persistV2: заметки с вложениями", () => {
     })
     expect(next.v2!.attachments[note.images[0].id]).not.toBe(before)
   })
+
+  it("ссылка без хэша (старый манифест) не клонирует заметку", async () => {
+    const session = await saved()
+    const image = session.vault.notes[0].images[0]
+    const note = {
+      ...session.vault.notes[0],
+      images: [{ ...image, hash: undefined }]
+    }
+    const v2 = {
+      ...session.v2!,
+      attachments: { [image.id]: image.objectId + ":unknown" }
+    }
+    // Первое сохранение фиксирует payload без хэша, второе — проверяемое.
+    const first = await persistV2({ ...session, v2 }, { ...session.vault, notes: [note] })
+    const stable = first.vault.notes[0]
+    const second = await persistV2(first, { ...first.vault, notes: [stable, newNote("x")] })
+    expect(byId(second.vault.notes, stable.id)).toBe(stable)
+  })
 })

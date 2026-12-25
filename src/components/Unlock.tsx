@@ -1,3 +1,4 @@
+import { APP_VERSION } from "../core/version"
 import { useEffect, useState, type FormEvent } from "react"
 import {
   LockKeyhole,
@@ -416,7 +417,7 @@ export default function Unlock({
         )}
 
         <small>
-          Muninn 0.6.57-alpha · Облачное хранилище
+          Muninn {APP_VERSION} · Облачное хранилище
         </small>
       </form>
     </main>

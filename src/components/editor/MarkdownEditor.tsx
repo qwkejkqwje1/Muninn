@@ -133,7 +133,6 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     }
     // Монтирование одно на открытие редактора: value дальше
     // синхронизируется эффектом ниже, titles — refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Внешние изменения черновика (не ввод в CodeMirror) подтягиваем

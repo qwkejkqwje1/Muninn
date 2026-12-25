@@ -81,6 +81,32 @@ export function historyObjectIds(
   return ids
 }
 
+const isVersionEntry = (value: unknown): value is VersionEntry => {
+  const e = value as VersionEntry
+  return Boolean(e) && typeof e.objectId === "string" &&
+    typeof e.hash === "string" &&
+    Number.isFinite(e.at) &&
+    (e.sup === undefined || Number.isFinite(e.sup)) &&
+    Array.isArray(e.refs) &&
+    e.refs.every((r: unknown) => typeof r === "string")
+}
+
+// Сколько записей истории живых заметок отбросит sanitizeHistory
+// из-за повреждения (чужие заметки и обрезка по пределу не в счёт).
+export function countDamagedVersions(
+  raw: unknown, noteIds: Set<string>
+): number {
+  if (!raw || typeof raw !== "object") return 0
+  let damaged = 0
+  for (const [noteId, list] of Object.entries(raw)) {
+    if (!noteIds.has(noteId)) continue
+    damaged += Array.isArray(list)
+      ? list.filter(e => !isVersionEntry(e)).length
+      : 1
+  }
+  return damaged
+}
+
 // Только записи, структурно похожие на VersionEntry: манифест
 // расшифрован нашим ключом, но формат всё равно проверяем.
 export function sanitizeHistory(
@@ -92,13 +118,7 @@ export function sanitizeHistory(
 
   for (const [noteId, list] of Object.entries(raw)) {
     if (!noteIds.has(noteId) || !Array.isArray(list)) continue
-    const clean = list.filter((e): e is VersionEntry =>
-      e && typeof e.objectId === "string" &&
-      typeof e.hash === "string" &&
-      Number.isFinite(e.at) &&
-      (e.sup === undefined || Number.isFinite(e.sup)) &&
-      Array.isArray(e.refs) &&
-      e.refs.every((r: unknown) => typeof r === "string"))
+    const clean = list.filter(isVersionEntry)
     if (clean.length) out[noteId] = clean.slice(-MAX_VERSIONS)
   }
   return out

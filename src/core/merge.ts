@@ -395,7 +395,10 @@ export function mergeNotes(
   remoteHashes: Record<string, string>,
   // Содержимое общего предка для заметок, изменённых с двух сторон.
   // Без него (объект вычищен) сливаются только совпавшие версии.
-  baseNotes: ReadonlyMap<string, Note> = new Map()
+  baseNotes: ReadonlyMap<string, Note> = new Map(),
+  // Заметки, которые на другой стороне есть, но не открылись:
+  // их отсутствие в списке — не удаление.
+  unreadable: ReadonlySet<string> = new Set()
 ): MergeResult {
   const left = new Map(local.map(note => [note.id, note]))
   const right = new Map(remote.map(note => [note.id, note]))
@@ -406,10 +409,14 @@ export function mergeNotes(
     const localNote = left.get(id)
     const remoteNote = right.get(id)
 
-    // Отсутствие записи не равно удалению: удаление в Muninn —
-    // payload с deleted=true, поэтому новая заметка любой стороны
-    // просто берётся.
+    // Корзина — это deleted=true. Удаление навсегда убирает запись
+    // совсем: заметка была в базе, на одной стороне её нет, а другая
+    // её не меняла — значит, удалена. Новая (нет в базе) берётся, а
+    // правка против удаления навсегда сохраняет заметку.
     if (!localNote || !remoteNote) {
+      const hash = localNote ? localHashes[id] : remoteHashes[id]
+      const before = base[id]?.hash
+      if (before && hash === before && !unreadable.has(id)) continue
       merged.push((localNote ?? remoteNote)!)
       continue
     }

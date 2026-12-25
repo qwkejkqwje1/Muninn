@@ -1,8 +1,11 @@
 {
   "name": "muninn",
-  "version": "0.6.57-alpha",
+  "version": "0.6.58-alpha",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "dev": "node scripts/ocr-assets.mjs && vite",
     "build": "node scripts/ocr-assets.mjs && tsc --noEmit && vite build",
@@ -10,7 +13,7 @@
     "check": "tsc --noEmit && tsc -p tsconfig.worker.json",
     "test": "vitest run",
     "build:worker": "esbuild worker/index.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=worker-dist/worker.js",
-    "lint": "eslint src",
+    "lint": "eslint src worker signal-worker --max-warnings=0",
     "check:worker": "tsc -p tsconfig.worker.json"
   },
   "dependencies": {

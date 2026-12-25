@@ -1,3 +1,4 @@
+import { APP_VERSION } from "../core/version"
 import {
   useEffect,
   useState,
@@ -223,7 +224,7 @@ export default function CloudAccess({
         </div>
 
         <small>
-          Muninn Cloud · 0.6.57-alpha
+          Muninn Cloud · {APP_VERSION}
         </small>
       </form>
     </main>

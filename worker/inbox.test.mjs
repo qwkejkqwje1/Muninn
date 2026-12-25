@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest"
+import { issueWidgetToken } from "./access.js"
 import worker from "./index.js"
 
 if (!crypto.subtle.timingSafeEqual) {
@@ -15,11 +16,14 @@ if (!crypto.subtle.timingSafeEqual) {
 
 const TOKEN = "k".repeat(48)
 const DEVICE = "22222222-2222-4222-8222-222222222222"
-let tokens, devices, inbox
+let tokens, devices, inbox, statements
+const SEALED = "MUNINN-SEALED-V1:QUJD:REVG:R0hJ"
+const WIDGET = "MUNINN-WIDGET-V1:QUJDREVG"
 
 function db() {
   return {
     prepare(sql) {
+      statements.push(sql)
       const exec = (args) => ({
         async first() {
           if (sql.includes("FROM device_tokens WHERE token_hash")) {
@@ -49,11 +53,15 @@ function db() {
           } else if (sql.startsWith("INSERT INTO devices")) {
             devices.set(args[0], { id: args[0], name: args[1], created: args[2], last_seen: args[3] })
           } else if (sql.startsWith("INSERT INTO inbox_items")) {
-            const [id, device_id, kind, title, body, folder, tags, created_at] = args
-            inbox.set(id, { id, device_id, kind, title, body, folder, tags, created_at })
-          } else if (sql.startsWith("DELETE FROM inbox_items WHERE id")) {
-            const existed = inbox.delete(args[0])
-            return { meta: { changes: existed ? 1 : 0 } }
+            const [id, device_id, kind, body, created_at, max] = args
+            if (inbox.size >= max) return { meta: { changes: 0 } }
+            inbox.set(id, { id, device_id, kind, title: "", body,
+              folder: "", tags: "[]", created_at })
+          } else if (sql.startsWith("DELETE FROM inbox_items WHERE id IN")) {
+            expect(args.length).toBeLessThanOrEqual(100)
+            let changes = 0
+            for (const id of args) if (inbox.delete(id)) changes++
+            return { meta: { changes } }
           }
           return { meta: { changes: 1 } }
         }
@@ -85,6 +93,7 @@ beforeEach(() => {
   tokens = new Map()
   devices = new Map()
   inbox = new Map()
+  statements = []
 })
 
 describe("Внешний Inbox API (/api/v1/inbox)", () => {
@@ -100,10 +109,8 @@ describe("Внешний Inbox API (/api/v1/inbox)", () => {
     const postRes = await call("/api/v1/inbox", {
       method: "POST",
       body: JSON.stringify({
-        text: "Проверить бэкап завтра !!",
-        mode: "task",
-        folder: "Работа",
-        tags: ["авто"]
+        body: SEALED,
+        mode: "task"
       })
     }, apiKey)
     expect(postRes.status).toBe(201)
@@ -122,8 +129,7 @@ describe("Внешний Inbox API (/api/v1/inbox)", () => {
     expect(listRes.status).toBe(200)
     const list = await listRes.json()
     expect(list.items).toHaveLength(1)
-    expect(list.items[0].body).toBe("Проверить бэкап завтра !!")
-    expect(list.items[0].tags).toEqual(["авто"])
+    expect(list.items[0].body).toBe(SEALED)
 
     const ackRes = await call("/api/v1/inbox/ack", {
       method: "POST",
@@ -142,5 +148,114 @@ describe("Внешний Inbox API (/api/v1/inbox)", () => {
       body: JSON.stringify({ text: "   " })
     })
     expect(res.status).toBe(400)
+  })
+})
+
+const post = (body, token) =>
+  call("/api/v1/inbox", { method: "POST", body: JSON.stringify(body) }, token)
+
+describe("Inbox принимает только шифротекст (0.1)", () => {
+  it.each([
+    ["открытый text", { text: "секрет" }],
+    ["открытый body", { body: "секрет" }],
+    ["один префикс и открытый текст", { body: "MUNINN-SEALED-V1:секрет" }],
+    ["открытый title рядом с конвертом", { body: SEALED, title: "секрет" }],
+    ["открытая folder", { body: SEALED, folder: "Работа" }],
+    ["открытые tags", { body: SEALED, tags: ["секрет"] }]
+  ])("%s: отказ, в D1 пусто", async (_, payload) => {
+    const res = await post(payload)
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe("PLAINTEXT_REJECTED")
+    expect(inbox.size).toBe(0)
+  })
+
+  it("sealed и команда виджета проходят", async () => {
+    expect((await post({ body: SEALED })).status).toBe(201)
+    expect((await post({ body: WIDGET })).status).toBe(201)
+    expect(inbox.size).toBe(2)
+  })
+})
+
+describe("Лимиты и запросы inbox (0.2)", () => {
+  it("201-я запись отклонена, в том числе при параллельной вставке", async () => {
+    for (let i = 0; i < 199; i++) inbox.set("x" + i, { created_at: i })
+    const results = await Promise.all([post({ body: SEALED }), post({ body: SEALED })])
+    expect(results.map(r => r.status).sort()).toEqual([201, 429])
+    expect(inbox.size).toBe(200)
+  })
+
+  it("предел считается в байтах, а не в символах", async () => {
+    // 40 000 символов кириллицы — это 80 000 байт.
+    const res = await post({ body: "MUNINN-SEALED-V1:" + "я".repeat(40_000) })
+    expect(res.status).toBe(413)
+  })
+
+  it("пачка ack уходит не более чем по 100 id, DDL на запросе нет", async () => {
+    const ids = Array.from({ length: 200 }, () => crypto.randomUUID())
+    for (const id of ids) inbox.set(id, { created_at: 1 })
+    await post({ body: SEALED })
+    statements = []
+    const res = await call("/api/v1/inbox/ack",
+      { method: "POST", body: JSON.stringify({ ids }) })
+    expect((await res.json()).deleted).toBe(200)
+    expect(statements.filter(s => s.startsWith("DELETE"))).toHaveLength(2)
+    expect(statements.some(s => s.startsWith("CREATE"))).toBe(false)
+  })
+})
+
+describe("Матрица «маршрут × область» (0.5)", () => {
+  const ROUTES = [
+    ["GET", "/api/v1/head"], ["GET", "/api/v1/head2"], ["GET", "/api/v1/vault"],
+    ["PUT", "/api/v1/vault"], ["GET", "/api/v1/inbox"],
+    ["POST", "/api/v1/inbox/ack"], ["GET", "/api/v1/devices"],
+    ["POST", "/api/v1/devices/trust"], ["PUT", "/api/v1/objects/" + DEVICE],
+    ["GET", "/api/v1/objects/" + DEVICE], ["DELETE", "/api/v1/devices/" + DEVICE],
+    ["POST", "/api/v1/widget/token"], ["DELETE", "/api/v1/widget/token"],
+    ["PUT", "/api/v1/widget/tasks"], ["POST", "/api/v1/link-preview"]
+  ]
+  async function tokenFor(scope) {
+    if (scope === "inbox") {
+      const res = await call("/api/v1/devices/trust", {
+        method: "POST",
+        body: JSON.stringify({ id: DEVICE, name: "бот", scope })
+      })
+      return (await res.json()).token
+    }
+    const shared = env()
+    const rows = new Map()
+    shared.DB = { prepare: sql => ({ bind: (...args) => ({
+      run: async () => {
+        if (sql.startsWith("INSERT INTO widget_tokens")) rows.set(args[0],
+          { last_used: args[2], expires_at: args[3] })
+        return { meta: { changes: 1 } }
+      },
+      first: async () => rows.get(args[0]) ?? null
+    }), run: async () => ({}) }) }
+    const { token } = await issueWidgetToken(shared)
+    return { token, shared }
+  }
+
+  it("inbox-токену закрыто всё, кроме приёма", async () => {
+    const token = await tokenFor("inbox")
+    for (const [method, path] of [...ROUTES, ["GET", "/api/v1/widget/tasks"]]) {
+      const res = await call(path, { method }, token)
+      expect([method, path, res.status]).toEqual([method, path, 403])
+    }
+  })
+
+  it("widget-токен: только свой фид и свои команды", async () => {
+    const { token, shared } = await tokenFor("widget")
+    const as = (method, path, body) => worker.fetch(
+      new Request("https://muninn.example" + path, {
+        method, body, headers: { Authorization: "Bearer " + token }
+      }), shared)
+    for (const [method, path] of ROUTES) {
+      expect([method, path, (await as(method, path)).status])
+        .toEqual([method, path, 403])
+    }
+    const sealed = await as("POST", "/api/v1/inbox", JSON.stringify({ body: SEALED }))
+    expect(sealed.status).toBe(403)
+    const command = await as("POST", "/api/v1/inbox", JSON.stringify({ body: WIDGET }))
+    expect(command.status).toBe(201)
   })
 })

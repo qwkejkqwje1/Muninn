@@ -46,10 +46,22 @@ const boxSchema = z.object({
   cipher: b64.max(24000000)
 })
 
+// Границы KDF проверяются до запуска: подменённый заголовок не
+// должен ни ослабить защиту, ни заставить клиент выделить сотни
+// мегабайт. Приложение всегда писало ARGON2_DEFAULT; нижняя граница —
+// минимум OWASP, верхняя — 128 МиБ.
+export const ARGON2_LIMITS = {
+  m: [19456, 131072], t: [2, 8], p: [1, 4]
+} as const
+const kdfInt = ([min, max]: readonly [number, number]) => {
+  const message = "Недопустимые параметры защиты пароля в заголовке хранилища."
+  return z.number().int().min(min, message).max(max, message)
+}
+
 export const argon2ParamsSchema = z.object({
-  m: z.number().int().min(4096).max(262144),
-  t: z.number().int().min(1).max(16),
-  p: z.number().int().min(1).max(8)
+  m: kdfInt(ARGON2_LIMITS.m),
+  t: kdfInt(ARGON2_LIMITS.t),
+  p: kdfInt(ARGON2_LIMITS.p)
 })
 
 export const envelopeSchema = z.object({
@@ -63,7 +75,12 @@ export const envelopeSchema = z.object({
   passwordBox: boxSchema,
   recoveryBox: boxSchema,
   dataBox: boxSchema
-})
+}).refine(
+  // PBKDF2 всегда выводится с ITERATIONS: другое число в заголовке —
+  // подмена или повреждение.
+  e => e.kdf !== "PBKDF2-SHA256" || e.iterations === ITERATIONS,
+  { message: "Недопустимые параметры защиты пароля в заголовке хранилища." }
+)
 
 type Box = z.infer<typeof boxSchema>
 export type Envelope = z.infer<typeof envelopeSchema>

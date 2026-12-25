@@ -1,3 +1,4 @@
+import { APP_VERSION } from "../core/version"
 import { setLinkPreviews, useLinkPreviewsEnabled } from "../core/link-preview"
 import { ocrEnabled, setOcrEnabled } from "../core/ocr"
 import { useState } from "react"
@@ -144,7 +145,7 @@ export default function SettingsView(props: SettingsViewProps) {
     <div className="settings-shell">
       <div className="settings-header">
         <h1>Настройки</h1>
-        <p className="muted">Muninn 0.6.57-alpha</p>
+        <p className="muted">Muninn {APP_VERSION}</p>
         <nav className="tabs-bar" aria-label="Разделы настроек">
           {TABS.map(t => {
             const Icon = t.icon
@@ -471,7 +472,7 @@ export default function SettingsView(props: SettingsViewProps) {
           <section className="panel">
             <h3>Шифрование и сессия</h3>
             <p className="muted">
-              Muninn 0.6.57-alpha · AES-256-GCM ·{" "}
+              Muninn {APP_VERSION} · AES-256-GCM ·{" "}
               {props.kdf === "Argon2id"
                 ? "Argon2id (32 МиБ, memory-hard)"
                 : "PBKDF2-SHA256 (600 000 итераций — при смене пароля обновится до Argon2id)"}

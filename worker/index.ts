@@ -262,12 +262,8 @@ async function vaultPut(
 }
 
 // Общий для всех устройств счётчик записей по хранилищам за сутки UTC.
-const USAGE_TABLE = "CREATE TABLE IF NOT EXISTS usage_daily " +
-  "(day TEXT, store TEXT, writes INTEGER, PRIMARY KEY (day, store))"
-
 async function countUsage(env: Env, name: string): Promise<void> {
   try {
-    await env.DB.prepare(USAGE_TABLE).run()
     await env.DB.prepare(
       "INSERT INTO usage_daily VALUES (?, ?, 1) " +
       "ON CONFLICT(day, store) DO UPDATE SET writes = writes + 1"
@@ -276,7 +272,6 @@ async function countUsage(env: Env, name: string): Promise<void> {
 }
 
 async function getUsage(env: Env): Promise<Response> {
-  await env.DB.prepare(USAGE_TABLE).run()
   const { results } = await env.DB.prepare(
     "SELECT store, writes FROM usage_daily WHERE day = ?"
   ).bind(new Date().toISOString().slice(0, 10)).all()
@@ -765,10 +760,31 @@ async function putObject(
   const checksum = await sha256(bytes)
   const dedup = request.headers.get("X-Muninn-Dedup") === "1"
   const existing = await env.DB.prepare(
-    "SELECT content_sha256 FROM cloud_objects WHERE object_id = ?"
-  ).bind(id).first<{ content_sha256: string }>()
+    "SELECT content_sha256, kind, encrypted_size " +
+    "FROM cloud_objects WHERE object_id = ?"
+  ).bind(id).first<{
+    content_sha256: string; kind: string; encrypted_size: number
+  }>()
+  // Запись в реестре есть, а объекта нет или он другого размера
+  // (записан прежним клиентом): принимаем заново.
+  let stale = false
   if (existing && kind !== "header") {
     if (dedup) {
+      if (existing.kind !== kind) {
+        return failure(409, "OBJECT_CONFLICT",
+          "Объект уже существует с другим типом.")
+      }
+      let present: boolean
+      try {
+        present = await store(env).has("objects/" + id, kind)
+      } catch {
+        return failure(503, "STORAGE_READ_FAILED",
+          "Хранилище не подтвердило наличие объекта.")
+      }
+      stale = !present ||
+        Number(existing.encrypted_size) !== bytes.byteLength
+    }
+    if (dedup && !stale) {
       await env.DB.prepare(
         "UPDATE cloud_objects SET created_at = ? " +
         "WHERE object_id = ? AND created_at < ?"
@@ -783,11 +799,11 @@ async function putObject(
         deduplicated: true
       }, 200)
     }
-    if (existing.content_sha256 !== checksum) {
+    if (!stale && existing.content_sha256 !== checksum) {
       return failure(409, "OBJECT_CONFLICT", "Объект уже существует с другим содержимым.")
     }
   }
-  if (!existing || kind === "header") {
+  if (!existing || stale || kind === "header") {
     try {
       await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
     } catch (error) {
@@ -1321,23 +1337,29 @@ async function registerDevice(request: Request, env: Env): Promise<Response> {
 async function listDevices(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
     "SELECT id, name, created, last_seen, " +
-    "(SELECT scope FROM device_tokens t WHERE t.device_id = devices.id " +
-    "LIMIT 1) AS scope FROM devices " +
+    "(SELECT GROUP_CONCAT(scope) FROM device_tokens t " +
+    "WHERE t.device_id = devices.id) AS scopes FROM devices " +
     "ORDER BY last_seen DESC"
   ).all<{
     id: string; name: string; created: number
-    last_seen: number; scope: string | null
+    last_seen: number; scopes: string | null
   }>()
 
   return json({
     ok: true,
-    devices: (results ?? []).map(row => ({
-      id: row.id,
-      name: row.name,
-      created: Number(row.created),
-      lastSeen: Number(row.last_seen),
-      access: row.scope ?? null
-    }))
+    devices: (results ?? []).map(row => {
+      const scopes = [...new Set((row.scopes ?? "").split(",").filter(Boolean))]
+        .sort()
+      return {
+        id: row.id,
+        name: row.name,
+        created: Number(row.created),
+        lastSeen: Number(row.last_seen),
+        // access — для старых клиентов; scopes — все области токенов.
+        access: scopes.includes("full") ? "full" : scopes[0] ?? null,
+        scopes
+      }
+    })
   })
 }
 
@@ -1449,23 +1471,30 @@ async function syncMirror(request: Request, env: Env): Promise<Response> {
 // шифрует их локально (AES-256-GCM) в основное хранилище и удаляет
 // из очереди через POST /api/v1/inbox/ack.
 const INBOX_MAX_ITEMS = 200
-const INBOX_MAX_TEXT = 64_000
+// Лимиты в байтах UTF-8. Команда виджета может нести сжатую
+// картинку, поэтому её предел выше предела вырезки.
+const INBOX_MAX_SEALED_BYTES = 64_000
+const INBOX_MAX_WIDGET_BYTES = 900_000
+const INBOX_MAX_REQUEST_BYTES = 1_000_000
+// D1 принимает не больше 100 параметров в запросе.
+const INBOX_ACK_CHUNK = 100
 
-async function ensureInboxTable(env: Env): Promise<void> {
-  await env.DB.prepare(
-    "CREATE TABLE IF NOT EXISTS inbox_items (" +
-    "id TEXT PRIMARY KEY, device_id TEXT, kind TEXT NOT NULL, " +
-    "title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, " +
-    "tags TEXT NOT NULL, created_at INTEGER NOT NULL)"
-  ).run()
-}
+// Открытый текст в D1 не принимается: только два зашифрованных
+// конверта. Проверяется весь формат, а не один префикс.
+const B64 = "[A-Za-z0-9+/]+={0,2}"
+const SEALED_BODY = new RegExp(`^MUNINN-SEALED-V1:${B64}:${B64}:${B64}$`)
+const WIDGET_BODY = new RegExp(`^MUNINN-WIDGET-V1:${B64}$`)
 
 async function addInboxItem(
   request: Request, env: Env, access: Access
 ): Promise<Response> {
   let payload: Record<string, unknown>
   try {
-    payload = await request.json()
+    const raw = await request.text()
+    if (new TextEncoder().encode(raw).byteLength > INBOX_MAX_REQUEST_BYTES) {
+      return failure(413, "TOO_LARGE", "Запрос слишком большой.")
+    }
+    payload = JSON.parse(raw)
   } catch {
     return failure(400, "INVALID_JSON", "Ожидался JSON.")
   }
@@ -1488,21 +1517,45 @@ async function addInboxItem(
         .slice(0, 30)
     : []
 
-  if (!title && !body) {
-    return failure(400, "EMPTY_ITEM", "Укажите text, title или body.")
+  if (!body) {
+    return failure(400, "EMPTY_ITEM", "Укажите body с зашифрованным сообщением.")
   }
-  // Зашифрованная команда виджета может нести сжатую картинку.
-  const limit = body.startsWith("MUNINN-WIDGET-V1:") ? 900_000 : INBOX_MAX_TEXT
-  if (body.length > limit) {
-    return failure(413, "TOO_LARGE", "Текст превышает лимит 64 КБ.")
+  const widget = body.startsWith("MUNINN-WIDGET-V1:")
+  if (access.scope === "widget" && !widget) {
+    return failure(403, "SCOPE_DENIED", "Виджет отправляет только свои команды.")
+  }
+  const limit = widget ? INBOX_MAX_WIDGET_BYTES : INBOX_MAX_SEALED_BYTES
+  if (new TextEncoder().encode(body).byteLength > limit) {
+    return failure(413, "TOO_LARGE",
+      "Сообщение превышает лимит " + limit / 1000 + " КБ.")
+  }
+  // title, folder и tags легли бы в D1 открытым текстом: они
+  // передаются только внутри конверта.
+  if (!(widget ? WIDGET_BODY : SEALED_BODY).test(body) ||
+      title || folder || tags.length) {
+    return failure(400, "PLAINTEXT_REJECTED",
+      "Сервер принимает только зашифрованные сообщения (MUNINN-SEALED-V1). " +
+      "Заголовок, папка и теги передаются внутри конверта.")
   }
 
-  await ensureInboxTable(env)
+  const id = crypto.randomUUID()
+  const now = Date.now()
 
-  const countRow = await env.DB.prepare(
-    "SELECT COUNT(*) AS cnt FROM inbox_items"
-  ).first<{ cnt: number }>()
-  if (Number(countRow?.cnt ?? 0) >= INBOX_MAX_ITEMS) {
+  // Проверка лимита и вставка — один SQL: параллельные запросы
+  // не могут обойти предел.
+  const inserted = await env.DB.prepare(
+    "INSERT INTO inbox_items (id, device_id, kind, title, body, folder, tags, created_at) " +
+    "SELECT ?, ?, ?, '', ?, '', '[]', ? " +
+    "WHERE (SELECT COUNT(*) FROM inbox_items) < ?"
+  ).bind(
+    id,
+    access.deviceId ?? null,
+    mode,
+    body,
+    now,
+    INBOX_MAX_ITEMS
+  ).run()
+  if (!Number(inserted?.meta?.changes ?? 0)) {
     return failure(
       429,
       "INBOX_FULL",
@@ -1510,28 +1563,10 @@ async function addInboxItem(
     )
   }
 
-  const id = crypto.randomUUID()
-  const now = Date.now()
-
-  await env.DB.prepare(
-    "INSERT INTO inbox_items (id, device_id, kind, title, body, folder, tags, created_at) " +
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-  ).bind(
-    id,
-    access.deviceId ?? null,
-    mode,
-    title,
-    body,
-    folder,
-    JSON.stringify(tags),
-    now
-  ).run()
-
   return json({ ok: true, id, mode, createdAt: now }, 201)
 }
 
 async function listInboxItems(env: Env): Promise<Response> {
-  await ensureInboxTable(env)
   const { results } = await env.DB.prepare(
     "SELECT id, device_id, kind, title, body, folder, tags, created_at " +
     "FROM inbox_items ORDER BY created_at ASC LIMIT 200"
@@ -1582,12 +1617,14 @@ async function ackInboxItems(request: Request, env: Env): Promise<Response> {
     return json({ ok: true, deleted: 0 })
   }
 
-  await ensureInboxTable(env)
   let deleted = 0
-  for (const id of ids.slice(0, 200)) {
+  const batch = ids.slice(0, INBOX_MAX_ITEMS)
+  for (let i = 0; i < batch.length; i += INBOX_ACK_CHUNK) {
+    const chunk = batch.slice(i, i + INBOX_ACK_CHUNK)
     const res = await env.DB.prepare(
-      "DELETE FROM inbox_items WHERE id = ?"
-    ).bind(id).run()
+      "DELETE FROM inbox_items WHERE id IN (" +
+      chunk.map(() => "?").join(",") + ")"
+    ).bind(...chunk).run()
     deleted += Number(res?.meta?.changes ?? 0)
   }
 

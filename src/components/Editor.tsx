@@ -474,8 +474,10 @@ export default function Editor({
   }, [draft.images])
 
   // Новая ссылка на массив заставляет редактор перерисовать превью.
-  const inlineImages = useMemo(
-    () => [...draft.images], [draft.images, thumbsReady])
+  const inlineImages = useMemo(() => {
+    void thumbsReady // миниатюры дописываются в те же объекты
+    return [...draft.images]
+  }, [draft.images, thumbsReady])
 
   const finish = useCallback(async () => {
     const ok = await persist()

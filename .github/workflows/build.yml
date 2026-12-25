@@ -24,9 +24,13 @@ jobs:
 
       - run: npm run lint
 
+      - run: npm run check
+
       - run: npm test
 
       - run: npm run build
+
+      - run: npm run build:worker
 
       - uses: actions/upload-artifact@v4
         with:

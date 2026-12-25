@@ -81,19 +81,10 @@ export default function ApiAccessPanel({
   }
 
   const displayToken = token || "<ВАШ_API_КЛЮЧ_mdt_...>"
-  const curlExample =
-    `curl -X POST "${endpoint}" \\\n` +
-    `  -H "Authorization: Bearer ${displayToken}" \\\n` +
-    `  -H "Content-Type: application/json" \\\n` +
-    `  -d '{"mode":"task","text":"Проверить отчёт завтра !! @Работа #api"}'`
-
-  const pythonExample =
-    `import requests\n\n` +
-    `requests.post(\n` +
-    `    "${endpoint}",\n` +
-    `    headers={"Authorization": "Bearer ${displayToken}"},\n` +
-    `    json={"mode": "task", "text": "Позвонить клиенту завтра !!", "folder": "Входящие"}\n` +
-    `)`
+  const scriptExample =
+    `MUNINN_URL="${endpoint.replace("/api/v1/inbox", "")}" \\\n` +
+    `MUNINN_KEY="${displayToken}" \\\n` +
+    `node scripts/seal-inbox.mjs inbox-public.pem "Проверить отчёт завтра !!" task`
 
   return (
     <div className="api-panel">
@@ -149,23 +140,21 @@ export default function ApiAccessPanel({
       {status && <p className="muted">{status}</p>}
 
       <details className="import-details">
-        <summary>Примеры запросов (curl и Python)</summary>
+        <summary>Как отправить запись</summary>
         <p className="muted">
-          Поля JSON: <code>text</code> (или <code>title</code> + <code>body</code>),{" "}
-          <code>mode</code> (<code>"note"</code> | <code>"task"</code> | <code>"checklist"</code>),{" "}
-          опционально <code>folder</code> и <code>tags</code>. Понимает даты словами
-          (<code>сегодня</code>, <code>завтра</code>), приоритеты <code>!</code>/<code>!!</code>/<code>!!!</code>{" "}
-          и <code>@Папка</code>.
+          Сервер принимает только зашифрованные сообщения. Включите E2EE для
+          Inbox ниже, сохраните публичный ключ в файл{" "}
+          <code>inbox-public.pem</code> и используйте скрипт{" "}
+          <code>scripts/seal-inbox.mjs</code> из репозитория (Node 20+).
         </p>
-        <pre>{curlExample}</pre>
-        <pre>{pythonExample}</pre>
+        <pre>{scriptExample}</pre>
       </details>
 
       <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
         <strong>Zero-Knowledge E2EE для Inbox (RSA-OAEP + AES-256-GCM)</strong>
         <p className="muted" style={{ margin: "4px 0 8px" }}>
-          Внешний скрипт шифрует заметку публичным ключом до отправки — сервер
-          не видит текст даже пока очередь ожидает открытия приложения.
+          Обязательно для API: внешний скрипт шифрует заметку публичным ключом
+          до отправки, открытый текст сервер отклоняет.
         </p>
         <div className="row wrap" style={{ gap: 8 }}>
           <button
@@ -189,7 +178,7 @@ export default function ApiAccessPanel({
               ? "Генерация RSA-2048…"
               : inboxPublicPem
                 ? "Перевыпустить E2EE-ключ Inbox"
-                : "Включить E2EE для Inbox"}
+                : "Создать ключ Inbox"}
           </button>
           {inboxPublicPem && (
             <button

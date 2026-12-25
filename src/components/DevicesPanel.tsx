@@ -57,7 +57,6 @@ export default function DevicesPanel({
 
   useEffect(() => {
     void refresh()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   return (
@@ -103,8 +102,10 @@ export default function DevicesPanel({
             </span>
             <small>
               В сети: {dateTime(device.lastSeen)}
-              {device.access === "full" && " · доверенное, вход без пароля"}
-              {device.access === "inbox" && " · расширение браузера (только запись вырезок)"}
+              {(device.scopes ?? (device.access ? [device.access] : []))
+                .map(scope => scope === "full"
+                  ? " · полный доступ, вход без пароля"
+                  : " · только отправка во входящие")}
             </small>
           </div>
           <div className="spacer" />

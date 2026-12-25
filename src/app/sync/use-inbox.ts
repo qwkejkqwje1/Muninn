@@ -78,6 +78,10 @@ export function useInbox({
       })
 
       for (const item of items.filter(i => !i.body.startsWith(WIDGET_PREFIX))) {
+        // Ключ мог прийти с другого устройства позже очереди: без него
+        // запись остаётся на сервере до следующей синхронизации.
+        if (item.body.startsWith(SEALED_PREFIX) &&
+            !sessionRef.current.vault.inboxKey) continue
         handled.push(item.id)
         let title = item.title
         let body = item.body
@@ -146,6 +150,8 @@ export function useInbox({
   }
 
   async function enableSealedInbox(): Promise<string> {
+    // Перевыпуск: сначала забираем то, что зашифровано прежним ключом.
+    if (sessionRef.current.vault.inboxKey) await pullInbox()
     const pair = await generateInboxKeyPair(sessionRef.current.key)
     await change(v => ({ ...v, inboxKey: pair }))
     return pair.publicPem

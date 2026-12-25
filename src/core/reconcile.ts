@@ -20,7 +20,8 @@ export async function reconcile(
 
   const merge = (baseNotes?: ReadonlyMap<string, Note>) => mergeNotes(
     base?.noteObjects ?? {}, local, localHashes,
-    remote.vault.notes, remote.remoteHashes, baseNotes)
+    remote.vault.notes, remote.remoteHashes, baseNotes,
+    new Set(remote.state.damaged?.map(d => d.entry.id)))
 
   const first = merge()
   if (!first.conflicts.length) return first
