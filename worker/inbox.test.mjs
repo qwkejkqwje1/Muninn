@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest"
 import { issueWidgetToken } from "./access.js"
+import { readFileSync } from "node:fs"
 import worker from "./index.js"
 
 if (!crypto.subtle.timingSafeEqual) {
@@ -204,15 +205,39 @@ describe("Лимиты и запросы inbox (0.2)", () => {
 })
 
 describe("Матрица «маршрут × область» (0.5)", () => {
+  // Все маршруты API, кроме приёма в inbox и фида виджета (они ниже).
   const ROUTES = [
-    ["GET", "/api/v1/head"], ["GET", "/api/v1/head2"], ["GET", "/api/v1/vault"],
-    ["PUT", "/api/v1/vault"], ["GET", "/api/v1/inbox"],
-    ["POST", "/api/v1/inbox/ack"], ["GET", "/api/v1/devices"],
-    ["POST", "/api/v1/devices/trust"], ["PUT", "/api/v1/objects/" + DEVICE],
-    ["GET", "/api/v1/objects/" + DEVICE], ["DELETE", "/api/v1/devices/" + DEVICE],
+    ["GET", "/api/v1/head"], ["GET", "/api/v1/head2"],
+    ["GET", "/api/v1/vault"], ["PUT", "/api/v1/vault"],
+    ["GET", "/api/v1/inbox"], ["POST", "/api/v1/inbox/ack"],
+    ["GET", "/api/v1/devices"], ["POST", "/api/v1/devices"],
+    ["POST", "/api/v1/devices/trust"], ["DELETE", "/api/v1/devices/" + DEVICE],
+    ["GET", "/api/v1/objects"], ["POST", "/api/v1/objects/exists"],
+    ["PUT", "/api/v1/objects/" + DEVICE], ["GET", "/api/v1/objects/" + DEVICE],
+    ["DELETE", "/api/v1/objects/" + DEVICE],
     ["POST", "/api/v1/widget/token"], ["DELETE", "/api/v1/widget/token"],
-    ["PUT", "/api/v1/widget/tasks"], ["POST", "/api/v1/link-preview"]
+    ["PUT", "/api/v1/widget/tasks"], ["POST", "/api/v1/link-preview"],
+    ["GET", "/api/v1/usage"], ["GET", "/api/v1/backends"],
+    ["POST", "/api/v1/backends/test"], ["POST", "/api/v1/mirror/sync"],
+    ["POST", "/api/v1/signal/ticket"], ["POST", "/api/v1/publish"],
+    ["POST", "/api/v1/rekey"], ["POST", "/api/v1/cleanup"],
+    ["GET", "/api/v1/storage"]
   ]
+
+  it("в матрице есть каждый маршрут из исходника воркера", () => {
+    const source = readFileSync("worker/index.ts", "utf8")
+    const declared = [...source.matchAll(/["'](\/api\/v1\/[\w/-]*)["']/g)]
+      .map(match => match[1])
+    // Сокет сигнала авторизуется одноразовым билетом, а не токеном.
+    const known = [...ROUTES.map(route => route[1]),
+      "/api/v1/inbox", "/api/v1/widget/tasks", "/api/v1/signal/ws"]
+    const missing = declared.filter(path => path.endsWith("/")
+      ? !known.some(k => k.startsWith(path))
+      : !known.includes(path))
+    expect(declared.length).toBeGreaterThan(20)
+    expect(missing).toEqual([])
+  })
+
   async function tokenFor(scope) {
     if (scope === "inbox") {
       const res = await call("/api/v1/devices/trust", {
