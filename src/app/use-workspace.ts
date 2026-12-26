@@ -57,7 +57,9 @@ export function useWorkspace(
   }
 
   const [paletteOpen, setPaletteOpen] = useState(false)
-  useAppShortcuts({ ...parts, paletteOpen, setPaletteOpen })
+  const [calendarOpen, setCalendarOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  useAppShortcuts({ ...parts, paletteOpen, setPaletteOpen, setHelpOpen })
   useLeaveGuard({ ...parts, lock, trusted })
 
   const { page, setPage, folder, setFolder, setQuery, setDrawer, pageRef, folderRef } = parts
@@ -124,6 +126,10 @@ export function useWorkspace(
     trusted,
     paletteOpen,
     setPaletteOpen,
+    calendarOpen,
+    setCalendarOpen,
+    helpOpen,
+    setHelpOpen,
     go,
     renderCard,
     renderTask,

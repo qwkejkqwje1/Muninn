@@ -35,7 +35,7 @@ export function useFilters({
   })
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const v = localStorage.getItem("muninn.viewMode")
-    return v === "grid" || v === "list" ? v : "grid"
+    return v === "grid" || v === "list" || v === "table" ? v : "grid"
   })
 
   const [colorFilter, setColorFilter] = useState<Note["color"] | "">("")

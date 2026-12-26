@@ -4,7 +4,7 @@ import { sortNotes } from "../../core/note-display"
 import {
   createFolder, moveFolder, moveFolderInto, setFolderColor, deleteFolder
 } from "../../core/organization/folder-ops"
-import { Conflicts, Gallery, CommandPalette } from "../lazy-views"
+import { Conflicts, Gallery, CommandPalette, DailyCalendar, ShortcutsHelp } from "../lazy-views"
 import type { WorkspaceModel } from "../use-workspace"
 
 // Модальные диалоги, палитра и уведомление.
@@ -15,7 +15,8 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
     setToast, openEditor, folderDialog, active, vault, setFolderDialog,
     folderOp, followFolder, folder, setFolder, paletteOpen, recentIds,
     create, openDaily, go, notesLayout, setNotesLayout, setTheme, openNote,
-    setPaletteOpen
+    setPaletteOpen, calendarOpen, setCalendarOpen, helpOpen, setHelpOpen,
+    dailyFormat
   } = app
 
   return (
@@ -98,13 +99,26 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
         />
       )}
 
+      {calendarOpen && (
+        <DailyCalendar
+          notes={vault.notes}
+          dailyFormat={dailyFormat}
+          openDailyOn={date => openDaily(date)}
+          close={() => setCalendarOpen(false)}
+        />
+      )}
+
+      {helpOpen && <ShortcutsHelp close={() => setHelpOpen(false)} />}
+
       {paletteOpen && (
         <CommandPalette
           notes={sortNotes(active, { field: "updated", dir: "desc", pinnedFirst: true })}
           recentIds={recentIds}
           commands={([
             { id: "new", label: "Новая заметка", hint: "N", run: create },
-            { id: "daily", label: "Заметка дня (Сегодня)", hint: "Дневник", run: openDaily },
+            { id: "daily", label: "Заметка дня (Сегодня)", hint: "Дневник", run: () => openDaily() },
+            { id: "calendar", label: "Календарь заметок", hint: "Дневник", run: () => setCalendarOpen(true) },
+            { id: "help", label: "Клавиши и поиск", hint: "?", run: () => setHelpOpen(true) },
             { id: "go-inbox", label: "Входящие (без раздела)", hint: "Раздел", run: () => { go("cards"); setFolder("__inbox__") } },
             { id: "go-notes", label: "Все заметки", hint: "Раздел", run: () => go("cards") },
             { id: "go-tasks", label: "Задачи", hint: "Раздел", run: () => go("tasks") },

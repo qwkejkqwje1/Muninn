@@ -11,3 +11,6 @@ export const TaskInlineEditor = deferred(() => import("../components/TasksBoard"
 export const SettingsView = deferred(() => import("../components/SettingsView").then(m => m.default))
 export const ImportPanel = deferred(() => import("../components/ImportPanel").then(m => m.default))
 export const Graph = deferred(() => import("../components/Graph").then(m => m.Graph))
+export const BasesTable = deferred(() => import("../components/BasesTable").then(m => m.default))
+export const DailyCalendar = deferred(() => import("../components/DailyCalendar").then(m => m.default))
+export const ShortcutsHelp = deferred(() => import("../components/ShortcutsHelp").then(m => m.default))

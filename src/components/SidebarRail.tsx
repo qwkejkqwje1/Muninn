@@ -123,7 +123,7 @@ export function SidebarRail({
             Задачи
             <span className="rail-count">{openTasks.length}</span>
           </button>
-          <button onClick={openDaily}>
+          <button onClick={() => openDaily()}>
             <CalendarDays size={16} />
             Сегодня
           </button>

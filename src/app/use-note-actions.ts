@@ -262,10 +262,10 @@ export function useNoteActions({
   // Daily Notes: заметка дня в папке «Дневник». Существующая
   // открывается, новая создаётся из шаблона «Дневник», если он
   // есть в папке «Шаблоны».
-  function openDaily() {
+  function openDaily(on?: Date) {
     setDrawer(false)
     setTemplateMenu(false)
-    const today = new Date()
+    const today = on ?? new Date()
     const existing = findDaily(vault.notes, today, dailyFormat)
     if (existing) {
       openEditor(existing)

@@ -14,10 +14,11 @@ type Deps =
   {
     setPaletteOpen: Dispatch<SetStateAction<boolean>>
     paletteOpen: boolean
+    setHelpOpen: Dispatch<SetStateAction<boolean>>
   }
 
 export function useAppShortcuts({
-  setPaletteOpen, goBack, goForward, paletteOpen, searchRef, create
+  setPaletteOpen, goBack, goForward, paletteOpen, searchRef, create, setHelpOpen
 }: Deps) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -47,7 +48,10 @@ export function useAppShortcuts({
       )
       if (inField || paletteOpen) return
 
-      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        setHelpOpen(true)
+      } else if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         searchRef.current?.focus()
       } else if (

@@ -12,7 +12,7 @@ export type { PreviewSegment }
 
 export type SortField = "created" | "updated" | "title"
 export type SortDir = "desc" | "asc"
-export type ViewMode = "grid" | "list"
+export type ViewMode = "grid" | "list" | "table"
 
 export interface SortOptions {
   field: SortField

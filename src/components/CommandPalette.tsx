@@ -8,7 +8,7 @@ import {
 } from "lucide-react"
 import { noteTitle, type Note } from "../core/models"
 import { formatNoteDateTime } from "../core/note-display"
-import { matchesSearch, matchSnippet, parseSearch } from "../core/search"
+import { matchesSearch, parseSearch, snippetParts, type SnippetPart } from "../core/search"
 
 export interface PaletteCommand {
   id: string
@@ -30,7 +30,7 @@ interface PaletteItem {
   kind: "command" | "note"
   title: string
   sub?: string
-  snippet?: string
+  snippet?: SnippetPart[]
   run: () => void
 }
 
@@ -70,7 +70,9 @@ export default function CommandPalette({
 
     const query = parseSearch(text)
     // Команды не отвечают на фильтры «#тег» и «в:папка».
-    const filtered = query.tags.length > 0 || query.folders.length > 0
+    const filtered = query.tags.length > 0 || query.folders.length > 0 ||
+      query.hasLink || query.hasImage || query.hasTask || query.isInbox ||
+      Boolean(query.color)
 
     const noteItems: PaletteItem[] = []
     for (const n of notes) {
@@ -80,7 +82,7 @@ export default function CommandPalette({
         key: "note:" + n.id,
         kind: "note",
         title,
-        snippet: matchSnippet(n, query),
+        snippet: snippetParts(n, query),
         sub: `${n.folder || "Входящие"} · ${formatNoteDateTime(n.created)}`,
         run: () => {
           onClose()
@@ -158,7 +160,7 @@ export default function CommandPalette({
             value={text}
             spellCheck={false}
             autoComplete="off"
-            placeholder="Текст, #тег, в:папка или команда"
+            placeholder="Текст, #тег, в:папка, has:task или команда"
             onChange={e => setText(e.target.value)}
           />
           <button type="button" onClick={onClose} aria-label="Закрыть">
@@ -182,8 +184,13 @@ export default function CommandPalette({
                 : <FileText size={15} className="muted" />}
               <span className="palette-item-title">
                 {item.title}
-                {item.snippet && (
-                  <span className="palette-item-snippet">{item.snippet}</span>
+                {item.snippet && item.snippet.length > 0 && (
+                  <span className="palette-item-snippet">
+                    {item.snippet.map((part, i) =>
+                      part.hit
+                        ? <mark key={i}>{part.text}</mark>
+                        : <span key={i}>{part.text}</span>)}
+                  </span>
                 )}
               </span>
               {item.sub && (

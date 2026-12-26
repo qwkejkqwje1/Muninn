@@ -7,6 +7,8 @@ import {
   belongsToFolder,
 } from "./folders";
 
+import { matchesSearch, parseSearch } from "../search";
+
 export interface FilterableNote {
   id: string;
 
@@ -18,7 +20,7 @@ export interface FilterableNote {
 
   color: string;
 
-  images: unknown[];
+  images: { ocr?: string }[];
 
   archived: boolean;
   deleted: boolean;
@@ -87,17 +89,8 @@ export function matchesFilter(
   }
 
   if (filter.query?.trim()) {
-    const haystack =
-      `${note.title}\n${note.body}\n${((note as { images?: { ocr?: string }[] }).images ?? []).map(i => i.ocr ?? "").join("\n")}`
-        .normalize("NFC")
-        .toLowerCase();
-
-    const query = filter.query
-      .normalize("NFC")
-      .toLowerCase()
-      .trim();
-
-    if (!haystack.includes(query)) {
+    // 0.8: тот же движок, что Ctrl+K и список: ё=е, OCR, опечатки.
+    if (!matchesSearch(note, parseSearch(filter.query))) {
       return false;
     }
   }

@@ -73,6 +73,9 @@ const InkEditor = deferred(() => import("./ink/InkEditor").then(m => m.InkEditor
 import { FormattingToolbar } from "./editor/FormattingToolbar"
 import { TagInput } from "./organization/TagInput"
 import { extractHashtags } from "../core/organization/tags"
+import {
+  parseProperties, propertyText, setProperty
+} from "../core/properties"
 import { remarkHighlight } from "../core/editor/remark-highlight"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { loadAttachment } from "../core/attachment-cache"
@@ -230,6 +233,8 @@ export default function Editor({
   const [status, setStatus] = useState<Status>("saved")
   const [savedAt, setSavedAt] = useState<Date | null>(null)
   const [error, setError] = useState("")
+  const [newPropKey, setNewPropKey] = useState("")
+  const [newPropValue, setNewPropValue] = useState("")
 
   const draftRef = useRef(draft)
   useEffect(() => {
@@ -884,6 +889,80 @@ export default function Editor({
           </datalist>
           
         </div>
+
+        <details className="editor-properties">
+          <summary>
+            Свойства
+            {Object.keys(parseProperties(draft.body).values).length
+              ? ` (${Object.keys(parseProperties(draft.body).values).length})`
+              : ""}
+          </summary>
+          {Object.entries(parseProperties(draft.body).values).map(
+            ([key, value]) => (
+              <div className="editor-property-row" key={key}>
+                <input
+                  className="editor-property-key"
+                  aria-label="Имя свойства"
+                  defaultValue={key}
+                  onBlur={e => {
+                    const nextKey = e.target.value.trim()
+                    if (!nextKey || nextKey === key) return
+                    update({ body: setProperty(
+                      setProperty(draft.body, key, null), nextKey, value) })
+                  }}
+                />
+                <input
+                  aria-label={`Значение свойства ${key}`}
+                  defaultValue={propertyText(value)}
+                  onBlur={e => {
+                    const next = e.target.value.trim()
+                    if (next === propertyText(value)) return
+                    update({ body: setProperty(
+                      draft.body, key,
+                      next.includes(",")
+                        ? next.split(",").map(v => v.trim()).filter(Boolean)
+                        : next || null) })
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-label={`Удалить свойство ${key}`}
+                  onClick={() =>
+                    update({ body: setProperty(draft.body, key, null) })}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
+          <div className="editor-property-row">
+            <input
+              className="editor-property-key"
+              placeholder="статус"
+              aria-label="Новое свойство"
+              value={newPropKey}
+              onChange={e => setNewPropKey(e.target.value)}
+            />
+            <input
+              placeholder="значение"
+              aria-label="Значение нового свойства"
+              value={newPropValue}
+              onChange={e => setNewPropValue(e.target.value)}
+            />
+            <button
+              type="button"
+              disabled={!newPropKey.trim()}
+              onClick={() => {
+                update({ body: setProperty(
+                  draft.body, newPropKey.trim(),
+                  newPropValue.trim() || "—") })
+                setNewPropKey("")
+                setNewPropValue("")
+              }}
+            >
+              Добавить
+            </button>
+          </div>
+        </details>
 
         {(draft.files?.length ?? 0) > 0 && (
           <div className="editor-files">

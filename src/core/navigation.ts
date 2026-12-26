@@ -1,5 +1,5 @@
 import type { FolderEntry, Note } from "./models"
-import { noteTaskProgress } from "./note-display"
+import { matchesSearch, parseSearch, warmSearchIndex, type SearchQuery } from "./search"
 
 export interface SectionNode {
   path: string
@@ -166,110 +166,20 @@ export function buildSectionList(
   return { sections: out, inboxCount }
 }
 
-export interface ParsedQuery {
-  terms: string[]
-  tags: string[]
-  hasLink: boolean
-  hasImage: boolean
-  hasTask: boolean
-  isInbox: boolean
-  color?: Note["color"]
-}
+// 0.8: разбор и матчинг запроса живут в едином движке core/search.ts;
+// здесь остались совместимые имена для списка и прогрева индекса.
+export type ParsedQuery = SearchQuery
 
-const VALID_COLORS = new Set<Note["color"]>([
-  "default",
-  "amber",
-  "green",
-  "blue",
-  "violet",
-  "rose"
-])
-
-/**
- * Разбирает строку поиска на текстовые токены и умные операторы:
- * has:link, has:image, has:task, is:inbox, color:amber, #тема.
- */
 export function parseSearchQuery(raw: string): ParsedQuery {
-  const result: ParsedQuery = {
-    terms: [],
-    tags: [],
-    hasLink: false,
-    hasImage: false,
-    hasTask: false,
-    isInbox: false
-  }
-  const tokens = raw.trim().split(/\s+/).filter(Boolean)
-  for (const tok of tokens) {
-    const lower = tok.toLowerCase()
-    if (lower === "has:link" || lower === "has:url") {
-      result.hasLink = true
-    } else if (lower === "has:image" || lower === "has:photo") {
-      result.hasImage = true
-    } else if (lower === "has:task") {
-      result.hasTask = true
-    } else if (lower === "is:inbox" || lower === "is:untagged") {
-      result.isInbox = true
-    } else if (lower.startsWith("color:")) {
-      const c = lower.slice(6) as Note["color"]
-      if (VALID_COLORS.has(c)) result.color = c
-    } else if (lower.startsWith("#") && lower.length > 1) {
-      result.tags.push(normalizeSectionPath(lower.slice(1)))
-    } else {
-      result.terms.push(lower)
-    }
-  }
-  return result
+  return parseSearch(raw)
 }
 
-// Правка создаёт новый объект заметки, поэтому кэш не устаревает.
-const haystacks = new WeakMap<Note, string>()
-
-function haystack(note: Note): string {
-  let hay = haystacks.get(note)
-  if (hay === undefined) {
-    hay = [
-    note.title,
-    note.body,
-    ...note.images.map(i => (i.ocr ?? "").replace(/\s+/g, " ")),
-    note.folder,
-    ...note.tags.map(t => "#" + t)
-  ]
-    .join(" ")
-    .toLowerCase()
-    haystacks.set(note, hay)
-  }
-  return hay
-}
-
-// Прогрев порциями, чтобы первый поиск не ждал и интерфейс не замирал.
 export function warmSearch(notes: Note[]): () => void {
-  let at = 0
-  let timer = setTimeout(function step() {
-    for (const end = at + 250; at < Math.min(end, notes.length); at++) {
-      haystack(notes[at])
-    }
-    if (at < notes.length) timer = setTimeout(step, 30)
-  }, 1000)
-  return () => clearTimeout(timer)
+  return warmSearchIndex(notes)
 }
 
 export function noteMatchesQuery(note: Note, parsed: ParsedQuery): boolean {
-  if (parsed.hasLink && !/https?:\/\/\S+/i.test(note.body)) return false
-  if (parsed.hasImage && !note.images.length) return false
-  if (parsed.hasTask && !noteTaskProgress(note).total) return false
-  if (parsed.isInbox && !isInboxNote(note)) return false
-  if (parsed.color && note.color !== parsed.color) return false
-
-  for (const tag of parsed.tags) {
-    if (!noteMatchesSection(note, tag)) return false
-  }
-
-  if (parsed.terms.length) {
-    const hay = haystack(note)
-    for (const term of parsed.terms) {
-      if (!hay.includes(term)) return false
-    }
-  }
-
-  return true
+  // Теги в списке — разделы: #дом находит и дом/кухня. Движок ищет
+  // префиксом тега, что покрывает вложенность; папка — подстрокой.
+  return matchesSearch(note, parsed)
 }

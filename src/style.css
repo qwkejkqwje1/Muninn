@@ -3106,3 +3106,33 @@ progress {
 /* Ссылки в тексте карточки — подчёркнутый текст, а не акцент. */
 .card .card-inline-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .editor-canvas > .link-rows { margin: 8px 0 12px; }
+
+/* 0.8: таблица свойств, календарь, помощь, подсветка поиска */
+.palette-item-snippet mark { background: var(--accent-soft, rgba(255, 180, 84, .35)); color: inherit; border-radius: 3px; padding: 0 1px; }
+.bases-panel { overflow: hidden; }
+.bases-scroll { overflow-x: auto; }
+.bases-table { border-collapse: collapse; width: 100%; font-size: var(--fs-list); }
+.bases-table th, .bases-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.bases-table tbody tr { cursor: pointer; }
+.bases-table tbody tr:hover { background: var(--surface-muted, rgba(127,127,127,.08)); }
+.bases-title { font-weight: 600; }
+.bases-sort { font: inherit; font-weight: 600; color: var(--muted); padding: 0; }
+.bases-more { margin-top: 10px; }
+.calendar-panel, .shortcuts-panel { width: min(560px, 100%); max-height: 92dvh; overflow-y: auto; margin: 0; }
+.calendar-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.calendar-head .spacer { flex: 1; }
+.calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.calendar-weekdays { color: var(--muted); font-size: var(--fs-label); text-align: center; margin-bottom: 4px; }
+.calendar-day { position: relative; display: flex; flex-direction: column; align-items: center; padding: 7px 0 5px; border-radius: 8px; border: 1px solid transparent; }
+.calendar-day:hover { border-color: var(--border); }
+.calendar-day.is-today { border-color: var(--accent, #e08a3c); font-weight: 700; }
+.calendar-day.has-daily::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent, #e08a3c); }
+.calendar-day small { color: var(--muted); font-size: 10px; line-height: 1; }
+.shortcuts-table { border-collapse: collapse; width: 100%; margin-bottom: 12px; }
+.shortcuts-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.shortcuts-table td:first-child { white-space: nowrap; width: 1%; }
+.editor-properties { margin: 6px 0; }
+.editor-properties summary { cursor: pointer; color: var(--muted); font-size: var(--fs-label); }
+.editor-property-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.editor-property-row input { flex: 1; min-width: 0; }
+.editor-property-key { flex: 0 0 34% !important; }

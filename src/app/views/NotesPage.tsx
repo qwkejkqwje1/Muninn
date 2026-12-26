@@ -1,6 +1,7 @@
 import {
   ChevronRight, ArrowDownWideNarrow, ArrowUpNarrowWide, Columns2,
-  LayoutGrid, SlidersHorizontal, CheckSquare, Folder, X, Search, Link2
+  LayoutGrid, SlidersHorizontal, CheckSquare, Folder, X, Search, Link2,
+  Table2, CalendarDays
 } from "lucide-react"
 import MasonryGrid from "../../components/MasonryGrid"
 import QuickComposer from "../../components/QuickComposer"
@@ -9,6 +10,7 @@ import type { SortField } from "../../core/note-display"
 import type { WorkspaceModel } from "../use-workspace"
 import BulkToolbar from "./BulkToolbar"
 import QuickFilters from "./QuickFilters"
+import { BasesTable } from "../lazy-views"
 
 // Сетка, лента и ссылки: заголовок, фильтры и сам список.
 export default function NotesPage({ app }: { app: WorkspaceModel }) {
@@ -18,7 +20,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
     setNotesLayout, setPage, filtersOpen, activeFilterCount, setFiltersOpen,
     selectMode, bulk, setSelectMode, notesScopeTabs, activeScopeId, query,
     setQuery, activeFolder, vault, run, put, create, openEditor, renderCard,
-    viewMode
+    viewMode, setViewMode, setCalendarOpen
   } = app
 
   return (
@@ -125,6 +127,25 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                               </button>
                             </div>
                           )}
+
+                          <div className="view-toggle" role="group" aria-label="Таблица и календарь">
+                            <button
+                              type="button"
+                              className={viewMode === "table" ? "is-active" : ""}
+                              title="Таблица по свойствам (Bases)"
+                              onClick={() =>
+                                setViewMode(viewMode === "table" ? "grid" : "table")}
+                            >
+                              <Table2 size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              title="Календарь заметок"
+                              onClick={() => setCalendarOpen(true)}
+                            >
+                              <CalendarDays size={15} />
+                            </button>
+                          </div>
 
                           <button
                             type="button"
@@ -241,6 +262,8 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                         <p className="muted">Ссылок пока нет.</p>
                       )}
                     </section>
+                  ) : viewMode === "table" ? (
+                    <BasesTable notes={selection} open={openEditor} />
                   ) : page === "feed" ? (
                     selection.length ? (
                       <MasonryGrid

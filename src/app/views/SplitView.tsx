@@ -241,7 +241,7 @@ export default function SplitView({ app }: { app: WorkspaceModel }) {
                       <strong>Новая заметка</strong>
                       <small>Открыть чистый лист</small>
                     </button>
-                    <button type="button" className="overview-tile" onClick={openDaily}>
+                    <button type="button" className="overview-tile" onClick={() => openDaily()}>
                       <CalendarDays size={18} className="accent" />
                       <strong>Заметка дня</strong>
                       <small>Дневник на сегодня</small>

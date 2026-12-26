@@ -53,7 +53,7 @@ describe("parseSearchQuery & noteMatchesQuery", () => {
     expect(parsed.hasTask).toBe(true)
     expect(parsed.color).toBe("amber")
     expect(parsed.tags).toEqual(["работа"])
-    expect(parsed.terms).toEqual(["релиз"])
+    expect(parsed.words).toEqual(["релиз"])
 
     const good = makeNote({
       title: "Релиз v2",
