@@ -16,6 +16,7 @@ import { base64PayloadBytes, formatBytes } from "../core/storage-usage"
 import { rememberDevice } from "../core/trust"
 import { checkVault } from "../core/vault-check"
 import { updateHeaderV2, persistV2, reencryptHistory, loadRemoteState } from "../core/vault-v2"
+import { rewrapVaultKeys } from "../core/rotation-keys"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
 
@@ -148,9 +149,15 @@ export function useMaintenance({
       nextPass,
       strippedVault
     )
+    // Ключи виджета задач и sealed inbox завёрнуты в vaultKey:
+    // переоборачиваем под новый, иначе виджет и inbox молча умрут.
+    // Сами ключи не меняются, конфиг Pogodel продолжает работать.
+    const rewrappedVault = await rewrapVaultKeys(
+      current.key, rotated.key, strippedVault)
     const persisted = await persistV2(
       {
         ...rotated,
+        vault: rewrappedVault,
         v2: {
           manifestId: current.v2?.manifestId ?? null,
           generation: current.v2?.generation ?? 0,
@@ -159,7 +166,7 @@ export function useMaintenance({
           history: await reencryptHistory(current, rotated.key)
         }
       },
-      strippedVault,
+      rewrappedVault,
       deviceRef.current.id,
       // Заголовок и манифест переключаются одной операцией.
       (expected, manifestId, generation) =>

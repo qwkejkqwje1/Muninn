@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { noteTitle, type Note } from "../core/models"
 import { formatNoteDateTime } from "../core/note-display"
 import {
-  parseProperties, propertyColumns, propertyText
+  parseProperties, propertyColumns, propertyText, setProperty
 } from "../core/properties"
 
 // Bases-подобная таблица (0.8): строки — заметки текущей выборки,
@@ -11,14 +11,18 @@ import {
 const PAGE = 200
 
 export default function BasesTable({
-  notes, open
+  notes, open, saveNote
 }: {
   notes: Note[]
   open: (note: Note) => void
+  saveNote?: (note: Note) => void
 }) {
   const [sortKey, setSortKey] = useState<string>("")
   const [asc, setAsc] = useState(true)
   const [shown, setShown] = useState(PAGE)
+  const [mode, setMode] = useState<"table" | "kanban">("table")
+  const [kanbanKey, setKanbanKey] = useState<string>("")
+  const [dragOver, setDragOver] = useState<string | null>(null)
 
   const columns = useMemo(
     () => propertyColumns(notes.map(n => n.body)), [notes])
@@ -54,8 +58,117 @@ export default function BasesTable({
   )
 
   if (!notes.length) return <p className="muted">Здесь пока пусто.</p>
+
+  const activeKey = columns.includes(kanbanKey) ? kanbanKey : columns[0]
+  const kanbanGroups = new Map<string, Note[]>()
+  if (mode === "kanban" && activeKey) {
+    for (const { note, values } of rows) {
+      const value = propertyText(values[activeKey])
+      const list = kanbanGroups.get(value) ?? []
+      list.push(note)
+      kanbanGroups.set(value, list)
+    }
+  }
+  const kanbanValues = [...kanbanGroups.keys()].sort((a, b) =>
+    a === "" ? 1 : b === "" ? -1 : a.localeCompare(b, "ru", { numeric: true }))
+
   return (
     <section className="panel bases-panel">
+      {columns.length > 0 && (
+        <div className="bases-toolbar">
+          <div className="view-toggle" role="group" aria-label="Вид таблицы">
+            <button
+              type="button"
+              className={mode === "table" ? "is-active" : ""}
+              onClick={() => setMode("table")}
+            >
+              Таблица
+            </button>
+            <button
+              type="button"
+              className={mode === "kanban" ? "is-active" : ""}
+              onClick={() => setMode("kanban")}
+            >
+              Канбан
+            </button>
+          </div>
+          {mode === "kanban" && (
+            <select
+              aria-label="Свойство канбана"
+              value={activeKey}
+              onChange={e => setKanbanKey(e.target.value)}
+            >
+              {columns.map(c => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+      {mode === "kanban" && activeKey ? (
+        <div className="kanban-board bases-kanban">
+          {kanbanValues.map(value => (
+            <div
+              key={value || "__empty"}
+              className={"kanban-col" + (dragOver === value ? " is-dragover" : "")}
+              onDragOver={e => {
+                if (!saveNote) return
+                e.preventDefault()
+                setDragOver(value)
+              }}
+              onDragLeave={() => setDragOver(null)}
+              onDrop={e => {
+                e.preventDefault()
+                setDragOver(null)
+                const noteId = e.dataTransfer.getData("text/muninn-note")
+                const note = notes.find(n => n.id === noteId)
+                if (!note || !saveNote) return
+                if (propertyText(parseProperties(note.body).values[activeKey]) === value) return
+                saveNote({
+                  ...note,
+                  body: setProperty(note.body, activeKey, value || null),
+                  updated: Date.now()
+                })
+              }}
+            >
+              <div className="kanban-col-head">
+                <strong>{value || "Без значения"}</strong>
+                <span className="badge">{kanbanGroups.get(value)!.length}</span>
+              </div>
+              <div className="kanban-col-body">
+                {kanbanGroups.get(value)!.slice(0, 100).map(note => (
+                  <div
+                    key={note.id}
+                    className="kanban-card"
+                    draggable={Boolean(saveNote)}
+                    onDragStart={e => {
+                      e.dataTransfer.setData("text/muninn-note", note.id)
+                      e.dataTransfer.effectAllowed = "move"
+                    }}
+                    onDragEnd={() => setDragOver(null)}
+                  >
+                    <button
+                      type="button"
+                      className="kanban-card-title"
+                      onClick={() => open(note)}
+                    >
+                      {noteTitle(note)}
+                    </button>
+                    <small className="muted">{note.folder || "Входящие"}</small>
+                  </div>
+                ))}
+                {kanbanGroups.get(value)!.length > 100 && (
+                  <small className="muted">
+                    …и ещё {kanbanGroups.get(value)!.length - 100}
+                  </small>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <>
+      
       {!columns.length && (
         <p className="muted">
           Свойств у заметок выборки пока нет. Добавьте в редакторе
@@ -94,6 +207,8 @@ export default function BasesTable({
         >
           Показать ещё ({rows.length - shown})
         </button>
+      )}
+        </>
       )}
     </section>
   )

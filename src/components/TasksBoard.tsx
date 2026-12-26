@@ -2,8 +2,8 @@ import { useMemo, useState } from "react"
 import { ChevronLeft, ChevronRight, Repeat } from "lucide-react"
 import { noteTitle, type Note } from "../core/models"
 import {
-  formatRepeatLabel,
-  type RepeatRule,
+  formatRepeatLabel, kanbanDrop,
+  type KanbanColumn, type RepeatRule,
   type Task,
   type TaskGroups,
   type TaskPatch
@@ -21,6 +21,7 @@ interface TasksBoardProps {
   onToggle: (noteId: string, taskId: string) => void
   onUpdate: (noteId: string, taskId: string, patch: TaskPatch) => void
   onOpenNote: (note: Note) => void
+  onPickDate?: (date: string) => void
 }
 
 const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
@@ -42,15 +43,27 @@ export default function TasksBoard({
   busy,
   onToggle,
   onUpdate,
-  onOpenNote
+  onOpenNote,
+  onPickDate
 }: TasksBoardProps) {
+  const [dragOver, setDragOver] = useState<string | null>(null)
+
+  // Drop карточки в колонку: срок/отметка пишутся в Markdown
+  // задачи теми же onUpdate/onToggle, что и кнопки.
+  function dropOn(column: KanbanColumn, taskId: string) {
+    const task = [...tasks, ...doneTasks].find(t => t.id === taskId)
+    if (!task || busy) return
+    const drop = kanbanDrop(task, column, todayStr)
+    if (drop.patch) onUpdate(task.noteId, task.id, drop.patch)
+    if (drop.toggle) onToggle(task.noteId, task.id)
+  }
   const [monthOffset, setMonthOffset] = useState(0)
 
   const tomorrowStr = useMemo(() => addDaysStr(todayStr, 1), [todayStr])
 
   if (mode === "kanban") {
     const columns: {
-      id: string
+      id: KanbanColumn
       title: string
       list: Task[]
       danger?: boolean
@@ -69,7 +82,21 @@ export default function TasksBoard({
     return (
       <div className="kanban-board">
         {columns.map(col => (
-          <div key={col.id} className="kanban-col">
+          <div
+            key={col.id}
+            className={"kanban-col" + (dragOver === col.id ? " is-dragover" : "")}
+            onDragOver={e => {
+              if (col.id === "overdue") return
+              e.preventDefault()
+              setDragOver(col.id)
+            }}
+            onDragLeave={() => setDragOver(null)}
+            onDrop={e => {
+              e.preventDefault()
+              setDragOver(null)
+              dropOn(col.id, e.dataTransfer.getData("text/muninn-task"))
+            }}
+          >
             <div className="kanban-col-head">
               <strong className={col.danger && col.list.length ? "danger" : ""}>
                 {col.title}
@@ -84,6 +111,12 @@ export default function TasksBoard({
                   <div
                     key={task.id}
                     className={"kanban-card" + (task.done ? " is-done" : "")}
+                    draggable={!busy}
+                    onDragStart={e => {
+                      e.dataTransfer.setData("text/muninn-task", task.id)
+                      e.dataTransfer.effectAllowed = "move"
+                    }}
+                    onDragEnd={() => setDragOver(null)}
                   >
                     <div className="kanban-card-top">
                       <input
@@ -244,7 +277,20 @@ export default function TasksBoard({
               key={dateStr}
               className={"calendar-cell" + (isToday ? " is-today" : "")}
             >
-              <span className="calendar-day-num">{dayNum}</span>
+              <span className="calendar-day-head">
+                <span className="calendar-day-num">{dayNum}</span>
+                {onPickDate && (
+                  <button
+                    type="button"
+                    className="calendar-add"
+                    title="Новая задача на этот день"
+                    aria-label="Новая задача на этот день"
+                    onClick={() => onPickDate(dateStr)}
+                  >
+                    +
+                  </button>
+                )}
+              </span>
               <div className="calendar-day-tasks">
                 {dayTasks.map(t => {
                   const note = notesById.get(t.noteId)

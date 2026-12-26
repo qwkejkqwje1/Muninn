@@ -3136,3 +3136,12 @@ progress {
 .editor-property-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
 .editor-property-row input { flex: 1; min-width: 0; }
 .editor-property-key { flex: 0 0 34% !important; }
+
+/* 0.9: перетаскивание канбана, календарь задач, канбан по свойству */
+.kanban-card[draggable="true"] { cursor: grab; }
+.kanban-col.is-dragover { border-color: var(--accent); background: var(--active); }
+.calendar-day-head { display: flex; align-items: center; justify-content: space-between; }
+.calendar-add { padding: 0 5px; font-size: var(--fs-ui); color: var(--muted); border-radius: 5px; }
+.calendar-add:hover { color: var(--accent); background: var(--surface); }
+.bases-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.bases-kanban { margin-top: 4px; }

@@ -1,9 +1,10 @@
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { tasksFromNote } from "../core/models"
 import { sortNotes } from "../core/note-display"
 import { formatDate } from "../core/quick-parse"
 import {
-  notesForTasks, groupTasks, toggleTask as toggleTaskBody, type TaskPatch,
+  notesForTasks, groupTasks, taskReminderText,
+  toggleTask as toggleTaskBody, type TaskPatch,
   updateTask as updateTaskBody, deleteTask as deleteTaskBody,
   appendTaskToBody, rescheduleOverdueInNote
 } from "../core/tasks"
@@ -24,7 +25,7 @@ export function useTasks({
   active, run, change, setToast
 }: Deps) {
   const [taskFilter, setTaskFilter] = useState<
-    "all" | "today" | "overdue" | "priority" | "done"
+    "all" | "today" | "overdue" | "upcoming" | "none" | "priority" | "done"
   >("all")
   const [tasksView, setTasksView] = useState<"list" | "kanban" | "calendar">(() => {
     const v = localStorage.getItem("muninn.tasksView")
@@ -90,6 +91,23 @@ export function useTasks({
     () => groupTasks(tasks, todayStr),
     [tasks, todayStr]
   )
+
+  // Напоминание о задачах при открытии: один тост в день на
+  // устройстве, честно внутри приложения — фоновых push нет.
+  const remindedDayRef = useRef("")
+  useEffect(() => {
+    const text = taskReminderText(taskGroups)
+    if (!text || remindedDayRef.current === todayStr) return
+    const key = "muninn.taskReminder." + todayStr
+    if (localStorage.getItem(key)) {
+      remindedDayRef.current = todayStr
+      return
+    }
+    remindedDayRef.current = todayStr
+    localStorage.setItem(key, "1")
+    const timer = window.setTimeout(() => setToast({ text }), 2500)
+    return () => window.clearTimeout(timer)
+  }, [taskGroups, todayStr, setToast])
 
   useEffect(() => {
     const urgent = taskGroups.overdue.length + taskGroups.today.length

@@ -397,3 +397,49 @@ export function groupTasks(tasks: Task[], today: string, soonDays = 7): TaskGrou
   for (const list of Object.values(groups)) list.sort(order)
   return groups
 }
+
+export type KanbanColumn = "overdue" | "today" | "planned" | "none" | "done"
+
+export interface KanbanDrop {
+  patch?: TaskPatch
+  toggle?: boolean
+}
+
+// Перетаскивание карточки канбана (0.9): колонка задаёт срок или
+// отметку, текст задачи в Markdown остаётся источником правды.
+// «Просрочено» целью не бывает — туда нельзя запланировать; drop
+// туда ничего не делает. «Запланировано» — завтра, если срок не
+// уже в будущем; «Без срока» снимает срок; «Выполнено» отмечает,
+// обратное перетаскивание выполненной снимает отметку и ставит срок.
+export function kanbanDrop(
+  task: Task, column: KanbanColumn, today: string
+): KanbanDrop {
+  if (column === "overdue") return {}
+  if (column === "done") return task.done ? {} : { toggle: true }
+  const tomorrow = nextRepeatDate(today, "daily")
+  const due = column === "today" ? today
+    : column === "planned"
+      ? (task.due && task.due > today ? task.due : tomorrow)
+      : null
+  const patch: TaskPatch = {}
+  if ((task.due ?? null) !== due) patch.due = due
+  return {
+    ...(Object.keys(patch).length ? { patch } : {}),
+    ...(task.done ? { toggle: true } : {})
+  }
+}
+
+// Напоминание о задачах при открытии (0.9): честно внутри
+// приложения, фоновых push нет и не обещаем. Текст для тоста
+// один раз в день на устройстве (метку дня ставит вызывающий).
+export function taskReminderText(
+  groups: TaskGroups
+): string | null {
+  const overdue = groups.overdue.length
+  const today = groups.today.length
+  if (!overdue && !today) return null
+  const parts: string[] = []
+  if (overdue) parts.push(`просрочено: ${overdue}`)
+  if (today) parts.push(`на сегодня: ${today}`)
+  return "Задачи — " + parts.join(", ")
+}

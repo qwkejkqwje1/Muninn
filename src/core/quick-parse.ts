@@ -91,6 +91,27 @@ function findDate(text: string, today: Date): DateHit | null {
       const d = new Date(today.getFullYear(), today.getMonth() + n, today.getDate())
       return d
     }) ??
+    // на следующей неделе — понедельник следующей недели
+    tryRe(new RegExp(`${WORD}(?:на\\s+)?следующей\\s+неделе${END}`, "iu"), () => {
+      const ahead = ((1 - today.getDay() + 7) % 7) || 7
+      return addDays(today, ahead)
+    }) ??
+    // в выходные — ближайшая суббота, сегодня, если уже выходные
+    tryRe(new RegExp(`${WORD}(?:в\\s+|к\\s+)?выходны(?:е|м)${END}`, "iu"), () =>
+      addDays(today, today.getDay() === 0 || today.getDay() === 6
+        ? 0
+        : 6 - today.getDay())) ??
+    // в конце недели — ближайшая пятница, в конце месяца — его последний день
+    tryRe(new RegExp(`${WORD}(?:в\\s+|к\\s+)?конц(?:е|у)\\s+(недели|месяца)${END}`, "iu"), m => {
+      if (m[1].toLowerCase() === "недели") {
+        const ahead = (5 - today.getDay() + 7) % 7
+        return addDays(today, ahead)
+      }
+      const end = new Date(today.getFullYear(), today.getMonth() + 1, 0)
+      return end >= today
+        ? end
+        : new Date(today.getFullYear(), today.getMonth() + 2, 0)
+    }) ??
     // день недели: ближайший строго после сегодняшнего
     (() => {
       for (const [re, day] of WEEKDAYS) {

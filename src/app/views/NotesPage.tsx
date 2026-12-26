@@ -263,7 +263,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                       )}
                     </section>
                   ) : viewMode === "table" ? (
-                    <BasesTable notes={selection} open={openEditor} />
+                    <BasesTable notes={selection} open={openEditor} saveNote={note => run(put(note))} />
                   ) : page === "feed" ? (
                     selection.length ? (
                       <MasonryGrid

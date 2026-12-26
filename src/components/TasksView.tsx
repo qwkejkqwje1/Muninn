@@ -25,10 +25,10 @@ interface TasksViewProps {
   setShowDoneTasks: (value: boolean) => void
   setShowImportChecklists: (value: boolean) => void
   showImportChecklists: boolean
-  setTaskFilter: (value: "all" | "today" | "overdue" | "priority" | "done") => void
+  setTaskFilter: (value: "all" | "today" | "overdue" | "upcoming" | "none" | "priority" | "done") => void
   setTasksView: (value: "list" | "kanban" | "calendar") => void
   showDoneTasks: boolean
-  taskFilter: "all" | "today" | "overdue" | "priority" | "done"
+  taskFilter: "all" | "today" | "overdue" | "upcoming" | "none" | "priority" | "done"
   taskGroups: TaskGroups
   tasks: Task[]
   tasksView: "list" | "kanban" | "calendar"
@@ -69,6 +69,10 @@ export function TasksView({
   const priorityTasks = useMemo(
     () => openTasks.filter(t => t.priority > 0).sort((a, b) => b.priority - a.priority),
     [openTasks]
+  )
+  const upcomingTasks = useMemo(
+    () => [...taskGroups.soon, ...taskGroups.later],
+    [taskGroups.soon, taskGroups.later]
   )
   const tasksByNote = useMemo(() => {
     const byNote: { note: Note; items: Task[] }[] = []
@@ -202,6 +206,9 @@ export function TasksView({
                         onToggle={toggleTask}
                         onUpdate={editTask}
                         onOpenNote={openNote}
+                        onPickDate={date =>
+                          setQuick(q =>
+                            q.trim() ? q.trimEnd() + " " + date : date + " ")}
                       />
                     </section>
                   ) : (
@@ -234,6 +241,22 @@ export function TasksView({
                         >
                           <strong>{taskGroups.today.length}</strong>
                           <span>Сегодня</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={"task-stat" + (taskFilter === "upcoming" ? " active" : "")}
+                          onClick={() => setTaskFilter("upcoming")}
+                        >
+                          <strong>{upcomingTasks.length}</strong>
+                          <span>Ближайшие</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={"task-stat" + (taskFilter === "none" ? " active" : "")}
+                          onClick={() => setTaskFilter("none")}
+                        >
+                          <strong>{taskGroups.none.length}</strong>
+                          <span>Без срока</span>
                         </button>
                         <button
                           type="button"
@@ -363,6 +386,18 @@ export function TasksView({
                           taskGroups.today.map(renderTask)
                         ) : (
                           <p className="muted">На сегодня задач нет.</p>
+                        ))}
+                      {taskFilter === "upcoming" &&
+                        (upcomingTasks.length ? (
+                          upcomingTasks.map(renderTask)
+                        ) : (
+                          <p className="muted">Ближайших задач нет.</p>
+                        ))}
+                      {taskFilter === "none" &&
+                        (taskGroups.none.length ? (
+                          taskGroups.none.map(renderTask)
+                        ) : (
+                          <p className="muted">Задач без срока нет.</p>
                         ))}
                       {taskFilter === "priority" &&
                         (priorityTasks.length ? (
