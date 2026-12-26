@@ -1,4 +1,9 @@
-import { z } from "zod";
+import * as z from "zod/mini";
+
+const num = (min: number, max: number) =>
+  z.number().check(z.minimum(min), z.maximum(max));
+const int = (min: number, max: number) =>
+  z.int().check(z.minimum(min), z.maximum(max));
 
 export const inkToolSchema = z.enum([
   "pen",
@@ -20,47 +25,40 @@ export const inkBackgroundSchema = z.enum([
 ]);
 
 export const inkPointSchema = z.object({
-  x: z.number().finite().min(0).max(8192),
-  y: z.number().finite().min(0).max(8192),
-  pressure: z.number().min(0).max(1),
+  x: num(0, 8192),
+  y: num(0, 8192),
+  pressure: num(0, 1),
 });
 
 export const inkStrokeSchema = z.object({
-  id: z.string().uuid(),
+  id: z.uuid(),
 
   tool: inkToolSchema,
 
-  color: z.string().regex(
+  color: z.string().check(z.regex(
     /^#[0-9a-fA-F]{6}$/,
-  ),
+  )),
 
-  size: z.number().min(1).max(100),
+  size: num(1, 100),
 
   points: z.array(inkPointSchema)
-    .min(1)
-    .max(20000),
+    .check(z.minLength(1), z.maxLength(20000)),
 });
 
 export const inkDocumentSchema = z.object({
   version: z.literal(1),
 
-  id: z.string().uuid(),
+  id: z.uuid(),
 
-  width: z.number()
-    .int()
-    .min(1)
-    .max(4096),
+  width: int(1, 4096),
 
-  height: z.number()
-    .int()
-    .min(1)
-    .max(4096),
+  height: int(1, 4096),
 
   background: inkBackgroundSchema,
 
   strokes: z.array(inkStrokeSchema)
-    .max(2000),
-}).superRefine((doc, ctx) => {
+    .check(z.maxLength(2000)),
+}).check(z.superRefine((doc, ctx) => {
   let points = 0;
 
   for (const stroke of doc.strokes) {
@@ -72,7 +70,7 @@ export const inkDocumentSchema = z.object({
         point.y > doc.height
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message:
             "Координаты выходят за границы холста.",
         });
@@ -84,33 +82,33 @@ export const inkDocumentSchema = z.object({
 
   if (points > 200000) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       message: "Рисунок слишком сложный.",
     });
   }
 
   if (doc.width * doc.height > 8_000_000) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       message: "Слишком большой холст.",
     });
   }
-});
+}));
 
 export type InkTool =
-  z.infer<typeof inkToolSchema>;
+  z.output<typeof inkToolSchema>;
 
 export type InkBackground =
-  z.infer<typeof inkBackgroundSchema>;
+  z.output<typeof inkBackgroundSchema>;
 
 export type InkPoint =
-  z.infer<typeof inkPointSchema>;
+  z.output<typeof inkPointSchema>;
 
 export type InkStroke =
-  z.infer<typeof inkStrokeSchema>;
+  z.output<typeof inkStrokeSchema>;
 
 export type InkDocument =
-  z.infer<typeof inkDocumentSchema>;
+  z.output<typeof inkDocumentSchema>;
 
 export const INK_COLORS = [
   "#18181b",

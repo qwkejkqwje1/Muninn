@@ -71,6 +71,19 @@ export interface LinkIndex {
   backlinks: Map<string, Map<string, string>>
 }
 
+// 0.7: разбор [[ссылок]] кэшируется по объекту заметки. Индекс
+// перестраивается при переименовании черновика и синхронизации,
+// но тела неизменённых заметок заново не сканируются.
+const parsedCache = new WeakMap<Note, { body: string; links: WikiLink[] }>()
+
+export function parsedLinks(note: Note): WikiLink[] {
+  const cached = parsedCache.get(note)
+  if (cached && cached.body === note.body) return cached.links
+  const links = parseWikiLinks(note.body)
+  parsedCache.set(note, { body: note.body, links })
+  return links
+}
+
 export function buildLinkIndex(notes: Note[]): LinkIndex {
   const byTitle = new Map<string, Note[]>()
   const outgoing = new Map<string, Set<string>>()
@@ -94,7 +107,7 @@ export function buildLinkIndex(notes: Note[]): LinkIndex {
   }
 
   for (const note of all) {
-    for (const link of parseWikiLinks(note.body)) {
+    for (const link of parsedLinks(note)) {
       const target = byTitle.get(normalizeTitle(link.title))?.[0]
       if (!target) continue
       outgoing.get(note.id)?.add(target.id)

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import type { Note } from "./models"
 import {
   buildLinkIndex,
+  parsedLinks,
   parseWikiLinks,
   planRename,
   renameLinks,
@@ -370,5 +371,21 @@ describe("remarkWikiLinks", () => {
     }[]
     expect(children[0].value).toBe("[[Идея]]")
     expect(children[1].children?.[0].value).toBe("[[Идея]]")
+  })
+})
+
+describe("parsedLinks кэш", () => {
+  it("тот же объект заметки — тот же разбор, новое тело — новый", () => {
+    const note = {
+      id: "x", title: "A", body: "[[B]]", folder: "", tags: [],
+      images: [], color: "default", pinned: false, archived: false,
+      deleted: false, created: 0, updated: 0
+    } as Note
+    const first = parsedLinks(note)
+    expect(parsedLinks(note)).toBe(first)
+    note.body = "[[C]]"
+    const second = parsedLinks(note)
+    expect(second).not.toBe(first)
+    expect(second[0].title).toBe("C")
   })
 })

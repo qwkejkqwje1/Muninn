@@ -53,12 +53,32 @@ export default defineConfig({
         // встретит такие буквы; заранее всем их качать незачем.
         globIgnores: [
           "ocr/**",
-          "**/manrope-{greek,vietnamese,latin-ext}-*.woff2"
+          "**/manrope-{greek,vietnamese,latin-ext}-*.woff2",
+          // 0.7: тяжёлые ленивые чанки не качаем всем при установке;
+          // после первого онлайн-открытия их держит runtime-кэш ниже.
+          "**/cm-*.js",
+          "**/Editor-*.js",
+          "**/Workspace-*.js",
+          "**/SettingsView-*.js",
+          "**/ImportPanel-*.js",
+          "**/import.worker-*.js",
+          "**/Graph-*.js",
+          "**/InkEditor-*.js",
+          "**/argon2-*.js"
         ],
         runtimeCaching: [{
           urlPattern: /\/assets\/manrope-.*\.woff2$/,
           handler: "CacheFirst",
           options: { cacheName: "muninn-fonts" }
+        }, {
+          // Ленивые чанки вне precache: первый онлайн-визит кладёт
+          // их сюда, дальше офлайн работает как раньше.
+          urlPattern: /\/assets\/.*\.js$/,
+          handler: "CacheFirst",
+          options: {
+            cacheName: "muninn-assets",
+            expiration: { maxEntries: 64 }
+          }
         }],
         globPatterns: [
           "**/*.{js,css,html,png,svg,webmanifest,woff2}"

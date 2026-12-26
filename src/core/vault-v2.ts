@@ -1,6 +1,5 @@
 import { metaOf } from "./merge-meta"
 import { chunking, joinManifest, splitManifest } from "./manifest-chunks"
-import { gzipSync, gunzipSync } from "fflate"
 import {
   base64, bytes64, createVault, sealHeader, unlockVault, unwrapVaultKey,
   type Envelope, type Session, type V2State
@@ -42,8 +41,12 @@ const NOTE_PAD_BLOCK = 256
  * Сжимает JSON манифеста через gzip с префиксом "MGZ1" перед шифрованием.
  * На больших базах уменьшает размер манифеста в 5–8 раз.
  */
-export function encodeManifestBytes(manifest: unknown): Uint8Array {
+export async function encodeManifestBytes(
+  manifest: unknown
+): Promise<Uint8Array> {
   const raw = enc.encode(JSON.stringify(manifest))
+  // 0.7: fflate отдельным чанком, не в стартовом бандле.
+  const { gzipSync } = await import("fflate")
   const gz = gzipSync(raw, { level: 6 })
   const out = new Uint8Array(MGZ_MAGIC.length + gz.byteLength)
   out.set(MGZ_MAGIC, 0)
@@ -55,14 +58,18 @@ export function encodeManifestBytes(manifest: unknown): Uint8Array {
  * Декодирует манифест: поддерживает как сжатый "MGZ1", так и
  * старый несжатый JSON (100% обратная совместимость).
  */
-export function decodeManifestBytes(bytes: Uint8Array): unknown {
+export async function decodeManifestBytes(
+  bytes: Uint8Array
+): Promise<unknown> {
   const isGzip =
     bytes.byteLength > 4 &&
     bytes[0] === MGZ_MAGIC[0] &&
     bytes[1] === MGZ_MAGIC[1] &&
     bytes[2] === MGZ_MAGIC[2] &&
     bytes[3] === MGZ_MAGIC[3]
-  const plain = isGzip ? gunzipSync(bytes.subarray(4)) : bytes
+  const plain = isGzip
+    ? (await import("fflate")).gunzipSync(bytes.subarray(4))
+    : bytes
   return JSON.parse(dec.decode(plain))
 }
 
@@ -640,7 +647,7 @@ export async function persistV2(
       if (!state.chunks?.includes(id)) {
         // Тип "note": объекты типа "manifest" воркер вычищает как старые.
         await putObject(id, "note", await encryptObject(
-          session.key, id, "manifest", encodeManifestBytes(part)), true)
+          session.key, id, "manifest", await encodeManifestBytes(part)), true)
       }
       chunks.push(id)
     }
@@ -648,7 +655,7 @@ export async function persistV2(
   }
   await putObject(manifestId, "manifest", await encryptObject(
     session.key, manifestId, "manifest",
-    encodeManifestBytes(stored)))
+    await encodeManifestBytes(stored)))
   await publish(state.manifestId, manifestId, generation)
   recordGeneration(vault.id, generation)
   return {
@@ -817,7 +824,7 @@ export async function loadRemoteState(
   const head = await getHead2()
   if (!head.exists || !head.manifestId)
     throw new Error("Облачное хранилище не найдено.")
-  const read = async (id: string) => decodeManifestBytes(
+  const read = async (id: string) => await decodeManifestBytes(
     await decryptObject(key, id, "manifest", await getObject(id)))
   const root = await read(head.manifestId)
   let chunks: string[] | undefined
@@ -986,10 +993,13 @@ export async function loadRemoteState(
 
 export async function openV2(
   header: Envelope, secret: string,
-  recoveryMode = false, newPassword?: string
+  recoveryMode = false, newPassword?: string,
+  onStage?: (stage: string) => void
 ): Promise<Session> {
   if (recoveryMode && !newPassword) throw new Error("Задайте новый пароль.")
+  onStage?.("Проверяем пароль…")
   const unlocked = await unwrapVaultKey(header, secret, recoveryMode, newPassword)
+  onStage?.("Загружаем и расшифровываем заметки…")
   const remote = await loadRemoteState(unlocked.key)
 
   const session: Session = {

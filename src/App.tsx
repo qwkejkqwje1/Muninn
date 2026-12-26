@@ -1,6 +1,6 @@
 import { clearLinkPreviews } from "./core/link-preview"
 import { useState, useEffect } from "react"
-import Workspace from "./app/Workspace"
+import { deferred } from "./components/lazy"
 import Unlock from "./components/Unlock"
 import { CloudError, deleteDevice } from "./core/cloud-client"
 import type { Session, Envelope } from "./core/crypto"
@@ -11,7 +11,10 @@ import { loadTrust, clearTrust, rememberDevice } from "./core/trust"
 import { loadHeader, openV2WithKey } from "./core/vault-v2"
 
 // Запуск: вход на доверенном устройстве или экран разблокировки.
-// Само рабочее пространство — в app/Workspace.tsx.
+// Само рабочее пространство — в app/Workspace.tsx, отдельным
+// чанком: экран входа не тянет весь интерфейс в стартовый бандл.
+const Workspace = deferred(() =>
+  import("./app/Workspace").then(m => m.default))
 export default function App() {
   const [session, setSession] =
     useState<Session | null>(null)

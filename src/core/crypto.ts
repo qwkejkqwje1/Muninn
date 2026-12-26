@@ -1,5 +1,4 @@
-import { z } from "zod"
-import { argon2idAsync } from "@noble/hashes/argon2.js"
+import * as z from "zod/mini"
 import {
   vaultSchema,
   emptyVault,
@@ -39,11 +38,11 @@ function random(n: number) {
 }
 
 const b64 = z.string()
-  .regex(/^[A-Za-z0-9+/]+={0,2}$/)
+  .check(z.regex(/^[A-Za-z0-9+/]+={0,2}$/))
 
 const boxSchema = z.object({
-  iv: b64.length(16),
-  cipher: b64.max(24000000)
+  iv: b64.check(z.length(16)),
+  cipher: b64.check(z.maxLength(24000000))
 })
 
 // Границы KDF проверяются до запуска: подменённый заголовок не
@@ -55,7 +54,7 @@ export const ARGON2_LIMITS = {
 } as const
 const kdfInt = ([min, max]: readonly [number, number]) => {
   const message = "Недопустимые параметры защиты пароля в заголовке хранилища."
-  return z.number().int().min(min, message).max(max, message)
+  return z.int().check(z.minimum(min, message), z.maximum(max, message))
 }
 
 export const argon2ParamsSchema = z.object({
@@ -66,24 +65,24 @@ export const argon2ParamsSchema = z.object({
 
 export const envelopeSchema = z.object({
   format: z.literal("muninn-v1"),
-  vaultId: z.string().uuid(),
-  revision: z.number().int().min(1).max(1000000000),
+  vaultId: z.uuid(),
+  revision: z.int().check(z.minimum(1), z.maximum(1000000000)),
   kdf: z.enum(["PBKDF2-SHA256", "Argon2id"]),
-  iterations: z.number().int().min(1).max(2000000),
-  argon2: argon2ParamsSchema.optional(),
-  salt: b64.length(24),
+  iterations: z.int().check(z.minimum(1), z.maximum(2000000)),
+  argon2: z.optional(argon2ParamsSchema),
+  salt: b64.check(z.length(24)),
   passwordBox: boxSchema,
   recoveryBox: boxSchema,
   dataBox: boxSchema
-}).refine(
+}).check(z.refine(
   // PBKDF2 всегда выводится с ITERATIONS: другое число в заголовке —
   // подмена или повреждение.
   e => e.kdf !== "PBKDF2-SHA256" || e.iterations === ITERATIONS,
   { message: "Недопустимые параметры защиты пароля в заголовке хранилища." }
-)
+))
 
-type Box = z.infer<typeof boxSchema>
-export type Envelope = z.infer<typeof envelopeSchema>
+type Box = z.output<typeof boxSchema>
+export type Envelope = z.output<typeof envelopeSchema>
 
 export interface V2State {
   // Настройки на момент синхронизации: общий предок для слияния.
@@ -127,6 +126,73 @@ async function importKey(bytes: Uint8Array) {
   )
 }
 
+// Argon2id в Web Worker: главный поток не замирает на входе.
+// Фолбэк — динамический импорт в главном потоке (тесты, старые
+// браузеры без module workers); noble в стартовый бандл не попадает.
+let argonWorker: Worker | null = null
+let argonSeq = 0
+const argonPending = new Map<number, {
+  resolve: (bytes: Uint8Array) => void
+  reject: (error: Error) => void
+}>()
+
+function argon2InWorker(
+  password: string,
+  salt: Uint8Array,
+  params: { m: number; t: number; p: number }
+): Promise<Uint8Array> {
+  if (!argonWorker) {
+    argonWorker = new Worker(
+      new URL("./argon2.worker.ts", import.meta.url),
+      { type: "module" }
+    )
+    argonWorker.onmessage = (event: MessageEvent) => {
+      const { id, ok, buffer, message } = event.data as {
+        id: number; ok: boolean; buffer?: ArrayBuffer; message?: string
+      }
+      const pending = argonPending.get(id)
+      if (!pending) return
+      argonPending.delete(id)
+      if (ok && buffer) pending.resolve(new Uint8Array(buffer))
+      else pending.reject(new Error(message || "Argon2 failed"))
+    }
+    argonWorker.onerror = () => {
+      for (const pending of argonPending.values()) {
+        pending.reject(new Error("Argon2 worker failed"))
+      }
+      argonPending.clear()
+      argonWorker = null
+    }
+  }
+  const id = ++argonSeq
+  const saltCopy = salt.slice()
+  return new Promise<Uint8Array>((resolve, reject) => {
+    argonPending.set(id, { resolve, reject })
+    argonWorker!.postMessage(
+      { id, password, salt: saltCopy.buffer, ...params },
+      [saltCopy.buffer as ArrayBuffer]
+    )
+  })
+}
+
+async function argon2Derive(
+  password: string,
+  salt: Uint8Array,
+  params: { m: number; t: number; p: number }
+): Promise<Uint8Array> {
+  if (typeof Worker !== "undefined") {
+    try {
+      return await argon2InWorker(password, salt, params)
+    } catch {
+      // воркер не поднялся — честный фолбэк ниже
+    }
+  }
+  const { argon2idAsync } = await import("@noble/hashes/argon2.js")
+  return argon2idAsync(enc.encode(password), salt, {
+    t: params.t, m: params.m, p: params.p, dkLen: 32
+  })
+}
+
 async function passwordKey(
   password: string,
   salt: Uint8Array,
@@ -134,12 +200,7 @@ async function passwordKey(
   argon2Params: { m: number; t: number; p: number } = ARGON2_DEFAULT
 ) {
   if (kdf === "Argon2id") {
-    const derived = await argon2idAsync(enc.encode(password), salt, {
-      t: argon2Params.t,
-      m: argon2Params.m,
-      p: argon2Params.p,
-      dkLen: 32
-    })
+    const derived = await argon2Derive(password, salt, argon2Params)
     try {
       return await importKey(derived)
     } finally {

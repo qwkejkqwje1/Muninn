@@ -14,8 +14,8 @@ import {
 } from "../core/crypto"
 
 import { openV2, publishNew, importV1ToV2, replaceVault } from "../core/vault-v2"
-import { restoreChunkedZip } from "../core/portable"
-import { journal, MAX_RESTORE_BYTES } from "../core/backup-read"
+// portable/backup-read (fflate) грузятся только при восстановлении
+// из копии, а не в стартовом бандле экрана входа.
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
 import RavenLogo from "./RavenLogo"
 
@@ -33,6 +33,7 @@ export default function Unlock({
   const [recover, setRecover] = useState(false)
   const [nextPass, setNextPass] = useState("")
   const [busy, setBusy] = useState(false)
+  const [stage, setStage] = useState("")
   const [error, setError] = useState("")
   // Подсказка, а не ошибка: показывается спокойным цветом.
   const [notice, setNotice] = useState("")
@@ -91,6 +92,7 @@ export default function Unlock({
           throw new Error("Пароли не совпадают")
         }
 
+        setStage("Создаём ключи хранилища…")
         const created = await createVault(password)
 
         setPassword("")
@@ -114,6 +116,8 @@ export default function Unlock({
             setError("Импорт отменён.")
             return
           }
+          const { journal } = await import("../core/backup-read")
+          const { restoreChunkedZip } = await import("../core/portable")
           const show = journal("Восстановление копии", (stage, done, total) =>
             setNotice(`${stage}: ${done} / ${total}`))
           const restored = await restoreChunkedZip(
@@ -143,7 +147,7 @@ export default function Unlock({
           }
           opened = await importV1ToV2(imported, password)
         } else {
-          opened = await openV2(existing!, password, recover, nextPass)
+          opened = await openV2(existing!, password, recover, nextPass, setStage)
         }
         onOpen(opened, remember)
       }
@@ -163,6 +167,7 @@ export default function Unlock({
       }
     } finally {
       setBusy(false)
+      setStage("")
     }
   }
 
@@ -187,7 +192,7 @@ export default function Unlock({
   async function readBackup(file: File) {
     try {
       if (file.name.toLowerCase().endsWith(".zip")) {
-        if (file.size > MAX_RESTORE_BYTES) {
+        if (file.size > 512 * 1024 * 1024) { // MAX_RESTORE_BYTES
           throw new Error("Архив слишком большой (макс. 512 МиБ).")
         }
         const bytes = new Uint8Array(await file.arrayBuffer())
@@ -352,7 +357,7 @@ export default function Unlock({
           <LockKeyhole size={17} />
 
           {busy
-            ? "Обработка…"
+            ? (stage || "Обработка…")
             : !isUnlocking
               ? "Продолжить"
               : recover

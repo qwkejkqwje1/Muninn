@@ -1,8 +1,17 @@
-import { z } from "zod"
+import * as z from "zod/mini"
 
 import { tasksFromNote } from "./tasks"
 
 export { tasksFromNote }
+
+// 0.7: zod/mini вместо полного zod — те же границы валидации,
+// заметно легче стартовый бандл. Хелперы повторяют прежние цепочки.
+const str = (max: number) => z.string().check(z.maxLength(max))
+const arr = <T extends z.ZodMiniType>(item: T, max: number) =>
+  z.array(item).check(z.maxLength(max))
+const intMin = (min: number) => z.int().check(z.minimum(min))
+const intRange = (min: number, max: number) =>
+  z.int().check(z.minimum(min), z.maximum(max))
 
 export const pageSchema = z.enum([
   "home",
@@ -11,55 +20,55 @@ export const pageSchema = z.enum([
   "tasks"
 ])
 
-const base64Data = z.string().max(3000000)
-  .regex(/^[A-Za-z0-9+/]*={0,2}$/)
+const base64Data = str(3000000)
+  .check(z.regex(/^[A-Za-z0-9+/]*={0,2}$/))
 
 // 0.1.6: полный размер может отсутствовать в памяти до ленивой
 // загрузки; тогда обязательна ссылка objectId на зашифрованный
 // объект. Все новые поля опциональны, хранилище 0.1.5 открывается
 // без миграции, а резервная копия с data читается старым клиентом.
 export const imageSchema = z.object({
-  id: z.string().uuid(),
-  name: z.string().max(255),
+  id: z.uuid(),
+  name: str(255),
   type: z.enum([
     "image/png",
     "image/jpeg",
     "image/webp"
   ]),
-  data: base64Data.optional(),
-  objectId: z.string().uuid().optional(),
-  thumbObjectId: z.string().uuid().optional(),
-  thumbType: z.literal("image/webp").optional(),
-  thumb: base64Data.optional(),
-  size: z.number().int().nonnegative().optional(),
-  hash: z.string().max(100).optional(),
-  thumbHash: z.string().max(100).optional(),
-  ocr: z.string().max(20000).optional()
-}).refine(
+  data: z.optional(base64Data),
+  objectId: z.optional(z.uuid()),
+  thumbObjectId: z.optional(z.uuid()),
+  thumbType: z.optional(z.literal("image/webp")),
+  thumb: z.optional(base64Data),
+  size: z.optional(intMin(0)),
+  hash: z.optional(str(100)),
+  thumbHash: z.optional(str(100)),
+  ocr: z.optional(str(20000))
+}).check(z.refine(
   image => Boolean(image.data || image.objectId),
   { message: "У изображения нет данных и ссылки на объект." }
-)
+))
 
 export const fileAttachmentSchema = z.object({
-  id: z.string().uuid(),
-  name: z.string().max(255),
-  type: z.string().max(128),
-  size: z.number().int().min(0).max(15_000_000),
-  data: z.string().max(22_000_000).optional(),
-  objectId: z.string().uuid().optional(),
-  hash: z.string().max(128).optional()
+  id: z.uuid(),
+  name: str(255),
+  type: str(128),
+  size: intRange(0, 15_000_000),
+  data: z.optional(str(22_000_000)),
+  objectId: z.optional(z.uuid()),
+  hash: z.optional(str(128))
 })
 
-export type FileAttachment = z.infer<typeof fileAttachmentSchema>
+export type FileAttachment = z.output<typeof fileAttachmentSchema>
 
 export const noteSchema = z.object({
-  id: z.string().uuid(),
-  title: z.string().max(300),
-  body: z.string().max(1000000),
-  folder: z.string().max(100),
-  tags: z.array(z.string().max(100)).max(100),
-  images: z.array(imageSchema).max(10),
-  files: z.array(fileAttachmentSchema).max(10).optional(),
+  id: z.uuid(),
+  title: str(300),
+  body: str(1000000),
+  folder: str(100),
+  tags: arr(str(100), 100),
+  images: arr(imageSchema, 10),
+  files: z.optional(arr(fileAttachmentSchema, 10)),
   color: z.enum([
     "default",
     "violet",
@@ -71,27 +80,27 @@ export const noteSchema = z.object({
   pinned: z.boolean(),
   archived: z.boolean(),
   deleted: z.boolean(),
-  pattern: z.enum(["dots", "lines", "grid", "diagonal", "waves"]).optional(),
-  remindAt: z.number().int().positive().optional(),
-  created: z.number().int().nonnegative(),
-  updated: z.number().int().nonnegative()
+  pattern: z.optional(z.enum(["dots", "lines", "grid", "diagonal", "waves"])),
+  remindAt: z.optional(z.int().check(z.positive())),
+  created: intMin(0),
+  updated: intMin(0)
 })
 
 // Реестр папок: пустые папки, цвет, порядок. Путь заметки остаётся
 // источником правды, реестр лишь дополняет его.
 export const folderMetaSchema = z.object({
-  path: z.string().min(1).max(1200),
-  color: z.enum([
+  path: z.string().check(z.minLength(1), z.maxLength(1200)),
+  color: z.optional(z.enum([
     "default", "violet", "blue", "green", "amber", "rose"
-  ]).optional(),
-  order: z.number().int().nonnegative().max(100000).optional()
+  ])),
+  order: z.optional(intRange(0, 100000))
 })
 
 export const inboxKeySchema = z.object({
-  publicPem: z.string().max(4096),
+  publicPem: str(4096),
   wrappedPrivate: z.object({
-    iv: z.string().max(32),
-    cipher: z.string().max(8192)
+    iv: str(32),
+    cipher: str(8192)
   })
 })
 
@@ -100,8 +109,8 @@ export const inboxKeySchema = z.object({
 // знает только клиент Muninn и конфиг виджета на ПК владельца.
 export const widgetKeySchema = z.object({
   wrapped: z.object({
-    iv: z.string().max(32),
-    cipher: z.string().max(256)
+    iv: str(32),
+    cipher: str(256)
   })
 })
 
@@ -111,27 +120,27 @@ export const MAX_NOTES = 20000
 
 export const vaultSchema = z.object({
   schemaVersion: z.literal(1),
-  id: z.string().uuid(),
-  notes: z.array(noteSchema).max(MAX_NOTES),
-  folders: z.array(folderMetaSchema).max(3000).default([]),
-  inboxKey: inboxKeySchema.optional(),
-  widgetKey: widgetKeySchema.optional(),
+  id: z.uuid(),
+  notes: arr(noteSchema, MAX_NOTES),
+  folders: z._default(arr(folderMetaSchema, 3000), []),
+  inboxKey: z.optional(inboxKeySchema),
+  widgetKey: z.optional(widgetKeySchema),
   // Последние применённые команды виджета: дедуп по commandId.
-  widgetCommands: z.array(z.string().max(128)).max(200).optional(),
-  searches: z.array(z.string().max(300)).max(30).optional(),
-  sectionPrefs: z.object({
-    order: z.array(z.string()).max(2000).optional(),
-    icons: z.record(z.string(), z.string().max(30)).optional(),
-    sort: z.enum(["alpha", "count", "custom"]).optional()
-  }).optional()
+  widgetCommands: z.optional(arr(str(128), 200)),
+  searches: z.optional(arr(str(300), 30)),
+  sectionPrefs: z.optional(z.object({
+    order: z.optional(arr(z.string(), 2000)),
+    icons: z.optional(z.record(z.string(), str(30))),
+    sort: z.optional(z.enum(["alpha", "count", "custom"]))
+  }))
 })
 
-export type FolderEntry = z.infer<typeof folderMetaSchema>
+export type FolderEntry = z.output<typeof folderMetaSchema>
 
-export type Note = z.infer<typeof noteSchema>
-export type Vault = z.infer<typeof vaultSchema>
-export type ImageData = z.infer<typeof imageSchema>
-export type StartPage = z.infer<typeof pageSchema>
+export type Note = z.output<typeof noteSchema>
+export type Vault = z.output<typeof vaultSchema>
+export type ImageData = z.output<typeof imageSchema>
+export type StartPage = z.output<typeof pageSchema>
 
 export function emptyVault(): Vault {
   return {

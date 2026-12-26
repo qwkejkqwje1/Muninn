@@ -18,7 +18,7 @@ const enc = new TextEncoder()
 const dec = new TextDecoder()
 
 describe("v2 manifest gzip compression & backwards compatibility", () => {
-  it("compresses large manifests and decodes both gzipped and legacy plain JSON", () => {
+  it("compresses large manifests and decodes both gzipped and legacy plain JSON", async () => {
     const manifest = {
       schemaVersion: 2,
       vaultId: "11111111-1111-4111-8111-111111111111",
@@ -31,11 +31,11 @@ describe("v2 manifest gzip compression & backwards compatibility", () => {
       attachments: {}
     }
     const raw = enc.encode(JSON.stringify(manifest))
-    const gz = encodeManifestBytes(manifest)
+    const gz = await encodeManifestBytes(manifest)
     expect(gz.byteLength).toBeLessThan(raw.byteLength / 3)
-    expect(decodeManifestBytes(gz)).toEqual(manifest)
+    expect(await decodeManifestBytes(gz)).toEqual(manifest)
     // Legacy uncompressed manifest still decodes identically
-    expect(decodeManifestBytes(raw)).toEqual(manifest)
+    expect(await decodeManifestBytes(raw)).toEqual(manifest)
   })
 })
 

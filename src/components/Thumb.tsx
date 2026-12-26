@@ -1,5 +1,5 @@
 import { Image as ImageIcon } from "lucide-react"
-import { useLazyThumb } from "../core/lazy-thumb"
+import { getCachedThumb, useLazyThumb } from "../core/lazy-thumb"
 import type { ImageData } from "../core/models"
 
 // Миниатюра для карточек и списка редактора. Старой картинке без
@@ -13,7 +13,8 @@ export function Thumb({
   className?: string
 }) {
   const watch = useLazyThumb(image)
-  if (image.thumb) {
+  const thumb = getCachedThumb(image)
+  if (thumb) {
     return (
       <img
         draggable={false}
@@ -21,7 +22,7 @@ export function Thumb({
         alt={image.name}
         loading="lazy"
         decoding="async"
-        src={"data:image/webp;base64," + image.thumb}
+        src={"data:image/webp;base64," + thumb}
       />
     )
   }
