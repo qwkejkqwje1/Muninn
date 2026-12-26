@@ -1064,9 +1064,6 @@ export async function replaceVault(
     await putObject(object.id, object.kind, object.bytes, true)
     onProgress?.(++done, objects.length)
   }
-  // Владелец сам заменяет хранилище копией: прежняя отметка поколения
-  // иначе приняла бы восстановленное за атаку отката.
-  clearRollbackWatermark(source.vault.id)
   const exists = head.exists && head.manifestId
   const session: Session = {
     key: source.key,
@@ -1079,12 +1076,21 @@ export async function replaceVault(
       history: source.v2?.history
     }
   }
-  if (!exists) return publishNew(session, onProgress)
-  return persistV2(
-    session, session.vault, undefined,
-    (expected, id, generation) =>
-      publishRekey(expected, id, generation, session.envelope),
-    onProgress)
+  const result = exists
+    ? await persistV2(
+      session, session.vault, undefined,
+      (expected, id, generation) =>
+        publishRekey(expected, id, generation, session.envelope),
+      onProgress)
+    : await publishNew(session, onProgress)
+  // Владелец сам заменяет хранилище копией: прежняя отметка поколения
+  // иначе приняла бы восстановленное за атаку отката. Сбрасываем только
+  // после успешной публикации: упавшая замена guard не трогает.
+  clearRollbackWatermark(source.vault.id)
+  if (result.v2?.generation) {
+    recordGeneration(source.vault.id, result.v2.generation)
+  }
+  return result
 }
 
 export async function importV1ToV2(

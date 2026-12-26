@@ -1,7 +1,7 @@
 // Чтение .muninn.zip целиком в памяти: расшифровка и сверка манифеста,
 // заметок, вложений и истории. Модуль ничего не пишет и не ходит в
 // сеть — им пользуются и «Проверить копию», и восстановление.
-import { strFromU8, unzipSync } from "fflate"
+import { strFromU8, Unzip, UnzipInflate, UnzipPassThrough } from "fflate"
 import {
   base64, envelopeSchema, unwrapVaultKey, type Envelope
 } from "./crypto"
@@ -79,6 +79,45 @@ export function journal(title: string, next?: Progress): Progress {
 
 const pause = () => new Promise<void>(resolve => setTimeout(resolve))
 
+// Распаковка кусками с уступкой UI: один синхронный unzipSync на
+// архиве в десятки мегабайт морозил вкладку целиком.
+async function unzipChunked(
+  zipBytes: Uint8Array, onProgress?: Progress
+): Promise<Record<string, Uint8Array>> {
+  const entries: Record<string, Uint8Array> = {}
+  const unzip = new Unzip(file => {
+    const parts: Uint8Array[] = []
+    let size = 0
+    file.ondata = (error, chunk, final) => {
+      if (error) throw error
+      if (chunk?.length) {
+        parts.push(chunk)
+        size += chunk.length
+      }
+      if (final) {
+        const whole = new Uint8Array(size)
+        let offset = 0
+        for (const part of parts) {
+          whole.set(part, offset)
+          offset += part.length
+        }
+        entries[file.name] = whole
+      }
+    }
+    file.start()
+  })
+  unzip.register(UnzipPassThrough)
+  unzip.register(UnzipInflate)
+  const step = 4 * 1024 * 1024
+  for (let at = 0; at < zipBytes.length; at += step) {
+    const end = Math.min(at + step, zipBytes.length)
+    unzip.push(zipBytes.subarray(at, end), end === zipBytes.length)
+    onProgress?.("Распаковка архива", end, zipBytes.length)
+    if (end < zipBytes.length) await pause()
+  }
+  return entries
+}
+
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(v => typeof v === "string")
 
@@ -101,15 +140,12 @@ export async function readBackup(
     kind: BrokenItem["kind"], id: string, name: string, reason: string
   ) => void report.broken.push({ kind, id, name, reason })
 
-  options.onProgress?.("Распаковка архива", 0, 1)
-  await pause()
   let entries: Record<string, Uint8Array>
   try {
-    entries = unzipSync(zipBytes)
+    entries = await unzipChunked(zipBytes, options.onProgress)
   } catch {
     return fail("Архив не читается: файл обрезан, повреждён или это не ZIP.")
   }
-  options.onProgress?.("Распаковка архива", 1, 1)
 
   if (!entries["header.json"]) {
     return fail("В архиве нет header.json: это не копия Muninn или она обрезана.")
@@ -198,7 +234,8 @@ export async function readBackup(
             else report.files++
             attachments.set(item.id, true)
           }
-          item.data = base64(bytes)
+          // Проверке нужна только расшифровка: байты не копим.
+          item.data = options.keepData ? base64(bytes) : "AAAA"
           item.size = bytes.byteLength
           return true
         } catch (error) {
@@ -228,11 +265,6 @@ export async function readBackup(
       } else {
         report.notes++
         if (parsed.data.deleted) report.trashed++
-        // Проверке байты после сверки формата не нужны: не копим их.
-        if (!options.keepData) {
-          for (const image of parsed.data.images) image.data = "AAAA"
-          for (const file of parsed.data.files ?? []) file.data = undefined
-        }
         notes.push(parsed.data)
       }
     } catch (error) {

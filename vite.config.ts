@@ -68,7 +68,7 @@ export default defineConfig({
     })
   ],
   build: {
-    target: "es2022",
+    target: "es2020",
     sourcemap: false,
     chunkSizeWarningLimit: 1200,
     // Шрифт, вшитый в CSS как data:, блокирует CSP (font-src 'self').

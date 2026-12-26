@@ -5,7 +5,8 @@ const cloud = {
   store: new Map<string, Uint8Array>(),
   head: null as string | null,
   generation: 0,
-  writes: 0
+  writes: 0,
+  failPublish: false
 }
 vi.mock("./cloud-client", async original => {
   const real = await original<typeof import("./cloud-client")>()
@@ -19,6 +20,7 @@ vi.mock("./cloud-client", async original => {
     cloud.store.set(id, b)
   }
   const publish = async (_e: unknown, id: string, generation: number) => {
+    if (cloud.failPublish) throw new Error("публикация упала")
     cloud.writes++
     cloud.head = id
     cloud.generation = generation
@@ -55,6 +57,8 @@ const { buildChunkedZipBytes, restoreChunkedZip } = await import("./portable")
 const { readBackup } = await import("./backup-read")
 const { hydrateVault } = await import("./attachment-cache")
 const { markCheckpoint } = await import("./history")
+const { getLastSeenGeneration, recordGeneration } =
+  await import("./rollback-guard")
 const { newNote } = await import("./models")
 
 const password = "длинный-тестовый-пароль"
@@ -65,6 +69,7 @@ function wipe() {
   cloud.store.clear()
   cloud.head = null
   cloud.generation = 0
+  cloud.failPublish = false
 }
 
 // Живое хранилище: картинки, файл, история, корзина, папки, поиски.
@@ -159,6 +164,19 @@ describe("восстановление копии в пустое хранили
     }
   }, 60000)
 
+  it("упавшая публикация не сбрасывает защиту от отката", async () => {
+    const { session, zip } = await makeZip()
+    recordGeneration(session.vault.id, 99)
+    wipe()
+    cloud.failPublish = true
+    await expect(replaceVault(await restoreChunkedZip(zip, password)))
+      .rejects.toThrow("публикация упала")
+    expect(getLastSeenGeneration(session.vault.id)).toBe(99)
+    cloud.failPublish = false
+    await replaceVault(await restoreChunkedZip(zip, password))
+    expect(getLastSeenGeneration(session.vault.id)).toBeLessThan(99)
+  }, 60000)
+
   it("малая копия .muninn тоже загружает вложения", async () => {
     const { session } = await source()
     const hydrated = await hydrateVault(session, session.vault,
@@ -190,6 +208,17 @@ describe("проверить копию", () => {
     const byKey = await readBackup(zip, recovery, { recoveryMode: true })
     expect(byKey.report.notes).toBe(2)
     expect(cloud.writes).toBe(writes)
+  }, 60000)
+
+  it("без keepData байты вложений не отдаются, с keepData — отдаются", async () => {
+    const { zip, noteId } = await makeZip()
+    const check = await readBackup(zip, password)
+    expect(check.report).toMatchObject({ images: 1, files: 1, broken: [] })
+    expect(check.data).toBeUndefined()
+    const kept = await readBackup(zip, password, { keepData: true })
+    const note = kept.data!.vault.notes.find(n => n.id === noteId)!
+    expect(note.images[0].data).toBe(bytes(9))
+    expect(note.files![0].data).toBe(bytes(3))
   }, 60000)
 
   it("обрезанный файл, битый манифест, неверный пароль", async () => {
