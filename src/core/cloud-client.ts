@@ -5,6 +5,7 @@ import {
   envelopeSchema,
   type Envelope
 } from "./crypto"
+import type { MirrorCopyResult, MirrorObject } from "./mirror"
 
 export type CloudStatus =
   | "disconnected"
@@ -729,18 +730,6 @@ export async function issueApiKey(
   return { id, token: data.token, expiresAt: data.expiresAt }
 }
 
-export interface MirrorSyncResult {
-  enabled: boolean
-  copied: number
-  present: number
-  failed: number
-  firstError?: string | null
-  total?: number
-  batch: number
-  nextCursor: string | null
-  done: boolean
-}
-
 export interface BackendTestResult {
   ok: boolean
   provider: string
@@ -756,13 +745,58 @@ export async function testBackendConnection(): Promise<BackendTestResult> {
   })
 }
 
-export async function syncMirrorBatch(
-  cursor: string | null
-): Promise<MirrorSyncResult> {
-  return request<MirrorSyncResult>("/api/v1/mirror/sync", {
+export async function getMirrorRegistry(
+  after: string | null
+): Promise<{ rows: MirrorObject[]; next: string | null }> {
+  return request("/api/v1/mirror/registry" +
+    (after ? "?after=" + encodeURIComponent(after) : ""))
+}
+
+// Список файлов зеркала приходит XML как есть, мимо request().
+export async function getMirrorListPage(
+  token: string | null
+): Promise<{ provider: string; xml: string }> {
+  if (!accessToken) {
+    throw new CloudError("Сервер не подключён.", "NO_ACCESS", 401)
+  }
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 90000)
+  try {
+    const response = await fetch("/api/v1/mirror/list" +
+      (token ? "?token=" + encodeURIComponent(token) : ""), {
+      headers: { Authorization: "Bearer " + accessToken },
+      mode: "same-origin", credentials: "omit", redirect: "error",
+      cache: "no-store", referrerPolicy: "no-referrer",
+      signal: controller.signal
+    })
+    if (!response.ok) {
+      const error = await response.json().catch(() => null) as
+        { code?: string; message?: string } | null
+      throw new CloudError(
+        error?.message || "Зеркало не отдало список.",
+        error?.code || "UNKNOWN", response.status)
+    }
+    return {
+      provider: response.headers.get("X-Muninn-List") || "webdav",
+      xml: await response.text()
+    }
+  } catch (error) {
+    if (error instanceof CloudError) throw error
+    throw new CloudError(
+      "Список зеркала не получен: нет связи или слишком долго.",
+      "NETWORK_ERROR", 0)
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+
+export async function copyToMirror(
+  items: { id: string; replace?: boolean }[]
+): Promise<MirrorCopyResult> {
+  return request<MirrorCopyResult>("/api/v1/mirror/sync", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ cursor })
+    body: JSON.stringify({ items })
   })
 }
 

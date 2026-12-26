@@ -219,6 +219,7 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     ["PUT", "/api/v1/widget/tasks"], ["POST", "/api/v1/link-preview"],
     ["GET", "/api/v1/usage"], ["GET", "/api/v1/backends"],
     ["POST", "/api/v1/backends/test"], ["POST", "/api/v1/mirror/sync"],
+    ["GET", "/api/v1/mirror/registry"], ["GET", "/api/v1/mirror/list"],
     ["POST", "/api/v1/signal/ticket"], ["POST", "/api/v1/publish"],
     ["POST", "/api/v1/rekey"], ["POST", "/api/v1/cleanup"],
     ["GET", "/api/v1/storage"]

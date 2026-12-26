@@ -1425,61 +1425,124 @@ function backendsInfo(env: Env): Response {
   }
 }
 
-// Догнать зеркало порциями: клиент вызывает, пока done=false.
-// Копируются только объекты, которых в зеркале нет; каждый объект
-// перед копированием проверяется по SHA-256 из D1.
-const MIRROR_BATCH = 100
+// Зеркало (0.6.65). Воркер не сравнивает сам: отдаёт страницу
+// реестра и список файлов зеркала, сравнивает клиент.
+const MIRROR_REGISTRY_PAGE = 1000
+// Бесплатный воркер даёт 50 подзапросов. Один объект в худшем обычном
+// случае — HEAD, чтение из двух-трёх мест, MKCOL и два PUT.
+const MIRROR_COPY_BATCH = 6
 
-async function syncMirror(request: Request, env: Env): Promise<Response> {
-  let body: { cursor?: unknown }
-  try { body = await request.json() } catch { body = {} }
-  // Курсор по object_id вместо OFFSET: OFFSET на каждой пачке
-  // перечитывает все предыдущие строки, а COUNT(*) сканирует всю
-  // таблицу — на 10 тыс. объектов одна проверка зеркала съедала
-  // ~1,5 млн чтений D1 из бесплатного лимита 5 млн/сутки.
-  // total считаем только на первой пачке (без курсора).
-  const cursor = typeof body?.cursor === "string" &&
-    OBJECT_ID.test(body.cursor) ? body.cursor : null
-
-  let total = 0
-  if (!cursor) {
-    const totalRow = await env.DB.prepare(
-      "SELECT COUNT(*) AS total FROM cloud_objects"
-    ).first<{ total: number }>().catch(() => null)
-    total = Number(totalRow?.total ?? 0)
+async function mirrorRegistry(url: URL, env: Env): Promise<Response> {
+  const after = url.searchParams.get("after") || ""
+  if (after && !OBJECT_ID.test(after)) {
+    return failure(400, "INVALID_CURSOR", "Некорректный курсор.")
   }
-
-  const { results } = cursor
-    ? await env.DB.prepare(`
-        SELECT object_id, kind, content_sha256
-        FROM cloud_objects WHERE object_id > ?
-        ORDER BY object_id LIMIT ?`)
-        .bind(cursor, MIRROR_BATCH)
-        .all<{ object_id: string; kind: string; content_sha256: string }>()
-    : await env.DB.prepare(`
-        SELECT object_id, kind, content_sha256
-        FROM cloud_objects ORDER BY object_id LIMIT ?`)
-        .bind(MIRROR_BATCH)
-        .all<{ object_id: string; kind: string; content_sha256: string }>()
+  // Курсор по первичному ключу: без COUNT(*) и OFFSET.
+  const { results } = await env.DB.prepare(
+    "SELECT object_id, kind, encrypted_size FROM cloud_objects " +
+    "WHERE object_id > ? ORDER BY object_id LIMIT ?"
+  ).bind(after, MIRROR_REGISTRY_PAGE)
+    .all<{ object_id: string; kind: string; encrypted_size: number }>()
   const rows = results ?? []
-
-  const blobs = createBlobStore(env)
-  const entries = rows.map(row => ({
-    key: "objects/" + row.object_id,
-    kind: row.kind,
-    sha: row.content_sha256
-  }))
-  const result = await blobs.syncMirror(
-    entries,
-    sha => async (bytes: Bytes) => await sha256(bytes) === sha)
-
   return json({
     ok: true,
-    ...result,
-    total,
-    batch: rows.length,
-    nextCursor: rows.length ? rows[rows.length - 1].object_id : cursor,
-    done: rows.length < MIRROR_BATCH
+    rows: rows.map(row => ({
+      id: row.object_id, kind: row.kind, size: Number(row.encrypted_size)
+    })),
+    next: rows.length === MIRROR_REGISTRY_PAGE
+      ? rows[rows.length - 1].object_id : null
+  })
+}
+
+async function mirrorList(url: URL, env: Env): Promise<Response> {
+  let listed
+  try {
+    listed = await store(env).listMirror(url.searchParams.get("token"))
+  } catch (error) {
+    return failure(502, "MIRROR_LIST_FAILED",
+      "Зеркало не отдало список: " +
+      String((error as Error)?.message || error).slice(0, 160))
+  }
+  if (!listed) {
+    return failure(404, "MIRROR_DISABLED", "Зеркало не подключено.")
+  }
+  return new Response(listed.response.body, {
+    headers: {
+      "Content-Type": "application/xml; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Muninn-List": listed.provider
+    }
+  })
+}
+
+// Копирует до MIRROR_COPY_BATCH названных объектов; каждый перед
+// записью проверяется по SHA-256 из D1.
+async function syncMirror(request: Request, env: Env): Promise<Response> {
+  const body: { items?: unknown } | null =
+    await request.json().catch(() => null)
+  const items = Array.isArray(body?.items)
+    ? body.items as { id?: unknown; replace?: unknown }[] : null
+  if (!items || !items.length || items.length > MIRROR_COPY_BATCH ||
+      !items.every(item =>
+        typeof item?.id === "string" && OBJECT_ID.test(item.id))) {
+    return failure(400, "INVALID_MIRROR_BATCH",
+      "Ожидается от 1 до " + MIRROR_COPY_BATCH + " объектов.")
+  }
+  const replace = new Map(
+    items.map(item => [item.id as string, item.replace === true]))
+  const ids = [...replace.keys()]
+  const { results } = await env.DB.prepare(
+    "SELECT object_id, kind, content_sha256 FROM cloud_objects " +
+    "WHERE object_id IN (" + ids.map(() => "?").join(",") + ")"
+  ).bind(...ids)
+    .all<{ object_id: string; kind: string; content_sha256: string }>()
+  let rows = results ?? []
+
+  const blobs = store(env)
+  let headerCopied = 0
+  const headerErrors: { key: string; message: string }[] = []
+  // Действующий заголовок после смены пароля лежит в cloud_head, а не в
+  // реестре: переписываем его в зеркало при каждом догоне.
+  if (rows.some(row => row.object_id === "header")) {
+    const head = await env.DB.prepare(
+      "SELECT header FROM cloud_head WHERE id = 1"
+    ).first<{ header: string | null }>().catch(() => null)
+    if (head?.header) {
+      rows = rows.filter(row => row.object_id !== "header")
+      try {
+        if (await blobs.putMirror(
+          "objects/header", new TextEncoder().encode(head.header))) {
+          headerCopied = 1
+        }
+      } catch (error) {
+        headerErrors.push({
+          key: "objects/header",
+          message: String((error as Error)?.message || error).slice(0, 160)
+        })
+      }
+    }
+  }
+
+  const result = await blobs.syncMirror(
+    rows.map(row => ({
+      key: "objects/" + row.object_id,
+      kind: row.kind,
+      sha: row.content_sha256,
+      replace: replace.get(row.object_id)
+    })),
+    sha => async (bytes: Bytes) => await sha256(bytes) === sha)
+
+  const errors = [...headerErrors, ...result.errors]
+  return json({
+    ok: true,
+    enabled: result.enabled,
+    copied: result.copied + headerCopied,
+    present: result.present,
+    failed: errors.length,
+    errors: errors.map(error => ({
+      id: error.key.slice("objects/".length), message: error.message
+    }))
   })
 }
 
@@ -1826,6 +1889,10 @@ async function api(
     return getUsage(env)
   if (url.pathname === "/api/v1/backends" && request.method === "GET")
     return backendsInfo(env)
+  if (url.pathname === "/api/v1/mirror/registry" && request.method === "GET")
+    return mirrorRegistry(url, env)
+  if (url.pathname === "/api/v1/mirror/list" && request.method === "GET")
+    return mirrorList(url, env)
   if (url.pathname === "/api/v1/mirror/sync" && request.method === "POST")
     return syncMirror(request, env)
   if (url.pathname === "/api/v1/head2" && request.method === "GET")

@@ -42,6 +42,9 @@ export interface BlobStore {
   has(key: string): Promise<boolean>
   delete(key: string): Promise<void>
   probe?(): Promise<ProbeResult>
+  // Сырой XML со списком объектов: разбирает клиент, чтобы не тратить
+  // CPU воркера.
+  list?(token: string | null): Promise<Response>
 }
 
 export interface ProbeResult {
@@ -215,6 +218,23 @@ export function s3Store(env: Env, fetcher: Fetcher = fetch): BlobStore {
       if (!response.ok) throw new Error("S3 PUT " + response.status)
     },
 
+    // ListObjectsV2: до 1000 ключей на страницу.
+    async list(token: string | null) {
+      const url = `${endpoint}/${encodeURIComponent(env.S3_BUCKET!)}` +
+        "?list-type=2&prefix=" + encodeURIComponent(prefix + "objects/") +
+        (token ? "&continuation-token=" + encodeURIComponent(token) : "")
+      const headers = await signV4({
+        method: "GET", url, region,
+        payloadHash: await sha256Hex(new Uint8Array(0)),
+        accessKeyId: env.S3_ACCESS_KEY_ID!,
+        secretAccessKey: env.S3_SECRET_ACCESS_KEY!
+      })
+      delete headers.host
+      const response = await fetcher(url, { method: "GET", headers })
+      if (!response.ok) throw new Error("S3 LIST " + response.status)
+      return response
+    },
+
     async has(key: string) {
       const response = await call("HEAD", key)
       if (response.status === 404) return false
@@ -273,7 +293,8 @@ export function webdavStore(env: Env, fetcher: Fetcher = fetch): BlobStore {
   const urlFor = (key: string): string => `${base}/${encodeKey(prefix + key)}`
 
   async function call(
-    method: string, url: string, body?: Bytes
+    method: string, url: string, body?: Bytes,
+    extra: Record<string, string> = {}, timeoutMs = 20000
   ): Promise<Response> {
     let lastError: unknown = null
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -282,10 +303,11 @@ export function webdavStore(env: Env, fetcher: Fetcher = fetch): BlobStore {
           method,
           headers: {
             Authorization: auth,
-            ...(body ? { "Content-Type": "application/octet-stream" } : {})
+            ...(body ? { "Content-Type": "application/octet-stream" } : {}),
+            ...extra
           },
           body: body as BodyInit,
-          signal: AbortSignal.timeout(20000)
+          signal: AbortSignal.timeout(timeoutMs)
         })
         if (!RETRYABLE_WEBDAV.has(response.status) || attempt === 2) {
           return response
@@ -364,6 +386,19 @@ export function webdavStore(env: Env, fetcher: Fetcher = fetch): BlobStore {
       if (!response.ok && response.status !== 404) {
         throw new Error("WebDAV DELETE " + response.status)
       }
+    },
+
+    // Один PROPFIND отдаёт все файлы папки objects/ с размерами.
+    async list() {
+      const response = await call("PROPFIND",
+        `${base}/${encodeKey(prefix + "objects")}/`,
+        undefined, { Depth: "1" }, 60000)
+      // Папки ещё нет — зеркало пустое.
+      if (response.status === 404) {
+        return new Response('<multistatus xmlns="DAV:"/>')
+      }
+      if (!response.ok) throw new Error("WebDAV PROPFIND " + response.status)
+      return response
     },
 
     async probe() {
@@ -530,12 +565,25 @@ export interface BlobStoreSet {
   }>
   delete(key: string): Promise<void>
   syncMirror(
-    entries: { key: string; kind: string; sha: string }[],
+    entries: MirrorEntry[],
     verifyFor: (sha: string) => (bytes: Bytes) => Promise<boolean>
   ): Promise<{
     enabled: boolean; copied: number; present: number
     failed: number; firstError: string | null
+    errors: { key: string; message: string }[]
   }>
+  // null — зеркало не подключено.
+  listMirror(token: string | null):
+    Promise<{ provider: string; response: Response } | null>
+  putMirror(key: string, bytes: Bytes): Promise<boolean>
+}
+
+export interface MirrorEntry {
+  key: string
+  kind: string
+  sha: string
+  // Файл в зеркале есть, но другого размера: переписать.
+  replace?: boolean
 }
 
 export function createBlobStore(
@@ -728,52 +776,62 @@ export function createBlobStore(
       await this.deleteDetailed(key)
     },
 
-    // Догнать зеркало: копирует только то, чего в нём нет.
+    async listMirror(token: string | null) {
+      if (!mirror?.list) return null
+      return { provider: mirror.name, response: await mirror.list(token) }
+    },
+
+    async putMirror(key: string, bytes: Bytes) {
+      if (!mirror) return false
+      await mirror.put(key, bytes)
+      return true
+    },
+
+    // Догнать зеркало: копирует только то, чего в нём нет. «Уже есть»
+    // говорится только после ответа самого зеркала, не по настройкам.
     async syncMirror(
-      entries: { key: string; kind: string; sha: string }[],
+      entries: MirrorEntry[],
       verifyFor: (sha: string) => (bytes: Bytes) => Promise<boolean>
     ) {
+      const errors: { key: string; message: string }[] = []
       if (!mirror) {
-        return { enabled: false, copied: 0, present: 0, failed: 0, firstError: null }
+        return {
+          enabled: false, copied: 0, present: 0, failed: 0,
+          firstError: null, errors
+        }
       }
-      let copied = 0, present = 0, failed = 0
-      let firstError: string | null = null
+      let copied = 0, present = 0
       let next = 0
       const worker = async () => {
         while (next < entries.length) {
-          const { key, kind, sha } = entries[next++]
+          const { key, kind, sha, replace } = entries[next++]
           try {
-            // Вложения при bulk=зеркало уже лежат в том же Koofr:
-            // HEAD по каждому из сотен объектов — лишние запросы.
-            if (kind === "attachment" && bulk && bulk.name === mirror.name) {
-              present++; continue
-            }
-            // BLOB_PRIMARY=тот же провайдер, что зеркало: заметки уже
-            // пишутся прямо туда, HEAD по каждой — лишние запросы.
-            if (externalPrimary && storeFor(kind) === externalPrimary &&
-                externalPrimary.name === mirror.name) {
-              present++; continue
-            }
-            if (await mirror.has(key)) { present++; continue }
+            if (!replace && await mirror.has(key)) { present++; continue }
             const found = await this.get(key, kind, verifyFor(sha))
-            if (!found.bytes || found.from === mirror.name) {
-              failed++
-              if (!firstError) firstError = "объект не найден в основном хранилище"
+            if (!found.bytes) {
+              errors.push({
+                key, message: "нет исправной копии ни в одном хранилище"
+              })
               continue
             }
+            // Прочитано из самого зеркала и SHA-256 сошёлся.
+            if (found.from === mirror.name) { present++; continue }
             await mirror.put(key, found.bytes)
             copied++
           } catch (error) {
-            failed++
-            if (!firstError) {
-              firstError = String((error as Error)?.message || error).slice(0, 160)
-            }
+            errors.push({
+              key,
+              message: String((error as Error)?.message || error).slice(0, 160)
+            })
           }
         }
       }
       await Promise.all(Array.from(
-        { length: Math.min(10, entries.length) }, worker))
-      return { enabled: true, copied, present, failed, firstError }
+        { length: Math.min(3, entries.length) }, worker))
+      return {
+        enabled: true, copied, present, failed: errors.length,
+        firstError: errors[0]?.message ?? null, errors
+      }
     }
   }
 }

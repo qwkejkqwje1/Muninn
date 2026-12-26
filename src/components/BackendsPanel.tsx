@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react"
-import { Copy, LoaderCircle } from "lucide-react"
-
 import {
   getBackends,
-  syncMirrorBatch,
   testBackendConnection,
   type BackendsInfo,
   type BackendTestResult
 } from "../core/cloud-client"
+import MirrorPanel from "./MirrorPanel"
 
 const NAMES: Record<string, string> = {
   s3: "S3-совместимое (R2, Backblaze B2, Wasabi, MinIO…)",
@@ -194,68 +192,12 @@ function ConnectWizard() {
 export default function BackendsPanel() {
   const [info, setInfo] = useState<BackendsInfo | null>(null)
   const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [report, setReport] = useState("")
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<BackendTestResult | null>(null)
-  const [progress, setProgress] = useState<{
-    done: number
-    total: number
-    copied: number
-    present: number
-    failed: number
-  } | null>(null)
-
   useEffect(() => {
     getBackends().then(setInfo).catch(() =>
       setError("Не удалось получить состояние хранилищ."))
   }, [])
-
-  async function syncMirror() {
-    setBusy(true)
-    setReport("Проверяю подключение к зеркалу…")
-    setProgress({ done: 0, total: 0, copied: 0, present: 0, failed: 0 })
-    setError("")
-    let cursor: string | null = null, seen = 0, copied = 0, present = 0, failed = 0, total = 0
-    let firstError = ""
-    try {
-      for (;;) {
-        const part = await syncMirrorBatch(cursor)
-        if (!part.enabled) {
-          setReport("Зеркало не подключено.")
-          setProgress(null)
-          return
-        }
-        copied += part.copied
-        present += part.present
-        failed += part.failed
-        if (part.total && part.total > 0) total = part.total
-        if (!firstError && part.firstError) firstError = part.firstError
-        cursor = part.nextCursor
-        seen += part.batch
-        const effectiveTotal = Math.max(total, seen)
-        setProgress({ done: seen, total: effectiveTotal, copied, present, failed })
-        const pct = effectiveTotal
-          ? Math.min(100, Math.round((seen / effectiveTotal) * 100))
-          : 0
-        setReport(
-          effectiveTotal
-            ? `Синхронизация: ${seen} / ${effectiveTotal} (${pct}%) · скопировано ${copied}, уже было ${present}`
-            : `Проверено ${seen} объектов…`
-        )
-        if (part.done) break
-      }
-      setReport(
-        `Готово. Скопировано: ${copied}, уже было: ${present}` +
-        (failed ? `, не удалось: ${failed}` +
-          (firstError ? ` (${firstError})` : "") : "") + ".")
-    } catch {
-      setError("Синхронизация прервана. Повторите: уже скопированное " +
-        "заново не копируется.")
-    } finally {
-      setBusy(false)
-    }
-  }
 
   return (
     <div className="backends">
@@ -289,7 +231,7 @@ export default function BackendsPanel() {
         <button
           type="button"
           className="outlined"
-          disabled={testing || busy}
+          disabled={testing}
           onClick={async () => {
             setTesting(true)
             setTestResult(null)
@@ -319,22 +261,7 @@ export default function BackendsPanel() {
         </p>
       )}
       {info?.mirror && (
-        <>
-          <button onClick={() => void syncMirror()} disabled={busy}>
-            {busy
-              ? <LoaderCircle size={16} className="spin" />
-              : <Copy size={16} />}
-            {busy ? "Синхронизирую…" : "Догнать зеркало"}
-          </button>
-          {progress && progress.total > 0 && (
-            <progress
-              className="mirror-progress"
-              value={progress.done}
-              max={progress.total}
-            />
-          )}
-          {report && <p className="muted">{report}</p>}
-        </>
+        <MirrorPanel sharedWithBulk={info.bulk === info.mirror} />
       )}
     </div>
   )
