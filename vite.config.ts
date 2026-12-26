@@ -64,7 +64,10 @@ export default defineConfig({
           "**/import.worker-*.js",
           "**/Graph-*.js",
           "**/InkEditor-*.js",
-          "**/argon2-*.js"
+          "**/argon2-*.js",
+          // 1.0: публичный снимок и внешний контур нужны только онлайн.
+          "**/PublicNote-*.js",
+          "**/external-*.js"
         ],
         runtimeCaching: [{
           urlPattern: /\/assets\/manrope-.*\.woff2$/,

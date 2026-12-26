@@ -175,6 +175,7 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
                   revision={session.envelope.revision}
                   kdf={session.envelope.kdf}
                   inboxPublicPem={vault.inboxKey?.publicPem}
+                  session={session}
                   onEnableSealedInbox={enableSealedInbox}
                   pullInbox={pullInbox}
                   widgetEnabled={Boolean(vault.widgetKey)}

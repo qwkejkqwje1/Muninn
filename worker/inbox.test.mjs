@@ -222,7 +222,12 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     ["GET", "/api/v1/mirror/registry"], ["GET", "/api/v1/mirror/list"],
     ["POST", "/api/v1/signal/ticket"], ["POST", "/api/v1/publish"],
     ["POST", "/api/v1/rekey"], ["POST", "/api/v1/cleanup"],
-    ["GET", "/api/v1/storage"]
+    ["GET", "/api/v1/storage"],
+    // 1.0 внешний контур: управление только полным доступом.
+    ["POST", "/api/v1/public"], ["GET", "/api/v1/public"],
+    ["DELETE", "/api/v1/public/AbCdEfGhIjKlMnOpQrStUv"],
+    ["POST", "/api/v1/ai/grants"], ["GET", "/api/v1/ai/grants"],
+    ["DELETE", "/api/v1/ai/grants/" + DEVICE]
   ]
 
   it("в матрице есть каждый маршрут из исходника воркера", () => {
@@ -230,8 +235,12 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     const declared = [...source.matchAll(/["'](\/api\/v1\/[\w/-]*)["']/g)]
       .map(match => match[1])
     // Сокет сигнала авторизуется одноразовым билетом, а не токеном.
+    // Чтение публичного снимка — по неугадываемому id без авторизации,
+    // AI-пакет — по собственному токену mai_…; оба вне матрицы областей
+    // и покрыты worker/external.test.mjs.
     const known = [...ROUTES.map(route => route[1]),
-      "/api/v1/inbox", "/api/v1/widget/tasks", "/api/v1/signal/ws"]
+      "/api/v1/inbox", "/api/v1/widget/tasks", "/api/v1/signal/ws",
+      "/api/v1/public/AbCdEfGhIjKlMnOpQrStUv", "/api/v1/ai/package"]
     const missing = declared.filter(path => path.endsWith("/")
       ? !known.some(k => k.startsWith(path))
       : !known.includes(path))

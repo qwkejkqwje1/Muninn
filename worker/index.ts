@@ -8,6 +8,11 @@ import {
   issueDeviceToken, issueWidgetToken, putWidgetFeed,
   revokeDeviceTokens, revokeWidgetToken
 } from "./access.js"
+import {
+  createAiGrant, createPublicSnapshot, deleteAiGrant,
+  deletePublicSnapshot, listAiGrants, listPublicSnapshots,
+  readAiPackage, readPublicSnapshot
+} from "./external.js"
 
 const MAX_BYTES = 24 * 1024 * 1024
 
@@ -1816,6 +1821,19 @@ async function api(
     )
   }
 
+  // 1.0 внешний контур, чтение без полного доступа: публичный снимок
+  // по неугадываемому id (ключ во фрагменте ссылки сервер не видит) и
+  // AI-пакет по собственному токену mai_… (шифротекст, ключ пакета
+  // серверу неизвестен). Создание/список/отзыв — ниже, только full.
+  if (url.pathname.startsWith("/api/v1/public/") &&
+      request.method === "GET") {
+    return readPublicSnapshot(
+      request, env, decodeURIComponent(url.pathname.slice(15)))
+  }
+  if (url.pathname === "/api/v1/ai/package" && request.method === "GET") {
+    return readAiPackage(request, env)
+  }
+
   // Главный ключ или токен доверенного устройства. Токен области
   // inbox пускает только в приём вырезок, токен виджета — в приём
   // команд через inbox и чтение своего фида, больше никуда.
@@ -1861,6 +1879,23 @@ async function api(
     const href = typeof body?.url === "string" ? body.url.slice(0, 2000) : ""
     return json({ ok: true, preview: await linkPreview(href) })
   }
+  // 1.0 внешний контур: управление только полным доступом.
+  if (url.pathname === "/api/v1/public" && request.method === "POST")
+    return createPublicSnapshot(request, env)
+  if (url.pathname === "/api/v1/public" && request.method === "GET")
+    return listPublicSnapshots(env)
+  if (url.pathname.startsWith("/api/v1/public/") &&
+      request.method === "DELETE")
+    return deletePublicSnapshot(
+      env, decodeURIComponent(url.pathname.slice(15)))
+  if (url.pathname === "/api/v1/ai/grants" && request.method === "POST")
+    return createAiGrant(request, env)
+  if (url.pathname === "/api/v1/ai/grants" && request.method === "GET")
+    return listAiGrants(env)
+  if (url.pathname.startsWith("/api/v1/ai/grants/") &&
+      request.method === "DELETE")
+    return deleteAiGrant(
+      env, decodeURIComponent(url.pathname.slice(18)))
   if (url.pathname === "/api/v1/inbox" && request.method === "POST")
     return addInboxItem(request, env, access)
   if (url.pathname === "/api/v1/inbox" && request.method === "GET")

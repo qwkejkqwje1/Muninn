@@ -843,3 +843,77 @@ export async function getUsage(): Promise<{ store: string; writes: number }[]> {
 }
 
 export const currentCloudToken = () => accessToken
+
+// 1.0 внешний контур. На сервер уходят только шифротексты и хэш
+// AI-токена: ключи снимка и пакета остаются на клиенте.
+export interface PublicSnapshotMeta {
+  id: string
+  createdAt: number
+  expiresAt: number
+  bytes: number
+}
+
+export async function createPublicSnapshot(
+  id: string, payload: string, expiresAt: number
+): Promise<void> {
+  await request("/api/v1/public", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, payload, expiresAt })
+  })
+}
+
+export async function listPublicSnapshots(): Promise<PublicSnapshotMeta[]> {
+  const data = await request<{ snapshots: PublicSnapshotMeta[] }>(
+    "/api/v1/public")
+  return data.snapshots ?? []
+}
+
+export async function deletePublicSnapshot(id: string): Promise<void> {
+  await request("/api/v1/public/" + encodeURIComponent(id),
+    { method: "DELETE" })
+}
+
+export interface AiGrantMeta {
+  id: string
+  noteCount: number
+  createdAt: number
+  expiresAt: number
+  lastReadAt: number | null
+}
+
+export interface AiJournalEntry {
+  grantId: string
+  event: string
+  at: number
+}
+
+export async function createAiGrant(input: {
+  id: string
+  tokenHash: string
+  payload: string
+  noteCount: number
+  expiresAt: number
+}): Promise<void> {
+  await request("/api/v1/ai/grants", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input)
+  })
+}
+
+export async function listAiGrants(): Promise<{
+  grants: AiGrantMeta[]
+  journal: AiJournalEntry[]
+}> {
+  const data = await request<{
+    grants: AiGrantMeta[]
+    journal: AiJournalEntry[]
+  }>("/api/v1/ai/grants")
+  return { grants: data.grants ?? [], journal: data.journal ?? [] }
+}
+
+export async function deleteAiGrant(id: string): Promise<void> {
+  await request("/api/v1/ai/grants/" + encodeURIComponent(id),
+    { method: "DELETE" })
+}

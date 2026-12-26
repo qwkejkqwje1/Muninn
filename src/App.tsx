@@ -15,7 +15,27 @@ import { loadHeader, openV2WithKey } from "./core/vault-v2"
 // чанком: экран входа не тянет весь интерфейс в стартовый бандл.
 const Workspace = deferred(() =>
   import("./app/Workspace").then(m => m.default))
+const PublicNote = deferred(() =>
+  import("./components/PublicNote").then(m => m.default))
+
+// Публичный снимок /?public=<id>#<ключ>: открывается без входа и без
+// загрузки хранилища, ключ из фрагмента на сервер не уходит.
+function publicRoute(): { id: string; keyText: string } | null {
+  const id = new URLSearchParams(location.search).get("public")
+  const keyText = location.hash.replace(/^#/, "")
+  return id && /^[A-Za-z0-9_-]{22}$/.test(id) && keyText
+    ? { id, keyText } : null
+}
+
 export default function App() {
+  const [shared] = useState(publicRoute)
+  if (shared) {
+    return <PublicNote id={shared.id} keyText={shared.keyText} />
+  }
+  return <VaultApp />
+}
+
+function VaultApp() {
   const [session, setSession] =
     useState<Session | null>(null)
 

@@ -29,6 +29,8 @@ import type { GcReport } from "../core/gc-report"
 import ImportPanel from "./ImportPanel"
 import BackupCheckPanel from "./BackupCheckPanel"
 import ApiAccessPanel from "./ApiAccessPanel"
+import ExternalPanel from "./ExternalPanel"
+import type { Session } from "../core/crypto"
 import WidgetPanel from "./WidgetPanel"
 import CloudIndicator, { type SyncInfo } from "./CloudIndicator"
 import DevicesPanel from "./DevicesPanel"
@@ -81,6 +83,7 @@ export interface SettingsViewProps {
   revision: number
   kdf: "PBKDF2-SHA256" | "Argon2id"
   inboxPublicPem?: string
+  session?: Session
   onEnableSealedInbox: () => Promise<string>
   pullInbox: () => Promise<number>
   widgetEnabled?: boolean
@@ -477,6 +480,15 @@ export default function SettingsView(props: SettingsViewProps) {
               onPullNow={props.pullInbox}
               inboxPublicPem={props.inboxPublicPem}
               onEnableSealedInbox={props.onEnableSealedInbox}
+            />
+          </section>
+
+          <section className="panel">
+            <h3>Внешний контур</h3>
+            <ExternalPanel
+              notes={props.notes}
+              session={props.session}
+              disabled={props.busy}
             />
           </section>
 
