@@ -30,6 +30,14 @@
   --fs-screen: 22px;
   --fs-ritual: 28px;
 
+  /* Шкала отступов и минимальная цель касания (0.10). */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --touch: 44px;
+
   --radius-sm: 7px;
   --radius: 11px;
   --radius-lg: 15px;
@@ -70,11 +78,11 @@
 
   --text: #16171a;
   --muted: #62666f;
-  --accent: #c25a2b;
-  --primary: #c25a2b;
-  --primary-hover: #ab4c21;
+  --accent: #b34d21;
+  --primary: #b34d21;
+  --primary-hover: #9c421c;
   --danger: #c63046;
-  --ok: #268f5e;
+  --ok: #1f7a4d;
 
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.08);
@@ -3145,3 +3153,74 @@ progress {
 .calendar-add:hover { color: var(--accent); background: var(--surface); }
 .bases-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .bases-kanban { margin-top: 4px; }
+
+/* ── 0.10: вид и доступность ─────────────────────────────────────── */
+/* Свои диалоги вместо нативных confirm/alert/prompt. */
+.confirm-overlay { z-index: 200; }
+.confirm-dialog {
+  width: min(440px, 100%);
+  margin: 0;
+  box-shadow: var(--shadow-lg);
+}
+.confirm-dialog h2 { font-size: var(--fs-screen); margin-bottom: var(--space-2); }
+.confirm-dialog-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  margin-bottom: var(--space-4);
+}
+.confirm-dialog-copy { width: 100%; margin-bottom: var(--space-4); }
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.confirm-dialog-actions button {
+  min-height: var(--touch);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+}
+.confirm-dialog-actions button.primary { border-color: transparent; }
+.confirm-dialog-actions button.danger {
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  font-weight: 650;
+}
+
+/* Пустые экраны объясняют причину и дают следующее действие. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-4);
+  color: var(--muted);
+}
+.empty-state p { margin: 0; max-width: 46ch; }
+.empty-state button { min-height: var(--touch); padding: var(--space-2) var(--space-4); }
+
+/* Фокус с клавиатуры виден не только на кнопках. */
+a:focus-visible, select:focus-visible, input:focus-visible,
+textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Палец вместо курсора: основные цели не меньше 44px (расширено в 0.10). */
+@media (pointer: coarse) {
+  .bottom-nav button, .view-toggle button, .sort-control button,
+  .select-toggle, .tabs-bar button, .task-done-toggle,
+  .calendar-day, .calendar-add, .bases-sort, .folder-actions button,
+  .chip, .quick-filter, .error button, .sync-banner button,
+  .settings-shell select, .settings-shell input:not([type="checkbox"]),
+  .image-uploader__quality select {
+    min-height: var(--touch);
+  }
+  .view-toggle button, .sort-control button, .calendar-add,
+  .error button[aria-label] {
+    min-width: var(--touch);
+  }
+  .bottom-nav button { padding: var(--space-2) var(--space-3); }
+  input[type="checkbox"] { width: 20px; height: 20px; }
+}

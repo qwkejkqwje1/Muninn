@@ -31,6 +31,41 @@ export interface ProcessedImage {
 
 const MiB = 1024 * 1024;
 
+// Качество новых картинок — настройка этого устройства (0.10).
+// Умолчание прежнее: «Сбалансированное» (до 2048 px, WebP 84%),
+// оригинал при этом не сохраняется. Выбор честно показан в
+// Настройках и в загрузчике; применяется во всех путях загрузки.
+const QUALITY_KEY = "muninn.imageQuality";
+
+export const IMAGE_QUALITY_LABELS: Record<ImageQuality, string> = {
+  economy: "Экономия пространства — до 1280 px, WebP 72%",
+  balanced: "Сбалансированное — до 2048 px, WebP 84%",
+  high: "Высокое качество — до 3072 px, WebP 92%",
+  original: "Оригинал — без сжатия и изменения размера"
+};
+
+export function getImageQuality(): ImageQuality {
+  try {
+    const value = localStorage.getItem(QUALITY_KEY);
+    if (value === "economy" || value === "balanced" ||
+        value === "high" || value === "original") {
+      return value;
+    }
+  } catch {
+    // Без localStorage просто действует умолчание.
+  }
+  return "balanced";
+}
+
+export function setImageQuality(quality: ImageQuality) {
+  try {
+    localStorage.setItem(QUALITY_KEY, quality);
+  } catch {
+    // Настройка не сохранится, загрузка от этого не ломается.
+  }
+}
+
+
 const PRESETS = {
   economy: {
     maxSide: 1280,

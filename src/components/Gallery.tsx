@@ -203,7 +203,7 @@ export default function Gallery({
         >
           <Download size={20} />
         </button>
-        <button type="button" title="Закрыть" onClick={close}>
+        <button type="button" aria-label="Закрыть" title="Закрыть" onClick={close}>
           <X size={20} />
         </button>
       </header>

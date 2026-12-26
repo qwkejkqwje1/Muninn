@@ -5,6 +5,7 @@ import App from "./App"
 import SingleTabGate from "./components/SingleTabGate"
 import CloudAccess from "./components/CloudAccess"
 import UpdateBanner from "./components/UpdateBanner"
+import { ConfirmDialogHost } from "./components/ConfirmDialog"
 import { ErrorBoundary } from "./components/ErrorBoundary"
 
 import "@fontsource-variable/manrope"
@@ -32,5 +33,6 @@ ReactDOM.createRoot(
       </SingleTabGate>
     </ErrorBoundary>
     <UpdateBanner />
+    <ConfirmDialogHost />
   </React.StrictMode>
 )

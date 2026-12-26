@@ -227,7 +227,7 @@ export async function restoreChunkedZip(
   newPassword?: string,
   options: {
     onProgress?: BackupProgress
-    acceptIncomplete?: (report: BackupReport) => boolean
+    acceptIncomplete?: (report: BackupReport) => boolean | Promise<boolean>
   } = {}
 ): Promise<RestoredSession> {
   if (recoveryMode && !newPassword) throw new Error("Задайте новый пароль.")
@@ -235,7 +235,7 @@ export async function restoreChunkedZip(
     recoveryMode, newPassword, keepData: true, onProgress: options.onProgress
   })
   if (!data) throw new Error(report.fatal ?? "Архив не читается.")
-  if (report.broken.length && !options.acceptIncomplete?.(report)) {
+  if (report.broken.length && !(await options.acceptIncomplete?.(report))) {
     throw new Error(
       "Архив неполный или повреждён, битых объектов: " +
       report.broken.length + ". Подробности — «Проверить копию».")

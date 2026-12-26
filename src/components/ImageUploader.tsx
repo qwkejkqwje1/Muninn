@@ -13,7 +13,10 @@ import {
 } from "lucide-react";
 
 import {
+  getImageQuality,
+  IMAGE_QUALITY_LABELS,
   processImage,
+  setImageQuality,
   type ImageQuality,
   type ProcessedImage,
 } from "../core/image-processing";
@@ -55,7 +58,7 @@ export function ImageUploader({
     useRef<HTMLInputElement>(null);
 
   const [quality, setQuality] =
-    useState<ImageQuality>("balanced");
+    useState<ImageQuality>(getImageQuality);
 
   const [items, setItems] =
     useState<PendingImage[]>([]);
@@ -421,36 +424,25 @@ export function ImageUploader({
         <select
           disabled={busy}
           value={quality}
-          onChange={event =>
-            setQuality(
-              event.target.value as ImageQuality,
-            )
-          }
+          onChange={event => {
+            const next = event.target.value as ImageQuality;
+            setQuality(next);
+            setImageQuality(next);
+          }}
         >
-          <option value="economy">
-            Экономия пространства
-          </option>
-
-          <option value="balanced">
-            Сбалансированное
-          </option>
-
-          <option value="high">
-            Высокое качество
-          </option>
-
-          <option value="original">
-            Оригинал
-          </option>
+          {(Object.keys(IMAGE_QUALITY_LABELS) as ImageQuality[]).map(value => (
+            <option key={value} value={value}>
+              {IMAGE_QUALITY_LABELS[value]}
+            </option>
+          ))}
         </select>
       </label>
 
-      {quality === "original" && (
-        <p className="image-uploader__hint">
-          Оригинал может содержать сведения
-          о месте съёмки и другие метаданные.
-        </p>
-      )}
+      <p className="image-uploader__hint">
+        {quality === "original"
+          ? "Оригинал сохраняется как есть и может содержать сведения о месте съёмки и другие метаданные."
+          : "Картинка будет сжата, оригинал не сохраняется. Выбор запоминается на этом устройстве."}
+      </p>
 
       <p className="image-uploader__hint">
         Перетащите фотографии сюда или

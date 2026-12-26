@@ -23,6 +23,42 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
     viewMode, setViewMode, setCalendarOpen
   } = app
 
+  // Пустой список объясняет причину и даёт следующее действие (0.10).
+  const emptyState = query.trim() ? (
+    <div className="empty-state">
+      <p>По запросу «{query.trim()}» ничего не нашлось.</p>
+      <button type="button" onClick={() => setQuery("")}>
+        Сбросить поиск
+      </button>
+    </div>
+  ) : page === "trash" ? (
+    <div className="empty-state">
+      <p>Корзина пуста. Удалённые заметки сначала попадают сюда.</p>
+    </div>
+  ) : page === "archive" ? (
+    <div className="empty-state">
+      <p>В архиве пока ничего нет.</p>
+    </div>
+  ) : page === "favorites" ? (
+    <div className="empty-state">
+      <p>Избранных заметок пока нет. Отметьте заметку звездой на карточке.</p>
+    </div>
+  ) : folder ? (
+    <div className="empty-state">
+      <p>В этом разделе пока пусто.</p>
+      <button type="button" className="primary" onClick={create}>
+        Новая заметка
+      </button>
+    </div>
+  ) : (
+    <div className="empty-state">
+      <p>Заметок пока нет. Начните с первой — она зашифруется на этом устройстве.</p>
+      <button type="button" className="primary" onClick={create}>
+        Новая заметка
+      </button>
+    </div>
+  )
+
   return (
     <>
               {isNotesSection && (
@@ -86,6 +122,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                             </select>
                             <button
                               type="button"
+                              aria-label={sortDir === "desc" ? "Сначала новые" : "Сначала старые"}
                               title={sortDir === "desc" ? "Сначала новые" : "Сначала старые"}
                               onClick={() =>
                                 setSortDir(d => (d === "desc" ? "asc" : "desc"))
@@ -102,6 +139,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                               <button
                                 type="button"
                                 className={notesLayout === "split" ? "is-active" : ""}
+                                aria-label="Две панели (список + редактор)"
                                 title="Две панели (список + редактор)"
                                 onClick={() => {
                                   setNotesLayout("split")
@@ -117,6 +155,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                                     ? "is-active"
                                     : ""
                                 }
+                                aria-label="Сетка карточек"
                                 title="Сетка карточек"
                                 onClick={() => {
                                   setNotesLayout("grid")
@@ -132,7 +171,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                             <button
                               type="button"
                               className={viewMode === "table" ? "is-active" : ""}
-                              title="Таблица по свойствам (Bases)"
+                              aria-label="Таблица по свойствам (Bases)" title="Таблица по свойствам (Bases)"
                               onClick={() =>
                                 setViewMode(viewMode === "table" ? "grid" : "table")}
                             >
@@ -140,7 +179,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                             </button>
                             <button
                               type="button"
-                              title="Календарь заметок"
+                              aria-label="Календарь заметок" title="Календарь заметок"
                               onClick={() => setCalendarOpen(true)}
                             >
                               <CalendarDays size={15} />
@@ -278,7 +317,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                         renderItem={renderCard}
                       />
                     ) : (
-                      <p className="muted">Здесь пока пусто.</p>
+                      {emptyState}
                     )
                   ) : (
                     <>
@@ -319,7 +358,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                             cacheScope={viewMode}
                           />
                         ) : (
-                          <p className="muted">Здесь пока пусто.</p>
+                          {emptyState}
                         )
                       })()}
                     </>

@@ -1,5 +1,6 @@
 import { useRef, useCallback } from "react"
 import NoteCard from "../components/NoteCard"
+import { confirmDialog } from "../components/ConfirmDialog"
 import { useReminders } from "../components/reminders"
 import { useCardSwipe } from "../components/shortcuts"
 import type { Note } from "../core/models"
@@ -74,7 +75,12 @@ export function useCardRenderer({
     },
     restore: (note: Note) => patch(note, { deleted: false }),
     deleteForever: (id: string) => {
-      if (confirm("Удалить безвозвратно?")) deleteForever(id)
+      void confirmDialog({
+        title: "Удалить безвозвратно",
+        message: "Удалить заметку безвозвратно? Восстановить её будет нельзя.",
+        confirmLabel: "Удалить навсегда",
+        danger: true
+      }).then(ok => { if (ok) deleteForever(id) })
     }
   }
   const cardOnOpen = useCallback((n: Note, s: boolean) => cardHandlersRef.current.open(n, s), [])

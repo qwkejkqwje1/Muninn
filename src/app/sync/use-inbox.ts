@@ -1,4 +1,5 @@
 import { useRef } from "react"
+import { copyTextDialog } from "../../components/ConfirmDialog"
 import { issueWidgetToken, revokeWidgetToken, fetchInbox, ackInbox } from "../../core/cloud-client"
 import { base64 } from "../../core/crypto"
 import { SEALED_PREFIX, unsealInboxPayload, generateInboxKeyPair } from "../../core/inbox-crypto"
@@ -31,7 +32,7 @@ export function useInbox({
       await navigator.clipboard.writeText(config)
       setToast({ text: "Строка подключения скопирована" })
     } catch {
-      prompt("Скопируйте строку подключения:", config)
+      await copyTextDialog("Строка подключения", config)
     }
   }
 

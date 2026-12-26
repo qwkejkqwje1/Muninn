@@ -341,7 +341,7 @@ export function TasksView({
                                       />
                                       <button
                                         type="submit"
-                                        title="Добавить пункт"
+                                        aria-label="Добавить пункт" title="Добавить пункт"
                                         disabled={!(inlineTaskDraft[note.id] ?? "").trim()}
                                       >
                                         <Plus size={14} />
@@ -352,7 +352,7 @@ export function TasksView({
                             </div>
                           )}
                           {!openTasks.length && (
-                            <p className="muted">Открытых задач нет.</p>
+                            <div className="empty-state"><p>Открытых задач нет. Добавьте задачу быстрым вводом выше — например, «отчёт завтра».</p></div>
                           )}
                           {doneTasks.length > 0 && (
                             <div className="task-done-section">
@@ -379,37 +379,37 @@ export function TasksView({
                         (taskGroups.overdue.length ? (
                           taskGroups.overdue.map(renderTask)
                         ) : (
-                          <p className="muted">Просроченных задач нет.</p>
+                          <div className="empty-state"><p>Просроченных задач нет — всё по срокам.</p></div>
                         ))}
                       {taskFilter === "today" &&
                         (taskGroups.today.length ? (
                           taskGroups.today.map(renderTask)
                         ) : (
-                          <p className="muted">На сегодня задач нет.</p>
+                          <div className="empty-state"><p>На сегодня задач нет.</p></div>
                         ))}
                       {taskFilter === "upcoming" &&
                         (upcomingTasks.length ? (
                           upcomingTasks.map(renderTask)
                         ) : (
-                          <p className="muted">Ближайших задач нет.</p>
+                          <div className="empty-state"><p>Ближайших задач нет.</p></div>
                         ))}
                       {taskFilter === "none" &&
                         (taskGroups.none.length ? (
                           taskGroups.none.map(renderTask)
                         ) : (
-                          <p className="muted">Задач без срока нет.</p>
+                          <div className="empty-state"><p>Задач без срока нет — у всех открытых есть дата.</p></div>
                         ))}
                       {taskFilter === "priority" &&
                         (priorityTasks.length ? (
                           priorityTasks.map(renderTask)
                         ) : (
-                          <p className="muted">Задач с приоритетом пока нет.</p>
+                          <div className="empty-state"><p>Задач с приоритетом пока нет. Приоритет ставится значком ⏫ в тексте задачи.</p></div>
                         ))}
                       {taskFilter === "done" &&
                         (doneTasks.length ? (
                           doneTasks.map(renderTask)
                         ) : (
-                          <p className="muted">Выполненных задач пока нет.</p>
+                          <div className="empty-state"><p>Выполненных задач пока нет.</p></div>
                         ))}
                     </section>
                   )}

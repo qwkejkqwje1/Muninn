@@ -1,4 +1,5 @@
 import { APP_VERSION } from "../core/version"
+import { confirmDialog } from "./ConfirmDialog"
 import { useEffect, useState, type FormEvent } from "react"
 import {
   LockKeyhole,
@@ -110,9 +111,12 @@ export default function Unlock({
 
         let opened: Session
         if (importedZip) {
-          if (existing && !confirm(
-            "Резервная копия .muninn.zip заменит текущее облачное хранилище. Продолжить?"
-          )) {
+          if (existing && !(await confirmDialog({
+            title: "Заменить хранилище",
+            message: "Резервная копия .muninn.zip заменит текущее облачное хранилище. Текущие заметки в облаке будут заменены содержимым копии.",
+            confirmLabel: "Заменить",
+            danger: true
+          }))) {
             setError("Импорт отменён.")
             return
           }
@@ -127,21 +131,29 @@ export default function Unlock({
             nextPass,
             {
               onProgress: show,
-              acceptIncomplete: report => confirm(
-                "Архив неполный, битых объектов: " + report.broken.length +
-                ". Первые из них:\n" +
-                report.broken.slice(0, 5)
-                  .map(b => b.name + " — " + b.reason).join("\n") +
-                "\n\nВосстановить всё остальное? Повреждённое может быть потеряно.")
+              acceptIncomplete: report => confirmDialog({
+                title: "Архив неполный",
+                message:
+                  "Битых объектов: " + report.broken.length +
+                  ". Первые из них:\n" +
+                  report.broken.slice(0, 5)
+                    .map(b => b.name + " — " + b.reason).join("\n") +
+                  "\n\nВосстановить всё остальное? Повреждённое может быть потеряно.",
+                confirmLabel: "Восстановить остальное",
+                danger: true
+              })
             }
           )
           opened = await replaceVault(restored, (done, total) =>
             show("Загрузка в облако", done, total))
           setNotice("")
         } else if (imported) {
-          if (existing && !confirm(
-            "Резервная копия заменит текущее облачное хранилище. Продолжить?"
-          )) {
+          if (existing && !(await confirmDialog({
+            title: "Заменить хранилище",
+            message: "Резервная копия заменит текущее облачное хранилище. Текущие заметки в облаке будут заменены содержимым копии.",
+            confirmLabel: "Заменить",
+            danger: true
+          }))) {
             setError("Импорт отменён.")
             return
           }

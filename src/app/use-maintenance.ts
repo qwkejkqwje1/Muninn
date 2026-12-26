@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react"
+import { alertDialog, confirmDialog } from "../components/ConfirmDialog"
 import { hydrateVault } from "../core/attachment-cache"
 import {
   type CloudStorageStats, getStorageStats, publishRekey, listObjects,
@@ -264,12 +265,16 @@ export function useMaintenance({
         }
 
         if (!confirmed) {
-          if (!confirm(
-            "Найдено осиротевших объектов: " + plan.deleteIds.length +
-            " (" + formatBytes(plan.bytes) + "). Удалить их из облака? " +
-            "Живые заметки, вложения и миниатюры не затрагиваются. " +
-            "Чистка идёт маленькими пачками и может занять время."
-          )) {
+          if (!(await confirmDialog({
+            title: "Собрать мусор в облаке",
+            message:
+              "Найдено осиротевших объектов: " + plan.deleteIds.length +
+              " (" + formatBytes(plan.bytes) + "). Удалить их из облака безвозвратно? " +
+              "Живые заметки, вложения, файлы и история версий не затрагиваются. " +
+              "Чистка идёт маленькими пачками и может занять время.",
+            confirmLabel: "Удалить мусор",
+            danger: true
+          }))) {
             setCleanupMessage("")
             return
           }
@@ -357,9 +362,11 @@ export function useMaintenance({
     try {
       const result = await checkVault(sessionRef.current, (done, total) =>
         setDataTask("Проверка: " + done + " / " + total))
-      alert(result.broken.length
-        ? "Повреждено или недоступно объектов: " + result.broken.length + " из " + result.total
-        : "Все объекты на месте и расшифровываются: " + result.total)
+      await alertDialog(result.broken.length
+        ? "Повреждено или недоступно объектов: " + result.broken.length + " из " + result.total +
+          ". Ничего не чистите, пока не разберётесь: сначала сделайте резервную копию."
+        : "Все объекты на месте и расшифровываются: " + result.total,
+        "Проверка хранилища")
     } catch (e) {
       setError(e instanceof Error ? e.message : "Проверка не удалась.")
     } finally {
@@ -408,10 +415,12 @@ export function useMaintenance({
   }
 
   async function makeExport() {
-    if (!confirm(
-      "ZIP содержит незашифрованные " +
-      "заметки и изображения. Продолжить?"
-    )) {
+    if (!(await confirmDialog({
+      title: "Незашифрованный экспорт",
+      message: "ZIP содержит незашифрованные заметки и изображения. Любой, у кого окажется файл, сможет их прочитать. Продолжить?",
+      confirmLabel: "Скачать ZIP",
+      danger: true
+    }))) {
       return
     }
 

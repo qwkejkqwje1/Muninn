@@ -2,6 +2,7 @@ import { safeFolder } from "../core/organization/folders"
 import { mergeFields } from "../core/merge"
 import { lineKey } from "../core/merge-text"
 import { ReminderField } from "./reminders"
+import { confirmDialog } from "./ConfirmDialog"
 import { WikiHover } from "./WikiHover"
 import { hasMention, linkMention, remarkCallouts } from "../core/obsidian"
 import {
@@ -64,7 +65,7 @@ import {
 import { Graph } from "./Graph"
 
 import { base64, type Session } from "../core/crypto"
-import { processImage, type ProcessedImage } from "../core/image-processing"
+import { getImageQuality, processImage, type ProcessedImage } from "../core/image-processing"
 import { formatBytes, base64PayloadBytes } from "../core/storage-usage"
 import { ImageUploader } from "./ImageUploader"
 import { deferred } from "./lazy"
@@ -392,11 +393,15 @@ export default function Editor({
             const list = renamed
               .map(item => "• " + noteTitle(item.note))
               .join("\n")
-            if (confirm(
-              `Заголовок изменён: «${savedTitleRef.current}» → ` +
-              `«${current.title}».\n\nОбновить ссылки ` +
-              `[[${savedTitleRef.current}]] в заметках:\n${list}`
-            )) {
+            if (await confirmDialog({
+              title: "Обновить ссылки",
+              message:
+                `Заголовок изменён: «${savedTitleRef.current}» → ` +
+                `«${current.title}».\n\nОбновить ссылки ` +
+                `[[${savedTitleRef.current}]] в заметках:\n${list}`,
+              confirmLabel: "Обновить ссылки",
+              cancelLabel: "Только заголовок"
+            })) {
               await saveWithRename(
                 toSave,
                 renamed.map(item => ({
@@ -493,10 +498,13 @@ export default function Editor({
       return
     }
 
-    if (confirm(
-      "Не удалось сохранить изменения. " +
-      "Закрыть редактор и потерять их?"
-    )) {
+    if (await confirmDialog({
+      title: "Изменения не сохранены",
+      message: "Не удалось сохранить изменения. Закрыть редактор и потерять их?",
+      confirmLabel: "Закрыть и потерять",
+      cancelLabel: "Остаться",
+      danger: true
+    })) {
       close()
     }
   }, [persist, close])
@@ -595,9 +603,11 @@ export default function Editor({
       await navigate(target)
       return
     }
-    if (confirm(
-      `Заметки «${title}» пока нет. Создать её?`
-    )) {
+    if (await confirmDialog({
+      title: "Создать заметку",
+      message: `Заметки «${title}» пока нет. Создать её?`,
+      confirmLabel: "Создать"
+    })) {
       if (await persist()) {
         onCreateNote(title)
       }
@@ -622,7 +632,7 @@ export default function Editor({
     try {
       setImgBusy(true)
       const processed = await processImage(file, {
-        quality: "balanced",
+        quality: getImageQuality(),
         maxOutputBytes: 2 * 1024 * 1024
       })
       return await addProcessed([processed], [file.name])
@@ -1366,9 +1376,14 @@ export default function Editor({
                     className="danger"
                     title="Удалить навсегда"
                     onClick={() => {
-                      if (confirm("Удалить заметку безвозвратно?")) {
-                        onDeleteForever(draft.id)
-                      }
+                      void confirmDialog({
+                        title: "Удалить безвозвратно",
+                        message: "Удалить заметку безвозвратно? Восстановить её будет нельзя.",
+                        confirmLabel: "Удалить навсегда",
+                        danger: true
+                      }).then(ok => {
+                        if (ok) onDeleteForever(draft.id)
+                      })
                     }}
                   >
                     <Trash2 size={16} />
@@ -1498,7 +1513,7 @@ function EditorImage({
       <button
         type="button"
         className="image-delete"
-        title="Убрать изображение"
+        aria-label="Убрать изображение" title="Убрать изображение"
         onClick={onDelete}
       >
         <X size={15} />

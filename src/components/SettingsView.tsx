@@ -1,6 +1,10 @@
 import { APP_VERSION } from "../core/version"
 import { setLinkPreviews, useLinkPreviewsEnabled } from "../core/link-preview"
 import { ocrEnabled, setOcrEnabled } from "../core/ocr"
+import {
+  getImageQuality, IMAGE_QUALITY_LABELS, setImageQuality,
+  type ImageQuality
+} from "../core/image-processing"
 import { useState } from "react"
 import {
   Download,
@@ -100,6 +104,8 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
 
 export default function SettingsView(props: SettingsViewProps) {
   const linkPreviews = useLinkPreviewsEnabled()
+  const [imageQuality, setImageQualityState] =
+    useState<ImageQuality>(getImageQuality)
   const [showRekey, setShowRekey] = useState(false)
   const [oldPass, setOldPass] = useState("")
   const [newPass, setNewPass] = useState("")
@@ -197,6 +203,34 @@ export default function SettingsView(props: SettingsViewProps) {
               />{" "}
               Искать по тексту на картинках (распознаётся в фоне на этом устройстве)
             </label>
+          </section>
+          <section className="panel">
+            <h3>Качество картинок</h3>
+            <label className="setting">
+              <span>Новые изображения</span>
+              <select
+                value={imageQuality}
+                onChange={e => {
+                  const next = e.target.value as ImageQuality
+                  setImageQualityState(next)
+                  setImageQuality(next)
+                }}
+              >
+                {(Object.keys(IMAGE_QUALITY_LABELS) as ImageQuality[])
+                  .map(value => (
+                    <option key={value} value={value}>
+                      {IMAGE_QUALITY_LABELS[value]}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <p className="muted">
+              {imageQuality === "original"
+                ? "Оригиналы сохраняются как есть, включая сведения о месте съёмки и другие метаданные. Места в хранилище уйдёт больше."
+                : "Картинки сжимаются при загрузке, оригинал не сохраняется. Уже загруженные изображения не меняются."}
+              {" "}Настройка действует на этом устройстве и применяется
+              при вставке, быстрой заметке и импорте.
+            </p>
           </section>
           <section className="panel">
             <h3>Интерфейс</h3>

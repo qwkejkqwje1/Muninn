@@ -1,4 +1,5 @@
 import { useState, useRef, useMemo } from "react"
+import { confirmDialog } from "../components/ConfirmDialog"
 import type { FolderDialogState } from "../components/organization/FolderDialog"
 import { type Vault, type Note, newNote } from "../core/models"
 import { moveFolderInto } from "../core/organization/folder-ops"
@@ -176,11 +177,14 @@ export function useNoteActions({
     })())
   }
 
-  function bulkDeleteForever() {
+  async function bulkDeleteForever() {
     if (!bulk.count || busy) return
-    if (!confirm(
-      `Удалить безвозвратно выбранные заметки (${bulk.count})?`
-    )) return
+    if (!(await confirmDialog({
+      title: "Удалить безвозвратно",
+      message: `Удалить безвозвратно выбранные заметки (${bulk.count})? Восстановить их будет нельзя.`,
+      confirmLabel: "Удалить навсегда",
+      danger: true
+    }))) return
     const ids = bulk.selected
     run((async () => {
       await change(v => ({

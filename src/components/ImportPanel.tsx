@@ -15,7 +15,7 @@ import type {
   Mode,
   Source
 } from "../core/import/types"
-import { processImage } from "../core/image-processing"
+import { getImageQuality, processImage } from "../core/image-processing"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { base64 } from "../core/crypto"
 import type { ImageData, Note } from "../core/models"
@@ -232,7 +232,7 @@ export default function ImportPanel({
               { type: mimeByExt[ext] ?? "" }
             )
             const img = await processImage(file, {
-              quality: "balanced",
+              quality: getImageQuality(),
               maxOutputBytes: 2 * 1024 * 1024
             })
             const image: ImageData = {

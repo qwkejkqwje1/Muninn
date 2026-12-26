@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react"
 import { base64 } from "../core/crypto"
 import { imageMarkdown } from "../core/editor/inline-images"
-import { processImage } from "../core/image-processing"
+import { getImageQuality, processImage } from "../core/image-processing"
 import { newNote, type ImageData } from "../core/models"
 import { allFolderPaths } from "../core/organization/folder-ops"
 import { installImagePaste } from "../core/paste"
@@ -77,7 +77,7 @@ export function useQuickCapture({
     for (const file of [...files].slice(0, 10)) {
       try {
         const img = await processImage(file, {
-          quality: "balanced",
+          quality: getImageQuality(),
           maxOutputBytes: 2 * 1024 * 1024
         })
         const image: ImageData = {

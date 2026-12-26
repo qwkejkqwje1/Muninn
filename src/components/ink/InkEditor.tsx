@@ -29,6 +29,7 @@ import {
 } from "../../core/ink/renderer";
 
 import "./ink.css";
+import { confirmDialog } from "../ConfirmDialog";
 
 interface InkEditorProps {
   initial?: InkDocument;
@@ -438,7 +439,7 @@ export function InkEditor({
     setDirty(true);
   }
 
-  function clearDrawing() {
+  async function clearDrawing() {
     if (
       saving ||
       activeRef.current ||
@@ -447,9 +448,12 @@ export function InkEditor({
       return;
     }
 
-    const confirmed = window.confirm(
-      "Очистить весь рисунок?",
-    );
+    const confirmed = await confirmDialog({
+      title: "Очистить рисунок",
+      message: "Очистить весь рисунок? Штрихи можно вернуть кнопкой повтора, пока редактор открыт.",
+      confirmLabel: "Очистить",
+      danger: true,
+    });
 
     if (!confirmed) {
       return;
@@ -465,16 +469,19 @@ export function InkEditor({
     setDirty(true);
   }
 
-  function closeEditor() {
+  async function closeEditor() {
     if (saving || activeRef.current) {
       return;
     }
 
     if (
       dirty &&
-      !window.confirm(
-        "Закрыть без сохранения рисунка?",
-      )
+      !(await confirmDialog({
+        title: "Закрыть без сохранения",
+        message: "Закрыть без сохранения рисунка? Изменения будут потеряны.",
+        confirmLabel: "Закрыть без сохранения",
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -535,7 +542,7 @@ export function InkEditor({
       <header className="ink-header">
         <button
           type="button"
-          onClick={closeEditor}
+          onClick={() => void closeEditor()}
           disabled={saving}
         >
           ← Назад
@@ -694,7 +701,7 @@ export function InkEditor({
 
           <button
             type="button"
-            onClick={clearDrawing}
+            onClick={() => void clearDrawing()}
             disabled={!doc.strokes.length || saving}
           >
             Очистить
