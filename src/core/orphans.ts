@@ -14,16 +14,9 @@ export interface OrphanPlan {
   bytes: number
 }
 
-// Чистое вычисление мусора: живы header, текущий манифест, объекты
-// заметок из состояния и все вложения/миниатюры, на которые ссылается
-// текущее хранилище. Карта attachments манифеста 0.1.5 могла удерживать
-// удалённые картинки, поэтому живые вложения берём из заметок, а карту
-// используем только как запасную ссылку для существующих картинок.
-export function findOrphans(
-  state: V2State,
-  vault: Vault,
-  objects: ObjectMeta[]
-): OrphanPlan {
+// Объекты текущей версии хранилища (без истории). Единый список для
+// чистки и для отчёта: всё, чего здесь и в истории нет, считается мусором.
+export function currentObjectIds(state: V2State, vault: Vault): Set<string> {
   if (!state.manifestId) {
     throw new Error("Нет активного манифеста: сборка мусора запрещена.")
   }
@@ -36,20 +29,36 @@ export function findOrphans(
     "header",
     state.manifestId,
     ...(state.chunks ?? []),
-    ...Object.values(state.noteObjects).map(note => note.objectId),
-    // Версии заметок и их вложения — не мусор.
-    ...historyObjectIds(state.history)
+    ...Object.values(state.noteObjects).flatMap(
+      note => [note.objectId, ...(note.refs ?? [])])
   ])
+  // Карта attachments манифеста 0.1.5 могла удерживать удалённые
+  // картинки, поэтому идём от заметок, а карту берём запасной ссылкой.
+  const keep = (id: string, objectId?: string) => {
+    if (objectId) live.add(objectId)
+    const ref = state.attachments[id]
+    if (ref) live.add(ref.split(":")[0])
+  }
 
   for (const note of vault.notes) {
     for (const image of note.images) {
-      if (image.objectId) live.add(image.objectId)
+      keep(image.id, image.objectId)
       if (image.thumbObjectId) live.add(image.thumbObjectId)
-
-      const attachment = state.attachments[image.id]
-      if (attachment) live.add(attachment.split(":")[0])
     }
+    // До 0.6.66 файлы здесь не учитывались и чистка могла их удалить.
+    for (const file of note.files ?? []) keep(file.id, file.objectId)
   }
+  return live
+}
+
+export function findOrphans(
+  state: V2State,
+  vault: Vault,
+  objects: ObjectMeta[]
+): OrphanPlan {
+  const live = currentObjectIds(state, vault)
+  // Версии заметок и их вложения — не мусор.
+  for (const id of historyObjectIds(state.history)) live.add(id)
 
   const garbage = objects.filter(object => !live.has(object.id))
 

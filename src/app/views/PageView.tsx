@@ -20,7 +20,7 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
     setShowTemplates, trusted, minutes, setMinutes, lock, setError,
     cloudStats, size, imagesCount, imagesBytes, trashBytes, dataTask,
     makeBackup, verifyVault, makeExport, change, importFolderCount,
-    emptyNoteCount, cleanImportFolders, trashEmptyNotes, collectGarbage,
+    emptyNoteCount, cleanImportFolders, trashEmptyNotes, reportGarbage, collectGarbage,
     cleanupMessage, syncInfo, session, enableSealedInbox, pullInbox,
     connectWidget, disableWidget, performRekey
   } = app
@@ -168,6 +168,7 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
                   emptyNoteCount={emptyNoteCount}
                   onCleanImportFolders={cleanImportFolders}
                   onTrashEmptyNotes={trashEmptyNotes}
+                  reportGarbage={reportGarbage}
                   collectGarbage={collectGarbage}
                   cleanupMessage={cleanupMessage}
                   syncInfo={syncInfo}

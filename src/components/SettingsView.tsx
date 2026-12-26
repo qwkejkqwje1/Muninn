@@ -20,6 +20,8 @@ import { clearTrust } from "../core/trust"
 import { StorageMeter } from "./StorageMeter"
 import { UsagePanel } from "./UsagePanel"
 import BackendsPanel from "./BackendsPanel"
+import GcReportPanel from "./GcReportPanel"
+import type { GcReport } from "../core/gc-report"
 import ImportPanel from "./ImportPanel"
 import BackupCheckPanel from "./BackupCheckPanel"
 import ApiAccessPanel from "./ApiAccessPanel"
@@ -68,6 +70,7 @@ export interface SettingsViewProps {
   emptyNoteCount: number
   onCleanImportFolders: () => void
   onTrashEmptyNotes: () => void
+  reportGarbage: () => Promise<GcReport>
   collectGarbage: () => Promise<void>
   cleanupMessage: string
   syncInfo: SyncInfo
@@ -417,6 +420,8 @@ export default function SettingsView(props: SettingsViewProps) {
               </button>
             </div>
             {props.cleanupMessage && <p className="muted">{props.cleanupMessage}</p>}
+
+            <GcReportPanel build={props.reportGarbage} />
 
             <BackupCheckPanel />
 

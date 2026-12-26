@@ -2,12 +2,14 @@ import { useState, useMemo, useEffect, useRef } from "react"
 import { hydrateVault } from "../core/attachment-cache"
 import {
   type CloudStorageStats, getStorageStats, publishRekey, listObjects,
-  cleanupObjects, CloudError
+  cleanupObjects, CloudError, getHead2
 } from "../core/cloud-client"
 import { rekeyEnvelope, rotateVaultKey, encryptVault } from "../core/crypto"
 import { clearFastSnapshot, saveFastSnapshot } from "../core/fast-cache"
 import type { Vault } from "../core/models"
 import { findOrphans } from "../core/orphans"
+import { buildGcReport, type GcReport } from "../core/gc-report"
+import { logDiag } from "../core/diag-log"
 import { backup, backupChunkedZip, exportObsidian } from "../core/portable"
 import { clearPending } from "../core/queue"
 import { base64PayloadBytes, formatBytes } from "../core/storage-usage"
@@ -182,6 +184,32 @@ export function useMaintenance({
       }
     }
     return recovery
+  }
+
+  // Только чтение: реестр сервера против локального состояния.
+  async function reportGarbage(): Promise<GcReport> {
+    const current = sessionRef.current
+    if (!current.v2?.manifestId) {
+      throw new Error("Нет активного облачного манифеста.")
+    }
+    logDiag("info", "Отчёт о мусоре: начат")
+    try {
+      const { objects } = await listObjects()
+      // Голова читается после реестра: если другое устройство успело
+      // сохранить, отчёт по старому состоянию не строится.
+      const head = await getHead2()
+      if (head.generation !== current.v2.generation) {
+        throw new Error("Хранилище изменено на другом устройстве. " +
+          "Дождитесь синхронизации и повторите.")
+      }
+      const report = buildGcReport(current.v2, current.vault, objects)
+      logDiag("info", `Отчёт о мусоре: объектов ${report.total.count}, ` +
+        `кандидатов ${report.candidates.length}`)
+      return report
+    } catch (error) {
+      logDiag("error", "Отчёт о мусоре: " + (error as Error).message)
+      throw error
+    }
   }
 
   async function collectGarbage() {
@@ -413,6 +441,7 @@ export function useMaintenance({
     imagesCount,
     trashBytes,
     performRekey,
+    reportGarbage,
     collectGarbage,
     verifyVault,
     makeBackup,
