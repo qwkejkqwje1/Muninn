@@ -12,9 +12,11 @@
 // пакет читает тот, кому владелец сам передал оба секрета, отзыв и
 // срок действуют на сервере, чтения пишутся в журнал.
 //
-// Клиппер: букмарклет открывает Muninn с параметрами share-target
-// (title/text/url), заметка создаётся локально после входа. Токенов
-// в букмарклете нет, открытый текст на сервер не уходит.
+// Клиппер: букмарклет открывает Muninn, заголовок/выделение/адрес
+// едут во фрагменте (#clip=…), который браузер на сервер не
+// отправляет даже без service worker. Если Muninn уже открыт,
+// новая вкладка передаёт вырезку ему через BroadcastChannel.
+// Токенов в букмарклете нет.
 
 import {
   createAiGrant as apiCreateAiGrant,
@@ -24,6 +26,12 @@ import type { ImageData, Note } from "./models"
 import { noteTitle } from "./models"
 import { extractHashtags } from "./organization/tags"
 import { tasksFromNote } from "./tasks"
+
+// Потолки payload в base64url-символах, те же, что у воркера:
+// снимок ~3 МБ бинарно, AI-пакет ~6 МБ. Воркер режет payload на
+// строки external_payload_chunks: одна строка D1 вмещает 2 МБ.
+export const PUBLIC_MAX_PAYLOAD_CHARS = 4_000_000
+export const AI_MAX_PAYLOAD_CHARS = 8_000_000
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
@@ -188,6 +196,13 @@ export async function publishNoteSnapshot(
   const id = base64Url(randomBytes(16))
   const keyBytes = randomBytes(32)
   const cipher = await encryptJson(payload, keyBytes, "muninn-public-v1:" + id)
+  if (cipher.length > PUBLIC_MAX_PAYLOAD_CHARS) {
+    throw new Error(
+      "Снимок слишком большой (" +
+      (cipher.length / 1_000_000).toFixed(1) +
+      " МБ при пределе ~3 МБ). Опубликуйте без картинок или " +
+      "с меньшим числом картинок.")
+  }
   const expiresAt = now + options.ttlDays * 24 * 60 * 60 * 1000
   await apiCreatePublicSnapshot(id, cipher, expiresAt)
   const record: PublicLinkRecord = {
@@ -296,6 +311,18 @@ export function selectAiNotes(notes: Note[], scope: AiScope): Note[] {
     tasksFromNote(note).some(task => !task.done))
 }
 
+// Тело заметки в AI-пакете. Для объёма «задачи» — только строки
+// открытых задач (заголовок заметки едет отдельным полем), а не
+// вся заметка целиком: выдача не должна отдавать лишнее.
+export function aiNoteBody(note: Note, scope: AiScope): string {
+  if (scope.kind !== "tasks") return note.body
+  return note.body.split("\n")
+    .filter(line => /^\s*[-*+]\s+\[ \]\s+/.test(line))
+    .map(line => line.replace(
+      /[ \t]*<!--\s*muninn-task:[^>]*-->[ \t]*$/i, ""))
+    .join("\n")
+}
+
 export async function sha256Hex(text: string): Promise<string> {
   const hash = new Uint8Array(
     await crypto.subtle.digest("SHA-256", encoder.encode(text)))
@@ -320,7 +347,7 @@ export async function issueAiGrant(
     createdAt: now,
     notes: selected.map(note => ({
       title: noteTitle(note),
-      body: note.body,
+      body: aiNoteBody(note, scope),
       folder: note.folder,
       tags: note.tags,
       created: note.created,
@@ -328,6 +355,13 @@ export async function issueAiGrant(
     }))
   }
   const cipher = await encryptJson(payload, keyBytes, "muninn-ai-v1:" + id)
+  if (cipher.length > AI_MAX_PAYLOAD_CHARS) {
+    throw new Error(
+      "AI-пакет слишком большой (" +
+      (cipher.length / 1_000_000).toFixed(1) +
+      " МБ при пределе ~6 МБ). Сузьте объём выдачи: папку " +
+      "поменьше или более редкий тег.")
+  }
   const expiresAt = now + options.ttlDays * 24 * 60 * 60 * 1000
   await apiCreateAiGrant({
     id,
@@ -360,18 +394,7 @@ export async function decryptAiPackage(
   return parsed
 }
 
-// --- Клиппер ---
-
-// Букмарклет без токенов: открывает Muninn с параметрами share-target,
-// выделение и адрес страницы остаются в URL до входа и превращаются в
-// заметку локально. Открытый текст на сервер не отправляется.
-export function clipperBookmarklet(origin: string): string {
-  const code =
-    "(()=>{const s=String(getSelection()||'').slice(0,8000);" +
-    "const u=new URL(" + JSON.stringify(origin + "/") + ");" +
-    "u.searchParams.set('title',document.title.slice(0,300));" +
-    "if(s)u.searchParams.set('text',s);" +
-    "u.searchParams.set('url',location.href);" +
-    "open(u.toString(),'_blank','noopener')})()"
-  return "javascript:" + encodeURIComponent(code)
-}
+// Клиппер живёт в core/clip.ts: main.tsx импортирует его до
+// ворот входа, и стартовый бандл не должен тянуть внешний контур.
+export { CLIP_CHANNEL, clipperBookmarklet, parseClipHash } from "./clip"
+export type { ClipParts } from "./clip"

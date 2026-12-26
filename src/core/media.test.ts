@@ -41,6 +41,8 @@ vi.mock("./cloud-client", () => ({
     store.putCalls.push({ id, kind })
     store.objects.set(id, { kind, bytes })
   },
+  checkObjectsExist: async (ids: string[]) =>
+    new Set(ids.filter(id => store.objects.has(id))),
   publishHead: async (
     _expected: string | null,
     manifestId: string,
@@ -269,4 +271,27 @@ it("читает манифест 0.1.5 без thumbs и мигрирует ми
   expect(reopened.vault.notes[0].images[0].thumbObjectId).toBe(nextImage.thumbObjectId)
   expect(reopened.vault.notes[0].images[0].data).toBeUndefined()
   expect(store.getCalls).not.toContain(objectId)
+})
+
+it("ссылка на удалённое вложение вне базового манифеста не публикуется", async () => {
+  const secret = "correct horse battery staple"
+  const { session } = await createVault(secret)
+  const saved = await publishNew(session)
+
+  // Офлайн-правка заметки с картинкой, которой нет в базовом
+  // манифесте, а объект уже удалён и собран как мусор.
+  const note = newNote("офлайн-правка")
+  note.images = [{
+    id: crypto.randomUUID(),
+    name: "gone.webp",
+    type: "image/webp",
+    objectId: crypto.randomUUID(),
+    hash: "hash",
+    size: 3
+  }]
+  const vault: Vault = { ...saved.vault, notes: [note] }
+  await expect(persistV2(saved, vault))
+    .rejects.toThrow(/Вложение отсутствует в облаке/)
+  // Манифест не переключён: head прежний.
+  expect(store.head?.manifestId).toBe(saved.v2?.manifestId)
 })

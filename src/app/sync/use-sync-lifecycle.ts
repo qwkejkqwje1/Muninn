@@ -1,6 +1,6 @@
 import { useEffect } from "react"
 import type { Session } from "../../core/crypto"
-import { restorePending } from "../../core/queue"
+import { restorePendingResult } from "../../core/queue"
 import { backgroundPaused } from "../../core/quota"
 import { useSyncPull } from "../../use-sync"
 import { useInbox } from "./use-inbox"
@@ -11,7 +11,7 @@ type Deps =
   Pick<ReturnType<typeof useVaultStore>,
     "pullRemote" | "sessionRef" | "pendingRef" | "setSyncInfo" |
     "setLocalSession" | "retryPending" | "publishWidgetFeed" |
-    "registerThisDevice" | "awaitingOfferRef"> &
+    "registerThisDevice" | "awaitingOfferRef" | "setError"> &
   Pick<ReturnType<typeof useInbox>,
     "pullInbox"> &
   {
@@ -21,7 +21,7 @@ type Deps =
 export function useSyncLifecycle({
   pullRemote, sessionRef, initial, pendingRef, setSyncInfo,
   setLocalSession, retryPending, publishWidgetFeed, registerThisDevice,
-  pullInbox, awaitingOfferRef
+  pullInbox, awaitingOfferRef, setError
 }: Deps) {
   useSyncPull(pullRemote, () =>
     sessionRef.current.v2?.generation ?? 0)
@@ -33,12 +33,27 @@ export function useSyncLifecycle({
   useEffect(() => {
     let cancelled = false
 
-    restorePending(initial.key, initial.vault.id, {
+    restorePendingResult(initial.key, initial.vault.id, {
       vault: initial.vault,
       v2: initial.v2
     })
-      .then(snapshot => {
-        if (cancelled || !snapshot) return
+      .then(result => {
+        if (cancelled) return
+        if (result.status === "unreadable") {
+          // Ключ сменили на другом устройстве, а здесь были
+          // неотправленные правки: они не применены и не стёрты,
+          // байты очереди сохранены в карантине на устройстве.
+          setError(
+            "Неотправленные правки этого устройства не удалось " +
+            "прочитать: ключ хранилища, видимо, сменили на другом " +
+            "устройстве. Правки НЕ применены и НЕ удалены — " +
+            "зашифрованная очередь сохранена на устройстве " +
+            "отдельно. Проверьте заметки вручную и впредь перед " +
+            "ротацией ключа синхронизируйте все устройства.")
+          return
+        }
+        if (result.status !== "restored") return
+        const snapshot = result.value
         if (snapshot.vault.id !== initial.vault.id) return
 
         pendingRef.current = true

@@ -1120,15 +1120,16 @@ async function publishHead(
 ): Promise<Response> {
   let body: {
     expectedManifestId?: unknown; manifestId?: unknown
-    generation?: unknown; header?: unknown
+    generation?: unknown; header?: unknown; revokeAccess?: unknown
   } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
-  const { expectedManifestId, manifestId, generation, header } =
+  const { expectedManifestId, manifestId, generation, header,
+    revokeAccess } =
     (body ?? {}) as {
       expectedManifestId?: string | null; manifestId?: string
-      generation?: number; header?: string
+      generation?: number; header?: string; revokeAccess?: boolean
     }
   if (rekey && (typeof header !== "string" || !header || header.length > 16384 ||
       !expectedManifestId))
@@ -1160,6 +1161,14 @@ async function publishHead(
   }
   if (result.meta.changes !== 1)
     return failure(409, "REVISION_CONFLICT", "Хранилище изменено на другом устройстве.")
+  if (rekey && revokeAccess === true) {
+    // Ротация из-за подозрения на взлом: старые токены устройств
+    // и виджета умирают вместе со старым ключом. Главный ключ
+    // сервера не трогаем — им владелец войдёт и перевыпустит.
+    await env.DB.prepare("DELETE FROM device_tokens").run()
+      .catch(() => {})
+    await revokeWidgetToken(env).catch(() => {})
+  }
   if (!rekey) await pruneManifests(env, manifestId!)
   notifySignal(env, ctx, generation!)
   return json({ ok: true, manifestId, generation, savedAt: now })

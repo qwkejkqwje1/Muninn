@@ -519,14 +519,16 @@ export async function publishRekey(
   expectedManifestId: string | null,
   manifestId: string,
   generation: number,
-  header: Envelope
+  header: Envelope,
+  revokeAccess = false
 ): Promise<void> {
   await request("/api/v1/rekey", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       expectedManifestId, manifestId, generation,
-      header: JSON.stringify(header)
+      header: JSON.stringify(header),
+      ...(revokeAccess ? { revokeAccess: true } : {})
     })
   })
   setCloudStatus("saved")

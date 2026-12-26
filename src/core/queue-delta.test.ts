@@ -9,6 +9,7 @@ import {
   clearPending,
   loadPending,
   restorePending,
+  restorePendingResult,
   savePending,
   savePendingDelta,
   sealPending,
@@ -246,7 +247,7 @@ describe("офлайн-очередь: дельта формата 2", () => {
       .notes.map(n => n.id)).toEqual(["b", "a"])
   })
 
-  it("чужой ключ не читает и не стирает, новая запись подчищает старую", async () => {
+  it("чужой ключ: очередь в карантин, а не в мусор; новая пишется рядом", async () => {
     const oldKey = await makeKey()
     const newKey = await makeKey()
     const a = note("a", "общая")
@@ -259,18 +260,26 @@ describe("офлайн-очередь: дельта формата 2", () => {
     const sizeBefore = backing.size
 
     const fresh = { vault: vaultOf([{ ...a }]), v2: base }
-    expect(await restorePending(newKey, VAULT_ID, fresh, store)).toBeNull()
+    const result = await restorePendingResult(newKey, VAULT_ID, fresh, store)
+    expect(result.status).toBe("unreadable")
+    // Байты не потеряны: head и запись заметки переехали в карантин.
     expect(backing.size).toBe(sizeBefore)
+    expect([...backing.keys()].some(k => k.includes(":quarantine:")))
+      .toBe(true)
+    expect(backing.has(VAULT_ID)).toBe(false)
 
-    // После ротации первая же правка перезаписывает очередь и
-    // подчищает записи под старым ключом по префиксу ключей.
+    // Новая правка под новым ключом пишется рядом, карантин цел.
     await savePendingDelta(newKey, {
       vault: vaultOf([{ ...a, body: "под новым ключом", updated: 3 }]),
       base, changed: 0, savedAt: 2
     }, store)
-    expect(backing.size).toBe(2)
+    expect([...backing.keys()].filter(k => k.includes(":quarantine:")))
+      .toHaveLength(sizeBefore)
     const restored = await restorePending(newKey, VAULT_ID, fresh, store)
     expect(restored?.vault.notes[0].body).toBe("под новым ключом")
+    await clearPending(VAULT_ID, store)
+    expect([...backing.keys()].filter(k => k.includes(":quarantine:")))
+      .toHaveLength(sizeBefore)
   })
 
   it("одна правка на синтетике: дельта в разы меньше полного снимка", async () => {

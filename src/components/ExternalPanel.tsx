@@ -150,7 +150,8 @@ export default function ExternalPanel({ notes, session, disabled }: {
   async function issueAi() {
     if (!aiSelected.length) return
     const scopeText = aiKind === "tasks"
-      ? "заметки с открытыми задачами"
+      ? "только строки открытых задач из заметок с ними " +
+        "(текст заметок целиком не отдаётся)"
       : (aiKind === "folder" ? "папка «" : "тег #") + aiValue.trim() +
         (aiKind === "folder" ? "»" : "")
     const ok = await confirmDialog({

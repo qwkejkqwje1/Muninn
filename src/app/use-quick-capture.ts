@@ -6,6 +6,7 @@ import { newNote, type ImageData } from "../core/models"
 import { allFolderPaths } from "../core/organization/folder-ops"
 import { installImagePaste } from "../core/paste"
 import { buildCapture } from "../core/quick-parse"
+import { CLIP_CHANNEL, parseClipHash, type ClipParts } from "../core/clip"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
@@ -31,21 +32,49 @@ export function useQuickCapture({
   const shareHandled = useRef(false)
 
   useEffect(() => {
-    if (shareHandled.current) return
-    shareHandled.current = true
+    const accept = (clip: ClipParts) => {
+      const parts = [clip.title, clip.text, clip.url]
+        .filter(v => v.trim())
+      if (!parts.length) return
+      setQuick([...new Set(parts)].join("\n"))
+      setPage("home")
+    }
 
-    const params = new URLSearchParams(location.search)
-    const parts = [
-      params.get("title"),
-      params.get("text"),
-      params.get("url")
-    ].filter((v): v is string => Boolean(v?.trim()))
+    if (!shareHandled.current) {
+      shareHandled.current = true
+      // Клиппер: вырезка во фрагменте #clip=… (на сервер не уходит).
+      const clip = parseClipHash(location.hash)
+      if (clip) {
+        history.replaceState(null, "", location.pathname)
+        accept(clip)
+      } else {
+        // Android «Поделиться»: share-target шлёт query-параметры.
+        const params = new URLSearchParams(location.search)
+        const parts = [
+          params.get("title"),
+          params.get("text"),
+          params.get("url")
+        ].filter((v): v is string => Boolean(v?.trim()))
+        if (parts.length) {
+          history.replaceState(null, "", location.pathname)
+          setQuick([...new Set(parts)].join("\n"))
+          setPage("home")
+        }
+      }
+    }
 
-    if (!parts.length) return
-
-    history.replaceState(null, "", location.pathname)
-    setQuick([...new Set(parts)].join("\n"))
-    setPage("home")
+    // Клиппер из новой вкладки при уже открытом Muninn: принимаем
+    // вырезку и подтверждаем, чтобы та вкладка закрылась сама.
+    if (typeof BroadcastChannel === "undefined") return
+    const channel = new BroadcastChannel(CLIP_CHANNEL)
+    channel.onmessage = event => {
+      const data = event.data as
+        { type?: string; id?: string; parts?: ClipParts }
+      if (data?.type !== "clip" || !data.parts) return
+      accept(data.parts)
+      channel.postMessage({ type: "clip-ack", id: data.id })
+    }
+    return () => channel.close()
   }, [setPage])
 
   const activeFolder =

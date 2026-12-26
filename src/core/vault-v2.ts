@@ -228,6 +228,15 @@ async function uploadAttachment(
   presentRemote?: ReadonlySet<string>
 ): Promise<{ ref: string; objectId: string; hash: string }> {
   if (!data) {
+    // Ссылка вне базового манифеста проверена через /objects/exists
+    // вызывающим: отсутствующий объект — честная ошибка, а не
+    // публикация битой ссылки на удалённое вложение.
+    if (presentRemote && refId && !presentRemote.has(refId)) {
+      throw new Error(
+        "Вложение отсутствует в облаке (возможно, удалено и " +
+        "собрано как мусор на другом устройстве). Заметка не " +
+        "опубликована, чтобы не оставить битую ссылку.")
+    }
     if (existing && (!refId || existing.split(":")[0] === refId)) {
       return {
         ref: existing,
@@ -244,7 +253,9 @@ async function uploadAttachment(
   }
 
   const hash = await hashText(data)
-  if (existing && existing.endsWith(":" + hash)) {
+  if (existing && existing.endsWith(":" + hash) &&
+      !(presentRemote &&
+        !presentRemote.has(existing.split(":")[0]))) {
     return {
       ref: existing,
       objectId: existing.split(":")[0],
@@ -425,9 +436,36 @@ export async function persistV2(
       }
     }
   }
-  const presentAttachments = attachCandidates.length >= 4
-    ? await checkObjectsExist(attachCandidates)
-    : undefined
+  // Ссылки на вложения, которых нет в базовом манифесте (офлайн-
+  // правка заметки, удалённой навсегда на другом устройстве, с
+  // последующей сборкой мусора): байтов в памяти может не быть, а
+  // объект уже стёрт. Проверяем существование одним пакетным
+  // запросом; отсутствующий объект остановит публикацию честной
+  // ошибкой в uploadAttachment вместо битой ссылки в манифесте.
+  const baseRefs = new Set(
+    [...Object.values(state.attachments), ...Object.values((state as { thumbs?: Record<string, string> }).thumbs ?? {})]
+      .map(ref => ref.split(":")[0]))
+  const foreignRefs: string[] = []
+  for (const note of toProcess) {
+    for (const image of note.images) {
+      if (!image.data && image.objectId && !baseRefs.has(image.objectId)) {
+        foreignRefs.push(image.objectId)
+      }
+      if (!image.thumb && image.thumbObjectId &&
+          !baseRefs.has(image.thumbObjectId)) {
+        foreignRefs.push(image.thumbObjectId)
+      }
+    }
+    for (const file of note.files ?? []) {
+      if (!file.data && file.objectId && !baseRefs.has(file.objectId)) {
+        foreignRefs.push(file.objectId)
+      }
+    }
+  }
+  const presentAttachments =
+    attachCandidates.length >= 4 || foreignRefs.length
+      ? await checkObjectsExist([...attachCandidates, ...foreignRefs])
+      : undefined
 
   // Ссылки нетронутых заметок переносятся без обращения к байтам.
   for (const note of untouched) {

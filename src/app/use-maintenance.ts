@@ -14,7 +14,7 @@ import { logDiag } from "../core/diag-log"
 import { backup, backupChunkedZip, exportObsidian } from "../core/portable"
 import { clearPending } from "../core/queue"
 import { base64PayloadBytes, formatBytes } from "../core/storage-usage"
-import { rememberDevice } from "../core/trust"
+import { clearTrust, rememberDevice } from "../core/trust"
 import { checkVault } from "../core/vault-check"
 import { updateHeaderV2, persistV2, reencryptHistory, loadRemoteState } from "../core/vault-v2"
 import { rewrapVaultKeys } from "../core/rotation-keys"
@@ -93,17 +93,20 @@ export function useMaintenance({
     currentPass: string,
     nextPass: string,
     rotateRecovery: boolean,
-    fullKeyRotation = false
+    fullKeyRotation = false,
+    revokeAccess = false
   ): Promise<string | undefined> {
     return withWriting(() => rekey(
-      currentPass, nextPass, rotateRecovery, fullKeyRotation))
+      currentPass, nextPass, rotateRecovery, fullKeyRotation,
+      revokeAccess))
   }
 
   async function rekey(
     currentPass: string,
     nextPass: string,
     rotateRecovery: boolean,
-    fullKeyRotation = false
+    fullKeyRotation = false,
+    revokeAccess = false
   ): Promise<string | undefined> {
     const current = sessionRef.current
     if (fullKeyRotation && current.v2?.damaged?.length) {
@@ -171,7 +174,8 @@ export function useMaintenance({
       deviceRef.current.id,
       // Заголовок и манифест переключаются одной операцией.
       (expected, manifestId, generation) =>
-        publishRekey(expected, manifestId, generation, rotated.envelope)
+        publishRekey(expected, manifestId, generation,
+          rotated.envelope, revokeAccess)
     )
     setLocalSession(persisted)
     // Очередь под старым ключом новым не читается, а все правки
@@ -180,7 +184,11 @@ export function useMaintenance({
     await clearPending(persisted.vault.id).catch(() => {})
     pendingRef.current = false
     await clearFastSnapshot()
-    if (trusted) {
+    if (revokeAccess) {
+      // Токен этого устройства тоже отозван: доверие сбрасываем,
+      // следующий вход — с ключом сервера и мастер-паролем.
+      await clearTrust().catch(() => {})
+    } else if (trusted) {
       await rememberDevice(persisted)
       if (persisted.v2) {
         void saveFastSnapshot(persisted.key, {

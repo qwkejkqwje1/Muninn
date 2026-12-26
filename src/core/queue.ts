@@ -32,15 +32,15 @@ import { notePayloadHash } from "./vault-v2"
 // Чужие хранилища не трогаются: префикс ключей включает vaultId.
 //
 // Ротация ключа: дельта под старым ключом новым не читается.
-// restorePending в этом случае возвращает null и записи не трогает
-// (как legacy loadPending: повреждение и чужой ключ не отличить, а
-// молча стирать очередь при разблокировке нельзя). Закрывается это
-// в месте ротации: App после успешной полной смены ключа вызывает
-// clearPending, потому что все правки к этому моменту уже
-// опубликованы под новым ключом. Если ключ сменили на другом
-// устройстве, осиротевшая дельта здесь перезапишется первой же
-// новой правкой (savePendingDelta подчищает записи по префиксу,
-// не читая старый head) или clearPending после отправки.
+// Раньше она молча перезаписывалась первой же новой правкой —
+// офлайн-правки второго устройства терялись без следа (аудит
+// 1.0.0). Теперь нечитаемая очередь уводится в карантин
+// (<vaultId>:quarantine:<время>:…) с сохранением байтов,
+// restorePendingResult честно сообщает об этом наверх для
+// видимого предупреждения, а новая очередь пишется рядом.
+// clearPending карантин не трогает. На устройстве, где ротацию
+// делали, App вызывает clearPending после публикации: там
+// очередь читалась старым ключом и правки уже в облаке.
 //
 // Старый формат с полным vault (sealPending/savePending/loadPending)
 // читается как раньше через restorePending; API seal/unseal сохранён
@@ -437,15 +437,52 @@ export async function savePending(
   )
 }
 
+// Увести нечитаемую очередь в карантин: head и записи заметок
+// переезжают под префикс <vaultId>:quarantine:<время>, байты не
+// меняются. Возвращает число перенесённых записей.
+export async function quarantinePending(
+  vaultId: string,
+  store: PendingStore = indexedDbPendingStore
+): Promise<number> {
+  const stamp = Date.now()
+  const target = (id: string) => id === vaultId
+    ? vaultId + ":quarantine:" + stamp
+    : vaultId + ":quarantine:" + stamp +
+      id.slice(vaultId.length)
+  const ids = [vaultId]
+  if (store.keys) {
+    for (const id of await store.keys()) {
+      if (id.startsWith(vaultId + ":note:")) ids.push(id)
+    }
+  }
+  let moved = 0
+  for (const id of ids) {
+    const bytes = await store.get(id)
+    if (!bytes) continue
+    await store.put(target(id), bytes)
+    await store.delete(id)
+    moved++
+  }
+  return moved
+}
+
 // Записать дельту: сначала записи заметок, head последним (точка
-// фиксации), затем подчистить записи прежней дельты. Старый head
-// не читается, поэтому дельта под прежним ключом после ротации
-// перезаписывается и подчищается так же, как обычная.
+// фиксации), затем подчистить записи прежней дельты. Если прежний
+// head этим ключом не читается (ротация на другом устройстве),
+// прежняя очередь сначала уводится в карантин, а не стирается.
 export async function savePendingDelta(
   key: CryptoKey,
   snapshot: PendingSnapshot,
   store: PendingStore = indexedDbPendingStore
 ): Promise<PendingDelta> {
+  const existingHead = await store.get(snapshot.vault.id)
+  if (existingHead) {
+    try {
+      await unsealBytes(key, headAad(snapshot.vault.id), existingHead)
+    } catch {
+      await quarantinePending(snapshot.vault.id, store)
+    }
+  }
   const delta = await buildDelta(snapshot)
   const sealed = await sealPendingDelta(key, delta)
   for (const [id, bytes] of Object.entries(sealed.notes))
@@ -540,17 +577,27 @@ function restoredBase(
 // Legacy-снимок возвращается как раньше целиком: он самодостаточен,
 // и его база честна при любом возрасте initial snapshot. Дельта
 // применяется к свежему состоянию, база — по restoredBase.
-// Нечитаемая очередь (чужой/старый ключ, повреждение, пропавшая
-// запись заметки) — null, записи не трогаем: разблокировка не
-// должна падать и не должна молча стирать чужие правки.
-export async function restorePending(
+export type RestorePendingResult =
+  | { status: "none" }
+  | { status: "restored"; value: RestoredPending }
+  | { status: "unreadable"; quarantined: number }
+
+// Нечитаемая очередь (чужой/старый ключ после ротации на другом
+// устройстве, повреждение, пропавшая запись заметки) не стирается
+// и не применяется молча: байты уводятся в карантин, а наверх
+// уходит статус unreadable для видимого предупреждения.
+export async function restorePendingResult(
   key: CryptoKey,
   vaultId: string,
   fresh: { vault: Vault; v2?: V2State },
   store: PendingStore = indexedDbPendingStore
-): Promise<RestoredPending | null> {
+): Promise<RestorePendingResult> {
   const bytes = await store.get(vaultId)
-  if (!bytes) return null
+  if (!bytes) return { status: "none" }
+  const unreadable = async (): Promise<RestorePendingResult> => ({
+    status: "unreadable",
+    quarantined: await quarantinePending(vaultId, store)
+  })
 
   try {
     const value = await unsealBytes<PendingSnapshot | PendingHead>(
@@ -558,24 +605,27 @@ export async function restorePending(
 
     if ((value as PendingHead).format !== 2) {
       const legacy = value as PendingSnapshot
-      if (legacy.vault.id !== vaultId) return null
+      if (legacy.vault.id !== vaultId) return unreadable()
       return {
-        vault: legacy.vault,
-        base: legacy.base,
-        changed: legacy.changed,
-        savedAt: legacy.savedAt,
-        format: 1
+        status: "restored",
+        value: {
+          vault: legacy.vault,
+          base: legacy.base,
+          changed: legacy.changed,
+          savedAt: legacy.savedAt,
+          format: 1
+        }
       }
     }
 
     const head = value as PendingHead
     if (head.vaultId !== vaultId || fresh.vault.id !== vaultId)
-      return null
+      return unreadable()
 
     const changed: Note[] = []
     for (const { record } of head.noteRecords) {
       const recordBytes = await store.get(noteRecordKey(vaultId, record))
-      if (!recordBytes) return null
+      if (!recordBytes) return unreadable()
       changed.push(await unsealBytes<Note>(
         key, noteAad(vaultId, record), recordBytes))
     }
@@ -583,15 +633,28 @@ export async function restorePending(
     const { noteRecords: _noteRecords, ...rest } = head
     const delta: PendingDelta = { ...rest, changed }
     return {
-      vault: applyDelta(delta, fresh.vault),
-      base: restoredBase(delta, fresh.v2),
-      changed: delta.changedCount,
-      savedAt: delta.savedAt,
-      format: 2
+      status: "restored",
+      value: {
+        vault: applyDelta(delta, fresh.vault),
+        base: restoredBase(delta, fresh.v2),
+        changed: delta.changedCount,
+        savedAt: delta.savedAt,
+        format: 2
+      }
     }
   } catch {
-    return null
+    return unreadable()
   }
+}
+
+export async function restorePending(
+  key: CryptoKey,
+  vaultId: string,
+  fresh: { vault: Vault; v2?: V2State },
+  store: PendingStore = indexedDbPendingStore
+): Promise<RestoredPending | null> {
+  const result = await restorePendingResult(key, vaultId, fresh, store)
+  return result.status === "restored" ? result.value : null
 }
 
 // Удалить очередь хранилища целиком: head (в нём base entries и

@@ -15,7 +15,7 @@ if (!crypto.subtle.timingSafeEqual) {
 }
 
 const TOKEN = "k".repeat(48)
-let snapshots, grants, journal
+let snapshots, grants, journal, chunks
 
 function db() {
   return {
@@ -33,10 +33,18 @@ function db() {
           return null
         },
         async all() {
+          if (sql.includes("FROM external_payload_chunks")) {
+            return { results: [...chunks.entries()]
+              .filter(([key]) => key.startsWith(args[0] + ":" + args[1] + ":"))
+              .sort(([a], [b]) =>
+                Number(a.split(":").at(-1)) - Number(b.split(":").at(-1)))
+              .map(([, chunk]) => ({ chunk })) }
+          }
           if (sql.includes("FROM public_snapshots")) {
             return { results: [...snapshots.values()].map(row => ({
               id: row.id, created_at: row.created_at,
-              expires_at: row.expires_at, bytes: row.payload.length
+              expires_at: row.expires_at,
+              bytes: Math.max(row.payload_len ?? 0, row.payload.length)
             })) }
           }
           if (sql.includes("FROM ai_journal")) {
@@ -62,26 +70,51 @@ function db() {
             }
             return { meta: { changes } }
           }
+          if (sql.startsWith("INSERT INTO external_payload_chunks")) {
+            const [kind, owner_id, idx, chunk] = args
+            // Как настоящая D1: строка больше 2 МБ не помещается.
+            if (chunk.length > 2_000_000) {
+              throw new Error("string or blob too big")
+            }
+            chunks.set(kind + ":" + owner_id + ":" + idx, chunk)
+            return { meta: { changes: 1 } }
+          }
+          if (sql.startsWith("DELETE FROM external_payload_chunks")) {
+            let changes = 0
+            for (const key of [...chunks.keys()]) {
+              const [kind, owner] = key.split(":")
+              const expired = kind === "public"
+                ? snapshots.get(owner)?.expires_at <= args[0]
+                : grants.get(owner)?.expires_at <= args[0]
+              if (sql.includes("owner_id IN") ? expired
+                  : kind === args[0] && owner === args[1]) {
+                chunks.delete(key); changes++
+              }
+            }
+            return { meta: { changes } }
+          }
           if (sql.startsWith("INSERT INTO public_snapshots")) {
-            const [id, payload, created_at, expires_at, max] = args
+            const [id, payload_len, created_at, expires_at, max] = args
             if (snapshots.has(id) || snapshots.size >= max) {
               return { meta: { changes: 0 } }
             }
-            snapshots.set(id, { id, payload, created_at, expires_at })
+            snapshots.set(id, {
+              id, payload: "", payload_len, created_at, expires_at
+            })
             return { meta: { changes: 1 } }
           }
           if (sql.startsWith("DELETE FROM public_snapshots WHERE id")) {
             return { meta: { changes: snapshots.delete(args[0]) ? 1 : 0 } }
           }
           if (sql.startsWith("INSERT INTO ai_grants")) {
-            const [id, token_hash, payload, note_count,
+            const [id, token_hash, payload_len, note_count,
               created_at, expires_at, max] = args
             if (grants.has(id) || grants.size >= max ||
                 [...grants.values()].some(row => row.token_hash === token_hash)) {
               return { meta: { changes: 0 } }
             }
             grants.set(id, {
-              id, token_hash, payload, note_count,
+              id, token_hash, payload: "", payload_len, note_count,
               created_at, expires_at, last_read_at: null
             })
             return { meta: { changes: 1 } }
@@ -133,6 +166,7 @@ beforeEach(() => {
   snapshots = new Map()
   grants = new Map()
   journal = []
+  chunks = new Map()
 })
 
 describe("1.0 публичные снимки", () => {
@@ -184,6 +218,29 @@ describe("1.0 публичные снимки", () => {
     })
     expect(bad.status).toBe(400)
     expect(snapshots.size).toBe(0)
+  })
+
+  it("payload больше 2 МБ режется на куски и собирается обратно", async () => {
+    const big = "B".repeat(3_500_000)
+    const created = await call("/api/v1/public", {
+      method: "POST",
+      body: JSON.stringify({
+        id: snapshotId, payload: big, expiresAt: future()
+      })
+    })
+    expect(created.status).toBe(201)
+    // Ни одна строка не превышает предел D1.
+    expect(chunks.size).toBe(3)
+    for (const chunk of chunks.values()) {
+      expect(chunk.length).toBeLessThanOrEqual(2_000_000)
+    }
+    const read = await call("/api/v1/public/" + snapshotId, {}, null)
+    expect(read.status).toBe(200)
+    expect((await read.json()).payload).toBe(big)
+    const list = await call("/api/v1/public")
+    expect((await list.json()).snapshots[0].bytes).toBe(big.length)
+    await call("/api/v1/public/" + snapshotId, { method: "DELETE" })
+    expect(chunks.size).toBe(0)
   })
 })
 

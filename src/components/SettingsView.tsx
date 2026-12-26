@@ -94,7 +94,8 @@ export interface SettingsViewProps {
     oldPass: string,
     newPass: string,
     rotateRecovery: boolean,
-    fullKeyRotation?: boolean
+    fullKeyRotation?: boolean,
+    revokeAccess?: boolean
   ) => Promise<string | undefined>
 }
 
@@ -115,6 +116,7 @@ export default function SettingsView(props: SettingsViewProps) {
   const [newPass2, setNewPass2] = useState("")
   const [rotateRec, setRotateRec] = useState(false)
   const [fullRotate, setFullRotate] = useState(false)
+  const [revokeAccess, setRevokeAccess] = useState(false)
   const [rekeyBusy, setRekeyBusy] = useState(false)
   const [rekeyMsg, setRekeyMsg] = useState("")
   const [freshRecovery, setFreshRecovery] = useState("")
@@ -133,12 +135,15 @@ export default function SettingsView(props: SettingsViewProps) {
     }
     setRekeyBusy(true)
     try {
-      const recovery = await props.onRekey(oldPass, newPass, rotateRec, fullRotate)
+      const recovery = await props.onRekey(
+        oldPass, newPass, rotateRec, fullRotate,
+        fullRotate && revokeAccess)
       setOldPass("")
       setNewPass("")
       setNewPass2("")
       setRotateRec(false)
       setFullRotate(false)
+      setRevokeAccess(false)
       setRekeyMsg(
         fullRotate
           ? "Хранилище полностью перешифровано новым ключом (Argon2id)."
@@ -627,6 +632,27 @@ export default function SettingsView(props: SettingsViewProps) {
                   />
                   Полная ротация ключа хранилища (перешифровать все заметки и вложения новым ключом)
                 </label>
+                {fullRotate && (
+                  <>
+                    <p className="muted">
+                      Перед ротацией синхронизируйте все устройства:
+                      неотправленные офлайн-правки других устройств
+                      новым ключом не прочитаются и не применятся
+                      (очередь сохранится на устройстве отдельно,
+                      но заметки придётся проверить вручную).
+                    </p>
+                    <label className="import-inline">
+                      <input
+                        type="checkbox"
+                        checked={revokeAccess}
+                        onChange={e => setRevokeAccess(e.target.checked)}
+                      />
+                      Отозвать все устройства и виджет (если ключ
+                      меняете из-за подозрения на взлом; это
+                      устройство тоже выйдет из доверенных)
+                    </label>
+                  </>
+                )}
                 <button type="submit" className="primary" disabled={rekeyBusy}>
                   {rekeyBusy
                     ? (fullRotate ? "Перешифровка хранилища…" : "Обновление…")

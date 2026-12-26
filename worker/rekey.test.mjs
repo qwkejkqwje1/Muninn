@@ -51,6 +51,37 @@ it("rekey меняет манифест и заголовок вместе ил�
 
   await put("header", "header", "password-changed")
   expect(await header()).toBe("password-changed")
+
+  // Ротация без флага токены не трогает, с revokeAccess — отзывает
+  // все устройства и виджет вместе со старым ключом.
+  const now = Date.now()
+  sql.prepare("INSERT INTO devices (id, name, created, last_seen) " +
+    "VALUES ('dev1', 'phone', ?, ?)").run(now, now)
+  sql.prepare("INSERT INTO device_tokens " +
+    "(token_hash, device_id, scope, created_at, last_used, expires_at) " +
+    "VALUES ('h1', 'dev1', 'full', ?, ?, ?)").run(now, now, now + 1e9)
+  sql.prepare("INSERT INTO widget_tokens " +
+    "(token_hash, created_at, last_used, expires_at) " +
+    "VALUES ('h2', ?, ?, ?)").run(now, now, now + 1e9)
+  const m3 = crypto.randomUUID()
+  await put(m3, "manifest", "c")
+  const keep = await post("/api/v1/rekey", {
+    expectedManifestId: m2, manifestId: m3, generation: 3, header: "h3"
+  })
+  expect(keep.status).toBe(200)
+  expect(sql.prepare("SELECT COUNT(*) AS n FROM device_tokens").get().n)
+    .toBe(1)
+  const m4 = crypto.randomUUID()
+  await put(m4, "manifest", "d")
+  const revoked = await post("/api/v1/rekey", {
+    expectedManifestId: m3, manifestId: m4, generation: 4,
+    header: "h4", revokeAccess: true
+  })
+  expect(revoked.status).toBe(200)
+  expect(sql.prepare("SELECT COUNT(*) AS n FROM device_tokens").get().n)
+    .toBe(0)
+  expect(sql.prepare("SELECT COUNT(*) AS n FROM widget_tokens").get().n)
+    .toBe(0)
 })
 
 it("исчерпанный лимит отдаётся понятным кодом", async () => {
