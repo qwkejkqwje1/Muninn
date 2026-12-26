@@ -21,6 +21,7 @@ import { StorageMeter } from "./StorageMeter"
 import { UsagePanel } from "./UsagePanel"
 import BackendsPanel from "./BackendsPanel"
 import ImportPanel from "./ImportPanel"
+import BackupCheckPanel from "./BackupCheckPanel"
 import ApiAccessPanel from "./ApiAccessPanel"
 import WidgetPanel from "./WidgetPanel"
 import CloudIndicator, { type SyncInfo } from "./CloudIndicator"
@@ -416,6 +417,8 @@ export default function SettingsView(props: SettingsViewProps) {
               </button>
             </div>
             {props.cleanupMessage && <p className="muted">{props.cleanupMessage}</p>}
+
+            <BackupCheckPanel />
 
             <ImportPanel
               notes={props.notes}

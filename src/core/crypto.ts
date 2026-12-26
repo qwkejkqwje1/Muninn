@@ -609,3 +609,76 @@ export async function rotateVaultKey(
     freshRawRecovery.fill(0)
   }
 }
+
+/**
+ * Только ключ хранилища из passwordBox/recoveryBox, без dataBox.
+ * В v2 данные живут в объектах, а dataBox заголовка — пустышка, чья
+ * привязка к revision расходится после синхронизаций (session.envelope
+ * получает номер поколения). Поэтому облако и копии открываются так.
+ */
+export async function unwrapVaultKey(
+  envelope: Envelope,
+  secret: string,
+  recoveryMode = false,
+  newPassword?: string
+): Promise<{ key: CryptoKey; envelope: Envelope }> {
+  const e = envelopeSchema.parse(envelope)
+  let wrappingKey: CryptoKey
+
+  if (recoveryMode) {
+    const hex = secret.replace(/[\s-]/g, "")
+    if (!/^[a-f0-9]{64}$/i.test(hex)) throw new Error("Неверный формат ключа.")
+    const bytes = Uint8Array.from(hex.match(/../g)!, v => parseInt(v, 16))
+    try {
+      wrappingKey = await importKey(bytes)
+    } finally {
+      bytes.fill(0)
+    }
+  } else {
+    wrappingKey = await passwordKey(
+      secret, bytes64(e.salt), e.kdf, e.argon2 ?? ARGON2_DEFAULT)
+  }
+
+  const raw = await unseal(
+    wrappingKey,
+    recoveryMode ? e.recoveryBox : e.passwordBox,
+    context(e.vaultId, recoveryMode ? "recovery" : "password"))
+
+  try {
+    const key = await importKey(raw)
+    if (!recoveryMode || newPassword === undefined) return { key, envelope: e }
+    if (newPassword.length < 12) throw new Error("Задайте новый пароль.")
+    const salt = random(16)
+    const passKey = await passwordKey(newPassword, salt, "Argon2id", ARGON2_DEFAULT)
+    return {
+      key,
+      envelope: await sealHeader(key, {
+        ...e,
+        kdf: "Argon2id",
+        iterations: ARGON2_DEFAULT.t,
+        argon2: { ...ARGON2_DEFAULT },
+        salt: base64(salt),
+        passwordBox: await seal(passKey, raw, context(e.vaultId, "password"))
+      })
+    }
+  } finally {
+    raw.fill(0)
+  }
+}
+
+/**
+ * Заголовок, у которого dataBox соответствует revision: его откроет и
+ * unlockVault прежних клиентов. Внутри только пустое хранилище.
+ */
+export async function sealHeader(
+  key: CryptoKey,
+  envelope: Envelope
+): Promise<Envelope> {
+  return {
+    ...envelope,
+    dataBox: await seal(
+      key,
+      serialize({ schemaVersion: 1, id: envelope.vaultId, notes: [], folders: [] }),
+      context(envelope.vaultId, "data:" + envelope.revision))
+  }
+}

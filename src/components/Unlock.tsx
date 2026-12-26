@@ -15,6 +15,7 @@ import {
 
 import { openV2, publishNew, importV1ToV2, replaceVault } from "../core/vault-v2"
 import { restoreChunkedZip } from "../core/portable"
+import { journal, MAX_RESTORE_BYTES } from "../core/backup-read"
 import { storage as localStorageAdapter } from "../core/storage-v1-local"
 import RavenLogo from "./RavenLogo"
 
@@ -81,7 +82,7 @@ export default function Unlock({
     setBusy(true)
 
     try {
-      if (!source) {
+      if (!isUnlocking) {
         if (password.length < 12) {
           throw new Error("Минимум 12 символов")
         }
@@ -113,13 +114,26 @@ export default function Unlock({
             setError("Импорт отменён.")
             return
           }
+          const show = journal("Восстановление копии", (stage, done, total) =>
+            setNotice(`${stage}: ${done} / ${total}`))
           const restored = await restoreChunkedZip(
             importedZip,
             password,
             recover,
-            nextPass
+            nextPass,
+            {
+              onProgress: show,
+              acceptIncomplete: report => confirm(
+                "Архив неполный, битых объектов: " + report.broken.length +
+                ". Первые из них:\n" +
+                report.broken.slice(0, 5)
+                  .map(b => b.name + " — " + b.reason).join("\n") +
+                "\n\nВосстановить всё остальное? Повреждённое может быть потеряно.")
+            }
           )
-          opened = await replaceVault(restored)
+          opened = await replaceVault(restored, (done, total) =>
+            show("Загрузка в облако", done, total))
+          setNotice("")
         } else if (imported) {
           if (existing && !confirm(
             "Резервная копия заменит текущее облачное хранилище. Продолжить?"
@@ -173,7 +187,7 @@ export default function Unlock({
   async function readBackup(file: File) {
     try {
       if (file.name.toLowerCase().endsWith(".zip")) {
-        if (file.size > 512 * 1024 * 1024) {
+        if (file.size > MAX_RESTORE_BYTES) {
           throw new Error("Архив слишком большой (макс. 512 МиБ).")
         }
         const bytes = new Uint8Array(await file.arrayBuffer())
@@ -254,7 +268,7 @@ export default function Unlock({
         <h1>Muninn</h1>
 
         <p className="muted">
-          {imported
+          {hasBackup
             ? "Восстановление резервной копии"
             : existing
               ? "Ваше хранилище заблокировано"
@@ -263,7 +277,7 @@ export default function Unlock({
 
         <input
           type="password"
-          autoComplete={source ? "current-password" : "new-password"}
+          autoComplete={isUnlocking ? "current-password" : "new-password"}
           placeholder={recover
             ? "Ключ восстановления"
             : "Мастер-пароль"}
@@ -272,7 +286,7 @@ export default function Unlock({
           required
         />
 
-        {!source && (
+        {!isUnlocking && (
           <>
             <input
               type="password"
@@ -339,14 +353,14 @@ export default function Unlock({
 
           {busy
             ? "Обработка…"
-            : !source
+            : !isUnlocking
               ? "Продолжить"
               : recover
                 ? "Восстановить доступ"
                 : "Разблокировать"}
         </button>
 
-        {source && (
+        {isUnlocking && (
           <button
             type="button"
             className="ghost full"

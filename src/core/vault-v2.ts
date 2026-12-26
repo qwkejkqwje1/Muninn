@@ -2,7 +2,7 @@ import { metaOf } from "./merge-meta"
 import { chunking, joinManifest, splitManifest } from "./manifest-chunks"
 import { gzipSync, gunzipSync } from "fflate"
 import {
-  base64, bytes64, createVault, unlockVault,
+  base64, bytes64, createVault, sealHeader, unlockVault, unwrapVaultKey,
   type Envelope, type Session, type V2State
 } from "./crypto"
 import {
@@ -19,6 +19,7 @@ import {
   assertNoRollback, hydrateRollbackWatermark, recordGeneration
 } from "./rollback-guard"
 import { logDiag } from "./diag-log"
+import { clearRollbackWatermark } from "./rollback-guard"
 import {
   checkManifest, chunkedRootSchema, manifestPartSchema, manifestSchema
 } from "./manifest-schema"
@@ -337,7 +338,8 @@ export async function loadHeader(): Promise<Envelope | null> {
 
 export async function persistV2(
   session: Session, input: Vault, deviceId?: string,
-  publish: typeof publishHead = publishHead
+  publish: typeof publishHead = publishHead,
+  onProgress?: (done: number, total: number) => void
 ): Promise<Session> {
   if (input.notes.length > MAX_NOTES)
     throw new Error(
@@ -434,6 +436,11 @@ export async function persistV2(
     }
   }
 
+  const progressTotal = toProcess.reduce(
+    (sum, n) => sum + 1 + n.images.length + (n.files?.length ?? 0), 0)
+  let progressDone = 0
+  const step = () => onProgress?.(++progressDone, progressTotal)
+
   // Вложения обрабатываются только у распарсенных клонов.
   for (const note of toProcess) {
     for (const image of note.images) {
@@ -500,6 +507,7 @@ export async function persistV2(
         if (thumb.hash !== "unknown") image.thumbHash = thumb.hash
         image.thumbType = "image/webp"
       }
+      step()
     }
 
     for (const file of note.files ?? []) {
@@ -515,6 +523,7 @@ export async function persistV2(
       file.objectId = attachment.objectId
       if (attachment.hash !== "unknown") file.hash = attachment.hash
       file.data = undefined
+      step()
     }
   }
 
@@ -584,6 +593,7 @@ export async function persistV2(
             .filter((id): id is string => Boolean(id))
         ]
       }
+      step()
     }
   }
   await Promise.all(Array.from(
@@ -793,8 +803,12 @@ export interface RemoteState {
 // Скачать и расшифровать текущее удалённое состояние: манифест,
 // заметки и миниатюры, без полных вложений. Используется и при
 // разблокировке, и при слиянии после конфликта 409.
-export async function updateHeaderV2(envelope: Envelope): Promise<void> {
-  await putObject(HEADER_ID, "header", enc.encode(JSON.stringify(envelope)))
+export async function updateHeaderV2(
+  key: CryptoKey, envelope: Envelope
+): Promise<Envelope> {
+  const sealed = await sealHeader(key, envelope)
+  await putObject(HEADER_ID, "header", enc.encode(JSON.stringify(sealed)))
+  return sealed
 }
 
 export async function loadRemoteState(
@@ -974,7 +988,8 @@ export async function openV2(
   header: Envelope, secret: string,
   recoveryMode = false, newPassword?: string
 ): Promise<Session> {
-  const unlocked = await unlockVault(header, secret, recoveryMode, newPassword)
+  if (recoveryMode && !newPassword) throw new Error("Задайте новый пароль.")
+  const unlocked = await unwrapVaultKey(header, secret, recoveryMode, newPassword)
   const remote = await loadRemoteState(unlocked.key)
 
   const session: Session = {
@@ -1005,17 +1020,71 @@ export async function openV2WithKey(
   }
 }
 
+// Объект истории из копии: уже зашифрован тем же ключом.
+export interface RestoredObject {
+  id: string
+  kind: "note" | "attachment"
+  bytes: Uint8Array
+}
+
+export type RestoredSession = Session & { historyObjects?: RestoredObject[] }
+
+// Вложения, чьи байты есть в копии, загружаются заново: старые ссылки
+// в пустом хранилище ведут в никуда, а uploadAttachment по совпавшему
+// хэшу пропустил бы загрузку.
+function detachStored(vault: Vault): Vault {
+  return {
+    ...vault,
+    notes: vault.notes.map(note => ({
+      ...note,
+      images: note.images.map(image => ({
+        ...image,
+        ...(image.data ? { objectId: undefined, hash: undefined } : {}),
+        ...(image.data || image.thumb
+          ? { thumbObjectId: undefined, thumbHash: undefined } : {})
+      })),
+      ...(note.files ? {
+        files: note.files.map(file => file.data
+          ? { ...file, objectId: undefined, hash: undefined } : file)
+      } : {})
+    }))
+  }
+}
+
 // Замена существующего хранилища копией: пока манифест не загружен,
 // старые заголовок и данные остаются нетронутыми.
-export async function replaceVault(session: Session): Promise<Session> {
+export async function replaceVault(
+  source: RestoredSession,
+  onProgress?: (done: number, total: number) => void
+): Promise<Session> {
   const head = await getHead2()
-  if (!head.exists || !head.manifestId) return publishNew(session)
+  const objects = source.historyObjects ?? []
+  let done = 0
+  for (const object of objects) {
+    await putObject(object.id, object.kind, object.bytes, true)
+    onProgress?.(++done, objects.length)
+  }
+  // Владелец сам заменяет хранилище копией: прежняя отметка поколения
+  // иначе приняла бы восстановленное за атаку отката.
+  clearRollbackWatermark(source.vault.id)
+  const exists = head.exists && head.manifestId
+  const session: Session = {
+    key: source.key,
+    envelope: await sealHeader(source.key, source.envelope),
+    vault: detachStored(source.vault),
+    v2: {
+      manifestId: exists ? head.manifestId : null,
+      generation: exists ? head.generation ?? 0 : 0,
+      noteObjects: {}, attachments: {},
+      history: source.v2?.history
+    }
+  }
+  if (!exists) return publishNew(session, onProgress)
   return persistV2(
-    { ...session, v2: { manifestId: head.manifestId,
-      generation: head.generation ?? 0, noteObjects: {}, attachments: {} } },
-    session.vault, undefined,
+    session, session.vault, undefined,
     (expected, id, generation) =>
-      publishRekey(expected, id, generation, session.envelope))
+      publishRekey(expected, id, generation, session.envelope),
+    onProgress)
 }
 
 export async function importV1ToV2(
@@ -1024,8 +1093,11 @@ export async function importV1ToV2(
   return replaceVault(await unlockVault(imported, secret))
 }
 
-export async function publishNew(session: Session): Promise<Session> {
+export async function publishNew(
+  session: Session,
+  onProgress?: (done: number, total: number) => void
+): Promise<Session> {
   await putObject(HEADER_ID, "header",
     enc.encode(JSON.stringify(session.envelope)))
-  return persistV2(session, session.vault)
+  return persistV2(session, session.vault, undefined, publishHead, onProgress)
 }

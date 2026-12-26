@@ -137,7 +137,7 @@ export async function hydrateVault(
     note => options.includeDeleted || !note.deleted
   )
   const total = notes.reduce(
-    (sum, note) => sum + note.images.length,
+    (sum, note) => sum + note.images.length + (note.files?.length ?? 0),
     0
   )
   let done = 0
@@ -173,7 +173,26 @@ export async function hydrateVault(
       done++
       options.onProgress?.(done, total)
     }
-    hydratedNotes.push({ ...note, images })
+    // Файлы тоже часть копии: без байтов она не восстановит их.
+    let files = note.files
+    if (files?.length) {
+      const loaded: FileAttachment[] = []
+      for (const file of files) {
+        try {
+          const blob = await loadFileAttachment(session, file)
+          loaded.push({ ...file, data: file.data ??
+            base64(new Uint8Array(await blob.arrayBuffer())) })
+        } catch (error) {
+          throw new Error(
+            "Не удалось загрузить файл «" + file.name + "»: " +
+            (error instanceof Error ? error.message : "ошибка загрузки"))
+        }
+        done++
+        options.onProgress?.(done, total)
+      }
+      files = loaded
+    }
+    hydratedNotes.push({ ...note, images, ...(files ? { files } : {}) })
   }
 
   return { ...vault, notes: hydratedNotes }

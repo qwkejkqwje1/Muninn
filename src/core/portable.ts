@@ -1,15 +1,19 @@
 import { markersToObsidian } from "./editor/inline-images"
-import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate"
+import { zipSync, strToU8 } from "fflate"
 import {
-  base64,
   bytes64,
-  envelopeSchema,
-  unlockVault,
+  sealHeader,
   type Envelope,
   type Session
 } from "./crypto"
-import { noteSchema, noteTitle, vaultSchema, type Note, type Vault } from "./models"
-import { decryptObject, encryptObject } from "./vault-v2"
+import { noteTitle, type Vault } from "./models"
+import { decryptObject, encryptObject, type RestoredSession } from "./vault-v2"
+import { CloudError, getObject } from "./cloud-client"
+import { logDiag } from "./diag-log"
+import type { VersionEntry } from "./history"
+import {
+  journal, readBackup, type BackupHistory, type BackupReport
+} from "./backup-read"
 
 export function downloadBlob(
   data: Blob,
@@ -43,6 +47,91 @@ export function backup(envelope: Envelope) {
   )
 }
 
+export type BackupProgress = (
+  stage: string, done: number, total: number
+) => void
+
+// Версии истории и объекты, на которые они ссылаются. Совпадающие с
+// текущими вложениями не дублируются: при восстановлении они
+// перешифровываются из attachments/ (alias).
+async function addHistory(
+  session: Session, vault: Vault,
+  files: Record<string, Uint8Array>, onProgress?: BackupProgress
+): Promise<number> {
+  const current = new Map<string, string>()
+  for (const note of vault.notes) {
+    for (const item of [...note.images, ...(note.files ?? [])]) {
+      if (item.data && item.objectId) current.set(item.objectId, item.id)
+    }
+  }
+  const notes: Record<string, VersionEntry[]> = {}
+  const alias: Record<string, string> = {}
+  const missing: BackupHistory["missing"] = []
+  const jobs: { noteId: string; entry: VersionEntry }[] = []
+  for (const note of vault.notes) {
+    for (const entry of session.v2?.history?.[note.id] ?? []) {
+      jobs.push({ noteId: note.id, entry })
+    }
+  }
+
+  const fetched = new Map<string, Promise<boolean>>()
+  const store = (id: string, kind: "note" | "attachment") => {
+    let result = fetched.get(id)
+    if (!result) {
+      result = (async () => {
+        try {
+          const bytes = await getObject(id)
+          await decryptObject(session.key, id, kind, bytes)
+          files[`history/${id}.bin`] = bytes
+          return true
+        } catch (error) {
+          // Сбой сети — не повреждение: копию не выдаём за полную.
+          if (error instanceof CloudError && error.status !== 404 &&
+              error.code !== "OBJECT_MISSING" &&
+              error.code !== "INTEGRITY_ERROR") throw error
+          return false
+        }
+      })()
+      fetched.set(id, result)
+    }
+    return result
+  }
+
+  let done = 0
+  let next = 0
+  const worker = async () => {
+    while (next < jobs.length) {
+      const { noteId, entry } = jobs[next++]
+      if (await store(entry.objectId, "note")) {
+        const list = notes[noteId] || (notes[noteId] = [])
+        list.push(entry)
+        for (const ref of entry.refs) {
+          const same = current.get(ref)
+          if (same) alias[ref] = same
+          else if (!await store(ref, "attachment")) {
+            missing.push({ noteId, objectId: ref })
+          }
+        }
+      } else {
+        missing.push({ noteId, objectId: entry.objectId })
+      }
+      onProgress?.("История в копию", ++done, jobs.length)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, jobs.length) }, worker))
+
+  let count = 0
+  for (const list of Object.values(notes)) {
+    list.sort((a, b) => a.at - b.at)
+    count += list.length
+  }
+  const history: BackupHistory = { notes, alias, missing }
+  files["history.bin"] = await encryptObject(
+    session.key, "history", "backup",
+    new TextEncoder().encode(JSON.stringify(history)))
+  return count
+}
+
 /**
  * Пообъектная зашифрованная резервная копия без ограничения 16 МиБ:
  * каждая заметка и каждое вложение шифруются тем же ключом хранилища
@@ -50,77 +139,75 @@ export function backup(envelope: Envelope) {
  */
 export async function buildChunkedZipBytes(
   session: Session,
-  hydratedVault: Vault
+  hydratedVault: Vault,
+  onProgress?: BackupProgress
 ): Promise<Uint8Array> {
   const enc = new TextEncoder()
-  const files: Record<string, Uint8Array> = {
-    "header.json": strToU8(JSON.stringify(session.envelope, null, 2)),
-    "manifest.json": strToU8(
-      JSON.stringify(
-        {
-          format: "muninn-backup-v2-zip",
-          vaultId: hydratedVault.id,
-          createdAt: Date.now(),
-          noteCount: hydratedVault.notes.length
-        },
-        null,
-        2
-      )
-    )
+  const files: Record<string, Uint8Array> = {}
+  const seal = async (id: string, value: unknown) => {
+    files[id + ".bin"] = await encryptObject(
+      session.key, id, "backup", enc.encode(JSON.stringify(value)))
   }
 
-  files["folders.bin"] = await encryptObject(
-    session.key, "folders", "backup", enc.encode(JSON.stringify(hydratedVault.folders)))
+  await seal("folders", hydratedVault.folders)
   if (hydratedVault.searches?.length) {
-    files["searches.bin"] = await encryptObject(
-      session.key, "searches", "backup",
-      enc.encode(JSON.stringify(hydratedVault.searches)))
+    await seal("searches", hydratedVault.searches)
   }
+  const { inboxKey, widgetKey, widgetCommands, sectionPrefs } = hydratedVault
+  await seal("meta", { inboxKey, widgetKey, widgetCommands, sectionPrefs })
 
+  let done = 0
   for (const note of hydratedVault.notes) {
     const cleanNote = {
       ...note,
       images: note.images.map(img => ({ ...img, data: undefined })),
       files: (note.files ?? []).map(f => ({ ...f, data: undefined }))
     }
-    const noteCipher = await encryptObject(
-      session.key,
-      note.id,
-      "note",
-      enc.encode(JSON.stringify(cleanNote))
-    )
-    files[`notes/${note.id}.bin`] = noteCipher
+    files[`notes/${note.id}.bin`] = await encryptObject(
+      session.key, note.id, "note",
+      enc.encode(JSON.stringify(cleanNote)))
 
-    for (const img of note.images) {
-      if (!img.data) continue
-      const raw = bytes64(img.data)
-      files[`attachments/${img.id}.bin`] = await encryptObject(
-        session.key,
-        img.id,
-        "attachment",
-        raw
-      )
+    for (const item of [...note.images, ...(note.files ?? [])]) {
+      if (!item.data) {
+        throw new Error(
+          "Вложение «" + item.name + "» не загружено: копия остановлена, " +
+          "чтобы не выдать неполную за полную.")
+      }
+      files[`attachments/${item.id}.bin`] = await encryptObject(
+        session.key, item.id, "attachment", bytes64(item.data))
     }
-    for (const file of note.files ?? []) {
-      if (!file.data) continue
-      const raw = bytes64(file.data)
-      files[`attachments/${file.id}.bin`] = await encryptObject(
-        session.key,
-        file.id,
-        "attachment",
-        raw
-      )
-    }
+    onProgress?.("Упаковка заметок", ++done, hydratedVault.notes.length)
+    if (done % 25 === 0) await new Promise(r => setTimeout(r))
   }
+
+  const historyVersions = await addHistory(
+    session, hydratedVault, files, onProgress)
+
+  files["header.json"] = strToU8(JSON.stringify(
+    await sealHeader(session.key, session.envelope), null, 2))
+  files["manifest.json"] = strToU8(JSON.stringify({
+    format: "muninn-backup-v2-zip",
+    vaultId: hydratedVault.id,
+    createdAt: Date.now(),
+    noteCount: hydratedVault.notes.length,
+    noteIds: hydratedVault.notes.map(n => n.id),
+    damagedNoteIds: (session.v2?.damaged ?? []).map(d => d.entry.id),
+    historyVersions
+  }, null, 2))
 
   return zipSync(files, { level: 0 })
 }
 
 export async function backupChunkedZip(
   session: Session,
-  hydratedVault: Vault
+  hydratedVault: Vault,
+  onProgress?: BackupProgress
 ) {
-  const archive = await buildChunkedZipBytes(session, hydratedVault)
+  logDiag("info", "Копия .muninn.zip: старт, заметок " +
+    hydratedVault.notes.length)
+  const archive = await buildChunkedZipBytes(
+    session, hydratedVault, journal("Копия .muninn.zip", onProgress))
+  logDiag("info", "Копия .muninn.zip: финиш, байт " + archive.byteLength)
   downloadBlob(
     new Blob([archive.slice().buffer], { type: "application/zip" }),
     "Muninn-" + dateName() + ".muninn.zip"
@@ -129,90 +216,39 @@ export async function backupChunkedZip(
 
 /**
  * Восстановление зашифрованного пообъектного архива .muninn.zip
- * с проверкой мастер-пароля или ключа восстановления.
+ * с проверкой мастер-пароля или ключа восстановления. Читает тем же
+ * кодом, что и «Проверить копию». Неполный архив восстанавливается
+ * только с явного согласия (acceptIncomplete).
  */
 export async function restoreChunkedZip(
   zipBytes: Uint8Array,
   secret: string,
   recoveryMode = false,
-  newPassword?: string
-): Promise<Session> {
-  const dec = new TextDecoder("utf-8", { fatal: true })
-  const entries = unzipSync(zipBytes)
-  const headerRaw = entries["header.json"]
-  const manifestRaw = entries["manifest.json"]
-  if (!headerRaw || !manifestRaw) {
-    throw new Error("Некорректный архив .muninn.zip (нет header.json или manifest.json).")
-  }
-  const header = envelopeSchema.parse(JSON.parse(strFromU8(headerRaw)))
-  const meta = JSON.parse(strFromU8(manifestRaw)) as {
-    format?: string
-    vaultId?: string
-    folders?: Vault["folders"]
-  }
-  if (meta.format !== "muninn-backup-v2-zip") {
-    throw new Error("Неподдерживаемый формат резервного архива.")
-  }
-
-  const unlocked = await unlockVault(header, secret, recoveryMode, newPassword)
-  const notes: Note[] = []
-
-  for (const [path, bytes] of Object.entries(entries)) {
-    if (!path.startsWith("notes/") || !path.endsWith(".bin")) continue
-    const noteId = path.slice(6, -4)
-    const plain = await decryptObject(unlocked.key, noteId, "note", bytes)
-    const rawNote = JSON.parse(dec.decode(plain)) as Note
-
-    for (const img of rawNote.images ?? []) {
-      const attBytes = entries[`attachments/${img.id}.bin`]
-      if (attBytes) {
-        const raw = await decryptObject(unlocked.key, img.id, "attachment", attBytes)
-        img.data = base64(raw)
-        img.size = raw.byteLength
-        img.objectId = undefined
-        img.hash = undefined
-      }
-    }
-    for (const f of rawNote.files ?? []) {
-      const attBytes = entries[`attachments/${f.id}.bin`]
-      if (attBytes) {
-        const raw = await decryptObject(unlocked.key, f.id, "attachment", attBytes)
-        f.data = base64(raw)
-        f.size = raw.byteLength
-        f.objectId = undefined
-        f.hash = undefined
-      }
-    }
-    notes.push(noteSchema.parse(rawNote))
-  }
-
-  if (typeof (meta as { noteCount?: number }).noteCount === "number" &&
-      notes.length !== (meta as { noteCount?: number }).noteCount) {
-    throw new Error("Архив неполный: часть заметок отсутствует.")
-  }
-  const folders = entries["folders.bin"]
-    ? JSON.parse(dec.decode(await decryptObject(
-        unlocked.key, "folders", "backup", entries["folders.bin"])))
-    : meta.folders
-
-  const searches = entries["searches.bin"]
-    ? JSON.parse(dec.decode(await decryptObject(
-        unlocked.key, "searches", "backup", entries["searches.bin"])))
-    : undefined
-
-  const vault = vaultSchema.parse({
-    schemaVersion: 1,
-    id: meta.vaultId || header.vaultId,
-    notes,
-    folders: folders ?? [],
-    ...(Array.isArray(searches) && searches.length
-      ? { searches: searches.slice(0, 30) } : {})
+  newPassword?: string,
+  options: {
+    onProgress?: BackupProgress
+    acceptIncomplete?: (report: BackupReport) => boolean
+  } = {}
+): Promise<RestoredSession> {
+  if (recoveryMode && !newPassword) throw new Error("Задайте новый пароль.")
+  const { report, data } = await readBackup(zipBytes, secret, {
+    recoveryMode, newPassword, keepData: true, onProgress: options.onProgress
   })
-
+  if (!data) throw new Error(report.fatal ?? "Архив не читается.")
+  if (report.broken.length && !options.acceptIncomplete?.(report)) {
+    throw new Error(
+      "Архив неполный или повреждён, битых объектов: " +
+      report.broken.length + ". Подробности — «Проверить копию».")
+  }
   return {
-    key: unlocked.key,
-    envelope: unlocked.envelope,
-    vault
+    key: data.key,
+    envelope: data.envelope,
+    vault: data.vault,
+    v2: {
+      manifestId: null, generation: 0, noteObjects: {}, attachments: {},
+      history: data.history
+    },
+    historyObjects: data.historyObjects
   }
 }
 

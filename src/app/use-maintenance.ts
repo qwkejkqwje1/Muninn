@@ -112,8 +112,8 @@ export function useMaintenance({
         nextPass,
         rotateRecovery
       )
-      await updateHeaderV2(nextEnvelope)
-      setLocalSession({ ...current, envelope: nextEnvelope })
+      const sealed = await updateHeaderV2(current.key, nextEnvelope)
+      setLocalSession({ ...current, envelope: sealed })
       return recovery
     }
 
@@ -354,7 +354,8 @@ export function useMaintenance({
         // автоматически собираем пообъектный зашифрованный .muninn.zip.
         if (err instanceof Error && /16|размер|лимит|size|limit/i.test(err.message)) {
           setDataTask("Упаковка пообъектного E2EE-архива .muninn.zip…")
-          await backupChunkedZip(session, hydrated)
+          await backupChunkedZip(session, hydrated, (stage, done, total) =>
+            setDataTask(stage + ": " + done + " / " + total))
         } else {
           throw err
         }
