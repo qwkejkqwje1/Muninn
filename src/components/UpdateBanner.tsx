@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react"
 import { useRegisterSW } from "virtual:pwa-register/react"
 
-import { shouldAutoUpdate } from "../core/update-policy"
+import {
+  hasUnsavedQuickInput,
+  shouldAutoUpdate,
+  subscribeUnsavedQuickInput
+} from "../core/update-policy"
 
 // Момент открытия приложения: автообновление разрешено только
 // в первые секунды после него (см. update-policy).
@@ -36,6 +40,13 @@ export default function UpdateBanner() {
   const cleanupRef = useRef<(() => void) | undefined>(undefined)
   const interactedRef = useRef(false)
   const [autoUpdating, setAutoUpdating] = useState(false)
+  // Переоценка автообновления, когда быстрый ввод сохранили/очистили.
+  const [, setQuickInputTick] = useState(0)
+  useEffect(
+    () => subscribeUnsavedQuickInput(
+      () => setQuickInputTick(tick => tick + 1)),
+    []
+  )
 
   const {
     needRefresh: [needRefresh, setNeedRefresh],
@@ -96,6 +107,7 @@ export default function UpdateBanner() {
         now,
         openedAt: PAGE_OPENED_AT,
         interacted: interactedRef.current,
+        hasUnsavedQuickInput: hasUnsavedQuickInput(),
         lastAutoUpdateAt: lastAutoUpdateAt()
       })
     ) {

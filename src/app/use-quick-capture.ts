@@ -10,6 +10,7 @@ import {
   appendClipText, CLIP_CHANNEL, parseClipHash, type ClipParts
 } from "../core/clip"
 import { createThumbnailSafe } from "../core/thumbnails"
+import { setUnsavedQuickInput } from "../core/update-policy"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
 import { useNavigation } from "./use-navigation"
@@ -30,6 +31,13 @@ export function useQuickCapture({
   setPage, folder, vault, put, setError, setToast, editor, busy, run
 }: Deps) {
   const [quick, setQuick] = useState("")
+
+  // Несохранённый текст быстрого ввода (вручную или от клиппера)
+  // запрещает автообновление вкладки: перезагрузка стёрла бы его.
+  useEffect(() => {
+    setUnsavedQuickInput(quick.trim().length > 0)
+  }, [quick])
+  useEffect(() => () => setUnsavedQuickInput(false), [])
 
   const shareHandled = useRef(false)
 
