@@ -144,16 +144,24 @@ it("rekey меняет манифест и заголовок вместе ил�
     "SELECT COUNT(*) AS n FROM external_payload_chunks").get().n)
     .toBe(0)
 
-  // 1.0.6: история заголовков обрезается до 10 последних.
+  // 1.0.7: история моложе 30 дней не обрезается до 10 (раньше
+  // keep=10 вытеснялся мусорными записями), а смена заголовка
+  // ограничена 10 разами в сутки. Записи состариваем на сутки
+  // между сменами, чтобы лимит не мешал проверке удержания.
+  const before = sql.prepare(
+    "SELECT COUNT(*) AS n FROM header_history").get().n
   for (let i = 0; i < 12; i++) {
     expect((await put("header", "header", "h" + i)).status).toBe(201)
+    sql.prepare("UPDATE header_history SET created_at = created_at - ?")
+      .run(25 * 60 * 60 * 1000)
   }
-  expect(sql.prepare(
-    "SELECT COUNT(*) AS n FROM header_history").get().n).toBe(10)
+  const after = sql.prepare(
+    "SELECT COUNT(*) AS n FROM header_history").get().n
+  expect(after).toBe(before + 12)
   // Повтор тех же байтов историю не забивает.
   await put("header", "header", "h11")
   expect(sql.prepare(
-    "SELECT COUNT(*) AS n FROM header_history").get().n).toBe(10)
+    "SELECT COUNT(*) AS n FROM header_history").get().n).toBe(after)
 
   // Без таблицы 0012 перезапись заголовка не ломается.
   sql.exec("DROP TABLE header_history")

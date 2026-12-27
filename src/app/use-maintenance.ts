@@ -17,7 +17,10 @@ import { clearPending } from "../core/queue"
 import { base64PayloadBytes, formatBytes } from "../core/storage-usage"
 import { clearTrust, rememberDevice } from "../core/trust"
 import { checkVault } from "../core/vault-check"
-import { updateHeaderV2, persistV2, reencryptHistory, loadRemoteState } from "../core/vault-v2"
+import {
+  updateHeaderV2, persistV2, reencryptHistory, loadRemoteState,
+  headerDigestOfEnvelope
+} from "../core/vault-v2"
 import { rewrapVaultKeys } from "../core/rotation-keys"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
@@ -120,8 +123,9 @@ export function useMaintenance({
         nextPass,
         rotateRecovery
       )
-      const sealed = await updateHeaderV2(current.key, nextEnvelope)
-      setLocalSession({ ...current, envelope: sealed })
+      const { envelope: sealed, headerDigest } =
+        await updateHeaderV2(current, nextEnvelope)
+      setLocalSession({ ...current, envelope: sealed, headerDigest })
       return recovery
     }
 
@@ -178,6 +182,8 @@ export function useMaintenance({
         publishRekey(expected, manifestId, generation,
           rotated.envelope, revokeAccess)
     )
+    persisted.headerDigest =
+      await headerDigestOfEnvelope(rotated.envelope)
     setLocalSession(persisted)
     // Очередь под старым ключом новым не читается, а все правки
     // только что опубликованы под новым: удаляем её целиком,
@@ -198,6 +204,7 @@ export function useMaintenance({
       if (persisted.v2) {
         void saveFastSnapshot(persisted.key, {
           header: persisted.envelope,
+          headerDigest: persisted.headerDigest,
           vault: persisted.vault,
           v2: persisted.v2,
           savedAt: Date.now()

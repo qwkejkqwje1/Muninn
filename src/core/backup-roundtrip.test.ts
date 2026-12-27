@@ -303,7 +303,7 @@ describe("заголовок после синхронизаций", () => {
     const { session } = await source()
     const next = password + "-новый"
     const { envelope } = await rekeyEnvelope(session.envelope, password, next)
-    const sealed = await updateHeaderV2(session.key, envelope)
+    const { envelope: sealed } = await updateHeaderV2(session, envelope)
     await expect(unlockVault(sealed, next)).resolves.toBeTruthy()
     await expect(openV2((await loadHeader())!, next)).resolves.toBeTruthy()
   }, 60000)

@@ -55,6 +55,18 @@ function assertAccess(): string {
 // прямой импорт trust: trust.ts импортирует этот модуль.
 const revokedListeners = new Set<() => void>()
 
+// 1.0.7: отзыв уже случился, приложение закрывается. Флаг читает
+// useLeaveGuard: beforeunload открытого редактора не должен
+// блокировать перезагрузку при отзыве — при «Отмене» оставалась
+// скрытая вкладка с расшифрованными данными в памяти (аудит 1.0.6).
+// disconnectCloud флаг НЕ сбрасывает (App вызывает его перед
+// reload); сброс — при подключении новым токеном.
+let revokedClosing = false
+
+export function isAccessRevokedClosing(): boolean {
+  return revokedClosing
+}
+
 export function onAccessRevoked(listener: () => void) {
   revokedListeners.add(listener)
   return () => {
@@ -66,6 +78,7 @@ function noteAuthFailure(status: number): boolean {
   if (status !== 401 || !accessToken) return false
   const transition = revokedToken !== accessToken
   revokedToken = accessToken
+  if (transition) revokedClosing = true
   setCloudStatus("error")
   if (transition) {
     for (const listener of revokedListeners) {
@@ -121,7 +134,10 @@ export function hasCloudAccess() {
 // сверка с сервером идёт без блокировки экрана.
 export function primeCloudToken(token: string) {
   accessToken = token.trim()
-  if (accessToken !== revokedToken) revokedToken = null
+  if (accessToken !== revokedToken) {
+    revokedToken = null
+    revokedClosing = false
+  }
   setCloudStatus("connecting")
 }
 
@@ -242,7 +258,10 @@ export async function connectCloud(
   token: string
 ): Promise<CloudHead> {
   accessToken = token.trim()
-  if (accessToken !== revokedToken) revokedToken = null
+  if (accessToken !== revokedToken) {
+    revokedToken = null
+    revokedClosing = false
+  }
 
   setCloudStatus("connecting")
 

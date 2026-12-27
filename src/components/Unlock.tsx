@@ -22,11 +22,14 @@ import RavenLogo from "./RavenLogo"
 
 interface Props {
   existing: Envelope | null
+  // 1.0.7: хэш заголовка при загрузке для CAS recovery-смены.
+  existingDigest?: string | null
   onOpen: (s: Session, remember: boolean) => void
 }
 
 export default function Unlock({
   existing,
+  existingDigest,
   onOpen
 }: Props) {
   const [password, setPassword] = useState("")
@@ -159,7 +162,9 @@ export default function Unlock({
           }
           opened = await importV1ToV2(imported, password)
         } else {
-          opened = await openV2(existing!, password, recover, nextPass, setStage)
+          opened = await openV2(
+            existing!, password, recover, nextPass, setStage,
+            existingDigest ?? undefined)
         }
         onOpen(opened, remember)
       }

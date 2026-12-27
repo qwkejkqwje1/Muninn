@@ -527,7 +527,42 @@ function edgeCachePut(
 // без знания пароля: история делает её обратимой (вручную через
 // D1, API чтения нет — старые обёртки ключа по токену не отдаём).
 // Устойчиво к отсутствию таблицы 0012: история просто не пишется.
-const HEADER_HISTORY_KEEP = 10
+// 1.0.7: записи моложе 30 дней не удаляются никогда — иначе
+// атакующий с полным токеном вытеснял настоящий заголовок из
+// истории одиннадцатью мусорными записями (аудит 1.0.6). Старые
+// записи обрезаются до последних 50. Дополнительно смена
+// заголовка ограничена по частоте: не более 10 перезаписей за
+// скользящие сутки по записям истории (легитимно заголовок
+// меняется при смене пароля, recovery и обслуживании — редко).
+const HEADER_HISTORY_KEEP_OLD = 50
+const HEADER_HISTORY_MIN_AGE_MS = 30 * 24 * 60 * 60 * 1000
+const HEADER_CHANGE_LIMIT = 10
+const HEADER_CHANGE_WINDOW_MS = 24 * 60 * 60 * 1000
+
+// Сколько смен заголовка уже записано в историю за окно.
+// null — таблицы нет: лимит молча пропускается, как и история.
+async function headerChangesInWindow(env: Env): Promise<number | null> {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM header_history WHERE created_at > ?")
+      .bind(Date.now() - HEADER_CHANGE_WINDOW_MS)
+      .first<{ n: number }>()
+    return row ? Number(row.n) : 0
+  } catch {
+    return null
+  }
+}
+
+async function headerChangeRateLimited(env: Env): Promise<boolean> {
+  const changes = await headerChangesInWindow(env)
+  return changes !== null && changes >= HEADER_CHANGE_LIMIT
+}
+
+function headerRateLimited(): Response {
+  return failure(429, "HEADER_RATE_LIMITED",
+    "Заголовок хранилища менялся слишком часто. " +
+    "Повторите позже или восстановите доступ через смену ключа с отзывом.")
+}
 
 async function currentHeaderText(env: Env): Promise<string | null> {
   try {
@@ -546,9 +581,12 @@ async function currentHeaderText(env: Env): Promise<string | null> {
 async function saveHeaderHistory(
   env: Env, previous: string | null, next: string, source: string
 ): Promise<void> {
+  if (!previous || previous === next) return
   // Легитимный заголовок < 16 КиБ (потолок rekey); мусорный
-  // большой header в историю не тащим.
-  if (!previous || previous === next || previous.length > 16384) return
+  // большой header в историю целиком не тащим, но маркер смены
+  // пишем: иначе атакующий обходил лимит частоты, чередуя
+  // oversize-мусор, который в историю не попадал и не считался.
+  const stored = previous.length > 16384 ? "" : previous
   try {
     const digest = await sha256(new TextEncoder().encode(previous))
     // Дедуп подряд идущих: архивация до записи при сбое оставит
@@ -558,11 +596,14 @@ async function saveHeaderHistory(
       "SELECT ?, ?, ?, ? WHERE NOT EXISTS (" +
       "SELECT 1 FROM header_history WHERE sha256 = ? AND id = (" +
       "SELECT MAX(id) FROM header_history))")
-      .bind(previous, digest, source, Date.now(), digest).run()
+      .bind(stored, digest, source, Date.now(), digest).run()
+    // 1.0.7: моложе 30 дней не трогаем; старые обрезаем до
+    // последних HEADER_HISTORY_KEEP_OLD записей в целом.
     await env.DB.prepare(
-      "DELETE FROM header_history WHERE id NOT IN (" +
+      "DELETE FROM header_history WHERE created_at < ? AND id NOT IN (" +
       "SELECT id FROM header_history ORDER BY id DESC LIMIT ?)")
-      .bind(HEADER_HISTORY_KEEP).run()
+      .bind(Date.now() - HEADER_HISTORY_MIN_AGE_MS,
+        HEADER_HISTORY_KEEP_OLD).run()
   } catch { /* нет таблицы 0012 — перезапись не ломаем */ }
 }
 
@@ -616,6 +657,13 @@ async function putObject(
         return failure(409, "OBJECT_CONFLICT",
           "Заголовок хранилища изменён на другом устройстве.")
       }
+    }
+    // 1.0.7: лимит частоты смены заголовка. Первая запись при
+    // создании хранилища и повтор тех же байтов не считаются.
+    if (previousHeader &&
+        previousHeader !== new TextDecoder().decode(bytes) &&
+        await headerChangeRateLimited(env)) {
+      return headerRateLimited()
     }
   }
   // Запись в реестре есть, а объекта нет или он другого размера
@@ -885,6 +933,17 @@ async function publishHead(
   const now = Date.now()
   // 1.0.6: предыдущий заголовок — в историю после успешной ротации.
   const previousHeader = rekey ? await currentHeaderText(env) : null
+  // 1.0.7: обычный rekey под тем же лимитом частоты, что и PUT
+  // header, иначе лимит обходился ротацией. Исключение —
+  // rekey+revokeAccess: это критичный путь восстановления при
+  // краже устройства, атакующий не должен запереть владельца,
+  // исчерпав лимит; после отзыва токены устройств мертвы, и
+  // продолжать атаки тем же токеном нельзя.
+  if (rekey && revokeAccess !== true && previousHeader &&
+      previousHeader !== header &&
+      await headerChangeRateLimited(env)) {
+    return headerRateLimited()
+  }
   let result: D1Result
   if (rekey) {
     result = await env.DB.prepare(`UPDATE cloud_head

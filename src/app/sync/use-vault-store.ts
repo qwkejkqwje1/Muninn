@@ -107,7 +107,8 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     })
     if (trusted) {
       void saveFastSnapshot(next.key, {
-        header: next.envelope, vault: next.vault,
+        header: next.envelope, headerDigest: next.headerDigest,
+        vault: next.vault,
         v2: remote.state, savedAt: Date.now()
       })
     }
@@ -177,6 +178,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     if (trusted && next.v2) {
       void saveFastSnapshot(mergedSession.key, {
         header: mergedSession.envelope,
+        headerDigest: mergedSession.headerDigest,
         vault: mergedSession.vault,
         v2: next.v2,
         savedAt: Date.now()

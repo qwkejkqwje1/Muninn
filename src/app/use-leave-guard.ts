@@ -1,4 +1,5 @@
 import { useEffect } from "react"
+import { isAccessRevokedClosing } from "../core/cloud-client"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
 import { usePreferences } from "./use-preferences"
@@ -15,6 +16,16 @@ type Deps =
     trusted: boolean
     lock: () => void | Promise<void>
   }
+
+// 1.0.7: блокировать уход только ради черновика/записи, но не
+// при отзыве доступа: закрытие приложения важнее черновика,
+// несохранённый текст редактора при внешнем отзыве теряется
+// (принятая цена, закоммиченное спасает очередь правок).
+export function shouldBlockLeave(
+  editor: unknown, writing: boolean
+): boolean {
+  return !isAccessRevokedClosing() && Boolean(editor || writing)
+}
 
 export function useLeaveGuard({
   trusted, minutes, writing, lock, editor
@@ -74,7 +85,7 @@ export function useLeaveGuard({
 
   useEffect(() => {
     const block = (e: BeforeUnloadEvent) => {
-      if (editor || writing.current) {
+      if (shouldBlockLeave(editor, writing.current)) {
         e.preventDefault()
         e.returnValue = ""
       }

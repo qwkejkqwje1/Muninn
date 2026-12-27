@@ -10,7 +10,7 @@ import { deviceIdentity as thisDevice } from "./core/devices"
 import { loadFastSnapshot, saveFastSnapshot, clearFastSnapshot } from "./core/fast-cache"
 import { clearObjectCache } from "./core/object-cache"
 import { loadTrust, clearTrust, rememberDevice } from "./core/trust"
-import { loadHeader, openV2WithKey } from "./core/vault-v2"
+import { loadHeaderWithDigest, openV2WithKey } from "./core/vault-v2"
 
 // Запуск: вход на доверенном устройстве или экран разблокировки.
 // Само рабочее пространство — в app/Workspace.tsx, отдельным
@@ -25,6 +25,9 @@ export default function App() {
 
   const [existing, setExisting] =
     useState<Envelope | null>(null)
+  // 1.0.7: хэш заголовка при загрузке — CAS смены пароля/recovery.
+  const [existingDigest, setExistingDigest] =
+    useState<string | null>(null)
 
   const [loading, setLoading] = useState(true)
   const [fatal, setFatal] = useState("")
@@ -54,7 +57,8 @@ export default function App() {
               revision: cached.v2.generation
             },
             vault: cached.vault,
-            v2: cached.v2
+            v2: cached.v2,
+            headerDigest: cached.headerDigest
           })
           setTrusted(true)
           setLoading(false)
@@ -63,13 +67,15 @@ export default function App() {
       }
 
       // 2. Холодный старт: обычная загрузка из облака.
-      const header = await loadHeader()
+      const loaded = await loadHeaderWithDigest()
       if (cancelled) return
+      const header = loaded?.header ?? null
       setExisting(header)
+      setExistingDigest(loaded?.digest ?? null)
       if (!header || !trust || trust.vaultId !== header.vaultId) return
 
       try {
-        const opened = await openV2WithKey(header, trust.key)
+        const opened = await openV2WithKey(header, trust.key, loaded?.digest)
         if (cancelled) return
         setSession(opened)
         setTrusted(true)
@@ -121,6 +127,13 @@ export default function App() {
       if (closing) return
       closing = true
       document.documentElement.style.visibility = "hidden"
+      // 1.0.7: сессию сбрасываем до перезагрузки — даже если
+      // reload по какой-то причине не случится, расшифрованных
+      // данных в UI не останется. Флаг отзыва в cloud-client уже
+      // выставлен, beforeunload редактора reload не заблокирует.
+      setSession(null)
+      setExisting(null)
+      setExistingDigest(null)
       disconnectCloud()
       void Promise.allSettled([
         clearTrust(), clearFastSnapshot(),
@@ -141,6 +154,7 @@ export default function App() {
     return (
       <Unlock
         existing={existing}
+        existingDigest={existingDigest}
         onOpen={(opened, remember) => {
           setSession(opened)
           if (remember) {
@@ -149,6 +163,7 @@ export default function App() {
               if (ok && opened.v2) {
                 void saveFastSnapshot(opened.key, {
                   header: opened.envelope,
+                  headerDigest: opened.headerDigest,
                   vault: opened.vault,
                   v2: opened.v2,
                   savedAt: Date.now()

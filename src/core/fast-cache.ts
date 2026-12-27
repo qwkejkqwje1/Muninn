@@ -16,6 +16,10 @@ const KIND = "fast-cache"
 
 export interface FastSnapshot {
   header: Envelope
+  // 1.0.7: хэш серверных байтов заголовка на момент загрузки
+  // сессии — CAS смены пароля после мгновенного старта. Старые
+  // снимки без поля: сверка по обёрткам перед записью.
+  headerDigest?: string
   vault: Vault
   v2: V2State
   savedAt: number

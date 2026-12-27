@@ -179,11 +179,83 @@ function storedAsIs(note: Note, state: V2State): boolean {
     same(file.objectId, file.hash, state.attachments[file.id]))
 }
 
-export async function loadHeader(): Promise<Envelope | null> {
+export const HEADER_CHANGED_MESSAGE =
+  "Заголовок хранилища изменён на другом устройстве. " +
+  "Перезайдите в хранилище и повторите."
+
+export async function headerDigestOf(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes as BufferSource))
+  return Array.from(digest)
+    .map(b => b.toString(16).padStart(2, "0")).join("")
+}
+
+export async function headerDigestOfEnvelope(
+  envelope: Envelope
+): Promise<string> {
+  return headerDigestOf(enc.encode(JSON.stringify(envelope)))
+}
+
+// 1.0.7: заголовок вместе с хэшем его серверных байтов. Хэш
+// фиксируется при загрузке и живёт в сессии: CAS перезаписи
+// отправляет именно его (см. Session.headerDigest).
+export async function loadHeaderWithDigest(): Promise<
+  { header: Envelope; digest: string } | null
+> {
   const head = await getHead2()
   if (!head.exists) return null
   const bytes = await getObject(HEADER_ID)
-  return JSON.parse(dec.decode(bytes)) as Envelope
+  return {
+    header: JSON.parse(dec.decode(bytes)) as Envelope,
+    digest: await headerDigestOf(bytes)
+  }
+}
+
+export async function loadHeader(): Promise<Envelope | null> {
+  return (await loadHeaderWithDigest())?.header ?? null
+}
+
+// Ожидаемый хэш для CAS, когда сессия открыта без загрузки
+// заголовка (fast snapshot старого формата): серверный заголовок
+// сверяется с envelope сессии по полям обёрток. Совпал — его хэш
+// и есть виденный сессией; разошёлся — другое устройство успело
+// сменить пароль, перезапись запрещена, а не молча поверх.
+async function verifiedHeaderDigest(
+  sessionEnvelope: Envelope
+): Promise<string> {
+  let bytes: Uint8Array
+  try {
+    bytes = await getObject(HEADER_ID)
+  } catch (error) {
+    if (error instanceof CloudError && error.status === 404)
+      throw new Error(HEADER_CHANGED_MESSAGE)
+    throw error
+  }
+  const server = JSON.parse(dec.decode(bytes)) as Envelope
+  const sameWrap = server.vaultId === sessionEnvelope.vaultId &&
+    server.kdf === sessionEnvelope.kdf &&
+    server.iterations === sessionEnvelope.iterations &&
+    JSON.stringify(server.argon2 ?? null) ===
+      JSON.stringify(sessionEnvelope.argon2 ?? null) &&
+    server.salt === sessionEnvelope.salt &&
+    JSON.stringify(server.passwordBox) ===
+      JSON.stringify(sessionEnvelope.passwordBox) &&
+    JSON.stringify(server.recoveryBox) ===
+      JSON.stringify(sessionEnvelope.recoveryBox)
+  if (!sameWrap) throw new Error(HEADER_CHANGED_MESSAGE)
+  return headerDigestOf(bytes)
+}
+
+async function putHeaderCas(
+  bytes: Uint8Array, expectedDigest: string
+): Promise<void> {
+  try {
+    await putObject(HEADER_ID, "header", bytes, false, expectedDigest)
+  } catch (error) {
+    if (error instanceof CloudError && error.status === 409)
+      throw new Error(HEADER_CHANGED_MESSAGE)
+    throw error
+  }
 }
 
 export async function persistV2(
@@ -538,6 +610,7 @@ export async function persistV2(
   recordGeneration(vault.id, generation)
   return {
     key: session.key, vault,
+    headerDigest: session.headerDigest,
     envelope: { ...session.envelope, revision: generation },
     v2: { manifestId, generation, noteObjects, attachments, history, damaged, chunks, meta: metaOf(vault) }
   }
@@ -670,9 +743,12 @@ function parsedNoteReusable(note: Note, manifest: Manifest): boolean {
 
 export async function createV2(password: string) {
   const created = await createVault(password)
-  await putObject(HEADER_ID, "header",
-    enc.encode(JSON.stringify(created.session.envelope)))
-  const session = await persistV2(created.session, created.session.vault)
+  const headerBytes = enc.encode(
+    JSON.stringify(created.session.envelope))
+  await putObject(HEADER_ID, "header", headerBytes)
+  const session = await persistV2(
+    { ...created.session, headerDigest: await headerDigestOf(headerBytes) },
+    created.session.vault)
   return { session, recovery: created.recovery }
 }
 
@@ -688,29 +764,20 @@ export interface RemoteState {
 // Скачать и расшифровать текущее удалённое состояние: манифест,
 // заметки и миниатюры, без полных вложений. Используется и при
 // разблокировке, и при слиянии после конфликта 409.
-// 1.0.6: хэш заголовка, который сейчас лежит на сервере, для CAS
-// перезаписи. "none" — заголовка ещё нет.
-async function currentHeaderDigest(): Promise<string> {
-  try {
-    const bytes = await getObject(HEADER_ID)
-    const digest = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", bytes as BufferSource))
-    return Array.from(digest)
-      .map(b => b.toString(16).padStart(2, "0")).join("")
-  } catch (error) {
-    if (error instanceof CloudError && error.status === 404) return "none"
-    throw error
-  }
-}
 
+// 1.0.7: смена заголовка (пароль/обслуживание) с CAS по хэшу
+// загрузки сессии. Раньше хэш скачивался прямо перед записью и
+// CAS ничего не защищал: устройство со старым состоянием молча
+// перезаписывало смену пароля с другого устройства.
 export async function updateHeaderV2(
-  key: CryptoKey, envelope: Envelope
-): Promise<Envelope> {
-  const sealed = await sealHeader(key, envelope)
-  await putObject(HEADER_ID, "header",
-    enc.encode(JSON.stringify(sealed)), false,
-    await currentHeaderDigest())
-  return sealed
+  session: Session, envelope: Envelope
+): Promise<{ envelope: Envelope; headerDigest: string }> {
+  const expected = session.headerDigest ??
+    await verifiedHeaderDigest(session.envelope)
+  const sealed = await sealHeader(session.key, envelope)
+  const bytes = enc.encode(JSON.stringify(sealed))
+  await putHeaderCas(bytes, expected)
+  return { envelope: sealed, headerDigest: await headerDigestOf(bytes) }
 }
 
 export async function loadRemoteState(
@@ -889,7 +956,9 @@ export async function loadRemoteState(
 export async function openV2(
   header: Envelope, secret: string,
   recoveryMode = false, newPassword?: string,
-  onStage?: (stage: string) => void
+  onStage?: (stage: string) => void,
+  // 1.0.7: хэш байтов заголовка при загрузке (loadHeaderWithDigest).
+  headerDigest?: string
 ): Promise<Session> {
   if (recoveryMode && !newPassword) throw new Error("Задайте новый пароль.")
   onStage?.("Проверяем пароль…")
@@ -900,15 +969,20 @@ export async function openV2(
   const session: Session = {
     key: unlocked.key, vault: remote.vault,
     envelope: { ...unlocked.envelope, revision: remote.generation },
-    v2: remote.state
+    v2: remote.state,
+    headerDigest
   }
   if (recoveryMode) {
     // Новый пароль: обновляем заголовок с новыми обёртками ключа.
-    // CAS: если заголовок успели сменить после загрузки, сервер
-    // отклонит перезапись вместо тихой порчи.
-    await putObject(HEADER_ID, "header",
-      enc.encode(JSON.stringify(unlocked.envelope)), false,
-      await currentHeaderDigest())
+    // CAS по хэшу загрузки: если заголовок успели сменить после
+    // загрузки, сервер отклонит перезапись вместо тихой порчи.
+    // Без хэша загрузки серверный заголовок сверяется с тем, что
+    // открывали, по полям обёрток.
+    const expected = headerDigest ??
+      await verifiedHeaderDigest(header)
+    const bytes = enc.encode(JSON.stringify(unlocked.envelope))
+    await putHeaderCas(bytes, expected)
+    session.headerDigest = await headerDigestOf(bytes)
   }
   return session
 }
@@ -917,14 +991,15 @@ export async function openV2(
 // Расшифровка манифеста тем же ключом и есть проверка, что ключ
 // от этого хранилища.
 export async function openV2WithKey(
-  header: Envelope, key: CryptoKey
+  header: Envelope, key: CryptoKey, headerDigest?: string
 ): Promise<Session> {
   const remote = await loadRemoteState(key)
   return {
     key,
     vault: remote.vault,
     envelope: { ...header, revision: remote.generation },
-    v2: remote.state
+    v2: remote.state,
+    headerDigest
   }
 }
 
@@ -994,6 +1069,8 @@ export async function replaceVault(
   // Владелец сам заменяет хранилище копией: прежняя отметка поколения
   // иначе приняла бы восстановленное за атаку отката. Сбрасываем только
   // после успешной публикации: упавшая замена guard не трогает.
+  result.headerDigest =
+    await headerDigestOfEnvelope(session.envelope)
   clearRollbackWatermark(source.vault.id)
   if (result.v2?.generation) {
     recordGeneration(source.vault.id, result.v2.generation)
@@ -1011,7 +1088,9 @@ export async function publishNew(
   session: Session,
   onProgress?: (done: number, total: number) => void
 ): Promise<Session> {
-  await putObject(HEADER_ID, "header",
-    enc.encode(JSON.stringify(session.envelope)))
-  return persistV2(session, session.vault, undefined, publishHead, onProgress)
+  const headerBytes = enc.encode(JSON.stringify(session.envelope))
+  await putObject(HEADER_ID, "header", headerBytes)
+  return persistV2(
+    { ...session, headerDigest: await headerDigestOf(headerBytes) },
+    session.vault, undefined, publishHead, onProgress)
 }
