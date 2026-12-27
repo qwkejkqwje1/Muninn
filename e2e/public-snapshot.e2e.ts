@@ -61,4 +61,13 @@ test("чистый браузер открывает публичный сним
     await expect(page.getByPlaceholder("Ключ доступа к серверу"))
       .toHaveCount(0)
     expect(apiHits).toBeGreaterThan(0)
+    // 1.0.3: публичный маршрут регистрирует service worker и
+    // проверяет обновление, иначе старый precache отдаёт древнюю
+    // оболочку вместо снимка.
+    const hasRegistration = await page.evaluate(async () => {
+      if (!("serviceWorker" in navigator)) return false
+      const registration = await navigator.serviceWorker.getRegistration()
+      return Boolean(registration)
+    })
+    expect(hasRegistration).toBe(true)
   })

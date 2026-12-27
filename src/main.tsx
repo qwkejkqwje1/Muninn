@@ -67,6 +67,11 @@ if (shared) {
       <ErrorBoundary>
         <PublicNote id={shared.id} keyText={shared.keyText} />
       </ErrorBoundary>
+      {/* 1.0.3: публичный маршрут тоже регистрирует SW и проверяет
+          обновление. Без этого браузер со старым precache отдавал
+          получателю древнюю оболочку (0.1.2) с экраном ключа
+          сервера, а новый SW так и сидел в waiting. */}
+      <UpdateBanner />
     </React.StrictMode>
   )
 } else if (clip && typeof BroadcastChannel !== "undefined") {

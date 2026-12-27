@@ -17,6 +17,8 @@ describe("shouldAutoUpdate", () => {
   })
 
   it("не перезагружает посреди работы", () => {
+    // 1.0.3: нетронутая вкладка обновляется сама и спустя время —
+    // иначе старый клиент залипает на древнем precache.
     expect(
       shouldAutoUpdate({
         now: openedAt + 10 * 60_000,
@@ -24,7 +26,7 @@ describe("shouldAutoUpdate", () => {
         interacted: false,
         lastAutoUpdateAt: null
       })
-    ).toBe(false)
+    ).toBe(true)
     expect(
       shouldAutoUpdate({
         now: openedAt + 3_000,

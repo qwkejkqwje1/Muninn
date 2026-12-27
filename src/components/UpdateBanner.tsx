@@ -51,12 +51,16 @@ export default function UpdateBanner() {
       }
 
       check()
-      const timer = window.setInterval(check, 60 * 60 * 1000)
+      const timer = window.setInterval(check, 15 * 60 * 1000)
       document.addEventListener("visibilitychange", check)
+      window.addEventListener("focus", check)
+      window.addEventListener("online", check)
 
       cleanupRef.current = () => {
         window.clearInterval(timer)
         document.removeEventListener("visibilitychange", check)
+        window.removeEventListener("focus", check)
+        window.removeEventListener("online", check)
       }
     },
     onRegisterError() {
@@ -74,9 +78,13 @@ export default function UpdateBanner() {
     }
     window.addEventListener("pointerdown", mark, true)
     window.addEventListener("keydown", mark, true)
+    window.addEventListener("wheel", mark, true)
+    window.addEventListener("touchstart", mark, true)
     return () => {
       window.removeEventListener("pointerdown", mark, true)
       window.removeEventListener("keydown", mark, true)
+      window.removeEventListener("wheel", mark, true)
+      window.removeEventListener("touchstart", mark, true)
     }
   }, [])
 
