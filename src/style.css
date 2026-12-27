@@ -229,9 +229,32 @@ progress {
 
 .app-shell {
   display: flex;
+  flex-direction: column;
   height: 100dvh;
   overflow: hidden;
   background: var(--bg);
+}
+/* Неподвижная верхняя полоса как в Google Keep: логотип, кнопка
+   шторки и поиск стоят на месте, панель ездит только под ней. */
+.app-header {
+  flex: none;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 clamp(12px, 2vw, 24px);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  z-index: 70;
+}
+.app-header-brand { flex: none; }
+.app-header-search { flex: 1; max-width: 560px; margin-left: 18px; }
+.app-header-menu { padding: 6px; }
+.app-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
 }
 
 /* ── Left Rail ──────────────────────────────────────────────────────── */
@@ -244,9 +267,22 @@ progress {
   height: 100%;
   background: var(--rail);
   border-right: 1px solid var(--border);
+  overflow: hidden;
+  z-index: 20;
+}
+.rail-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   padding: 14px 10px 10px;
   overflow-y: auto;
-  z-index: 20;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.rail-inner::-webkit-scrollbar { display: none; }
+@media (min-width: 901px) {
+  .rail-inner { width: var(--rail-w); }
 }
 
 .rail-top {
@@ -490,6 +526,14 @@ progress {
   margin-top: auto;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 6px;
+}
+.rail-footer-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2308,7 +2352,7 @@ progress {
 @media (max-width: 900px) {
   .rail {
     position: fixed;
-    top: 0;
+    top: 56px;
     bottom: 0;
     left: 0;
     width: min(276px, 84vw);
@@ -2320,7 +2364,7 @@ progress {
 
   .backdrop {
     position: fixed;
-    inset: 0;
+    inset: 56px 0 0;
     z-index: 50;
     background: rgba(0, 0, 0, .55);
   }
@@ -2451,15 +2495,15 @@ progress {
 .section-pin-btn.is-pinned { color: var(--accent); }
 
 .rail-icon-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: repeat(2, 36px);
   gap: 2px;
-  padding: 2px 2px 4px;
+  flex: none;
+  align-content: start;
+  padding: 2px 0 4px;
 }
 .rail-icon-bar button {
-  flex: 1;
-  height: 30px;
+  height: 32px;
   padding: 0;
   color: var(--muted);
   border-radius: var(--radius-sm);
@@ -2995,38 +3039,67 @@ progress {
 .saved-searches span { display: inline-flex; border: 1px solid var(--border); border-radius: 14px; }
 .saved-searches button { padding: 3px 9px; font-size: var(--fs-label); }
 
-/* Свёрнутая панель: только значки. При наведении мыши разворачивается
-   поверх содержимого, как шторка Google Keep: в потоке остаётся
-   полоса 62px (отрицательный margin), содержимое не прыгает. */
+/* Свёрнутая панель — шторка как в Google Keep. Внутренняя обёртка
+   всегда полной ширины и не перестраивается: анимируется только
+   ширина панели (обрезка) и прозрачность подписей, поэтому нет
+   рывков от перекомпоновки текста и списков. В потоке при
+   развёрнутой шторке остаётся полоса 62px (отрицательный margin),
+   содержимое страницы не прыгает. */
+.rail {
+  transition: width .3s cubic-bezier(.22, .9, .28, 1),
+    margin-right .3s cubic-bezier(.22, .9, .28, 1),
+    box-shadow .3s ease;
+}
+.rail-collapse { padding: 2px 8px; }
+.folder-twist { padding: 0 3px; }
+[data-card]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rail-label { display: inline-block; white-space: nowrap; }
 @media (min-width: 901px) {
+  .rail.is-mini { width: 62px; min-width: 62px; }
   .rail.is-mini.is-hover-open {
     width: var(--rail-w);
     min-width: var(--rail-w);
     margin-right: calc(62px - var(--rail-w));
     position: relative;
     z-index: 40;
-    box-shadow: 12px 0 32px rgba(0, 0, 0, .35);
-    overflow-x: hidden;
+    box-shadow: 16px 0 40px rgba(0, 0, 0, .38);
   }
+  /* Подписи и второстепенное гаснут, а не исчезают скачком:
+     высоты строк и раскладка в mini и в развёрнутом виде одинаковы. */
+  .rail .rail-label, .rail .rail-count,
+  .rail .rail-section, .rail .rail-cloud-btn, .rail .rail-footer-row,
+  .rail .folder-name span, .rail .folder-count, .rail .folder-more,
+  .rail .folder-twist, .rail .section-row-name, .rail .section-pin-btn,
+  .rail .section-sort-row, .rail .rail-search-btn kbd,
+  .rail .template-menu {
+    transition: opacity .22s ease .04s, transform .22s ease .04s;
+  }
+  .rail.is-mini:not(.is-hover-open) .rail-label,
+  .rail.is-mini:not(.is-hover-open) .rail-count,
+  .rail.is-mini:not(.is-hover-open) .rail-section,
+  .rail.is-mini:not(.is-hover-open) .rail-cloud-btn,
+  .rail.is-mini:not(.is-hover-open) .rail-footer-row,
+  .rail.is-mini:not(.is-hover-open) .folder-name span,
+  .rail.is-mini:not(.is-hover-open) .folder-count,
+  .rail.is-mini:not(.is-hover-open) .folder-more,
+  .rail.is-mini:not(.is-hover-open) .folder-twist,
+  .rail.is-mini:not(.is-hover-open) .section-row-name,
+  .rail.is-mini:not(.is-hover-open) .section-pin-btn,
+  .rail.is-mini:not(.is-hover-open) .section-sort-row,
+  .rail.is-mini:not(.is-hover-open) .rail-search-btn kbd,
+  .rail.is-mini:not(.is-hover-open) .template-menu {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .rail.is-mini:not(.is-hover-open) .rail-label {
+    transform: translateX(-5px);
+  }
+  /* Служебные значки — квадрат 2x2 слева от облака: в mini видна
+     левая колонка, при развёртывании появляется правая, раскладка
+     подвала не меняется. */
 }
-.rail { transition: width .18s ease, margin-right .18s ease; }
-.rail-collapse { padding: 2px 8px; }
-.folder-twist { padding: 0 3px; }
-[data-card]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (min-width: 901px) {
-  .rail.is-mini:not(.is-hover-open) { width: 62px; min-width: 62px; overflow-x: hidden; }
-  .rail.is-mini:not(.is-hover-open) .rail-top { flex-direction: column; gap: 6px; }
-  .rail.is-mini:not(.is-hover-open) .rail-brand strong, .rail.is-mini:not(.is-hover-open) .rail-section, .rail.is-mini:not(.is-hover-open) .rail-count,
-  .rail.is-mini:not(.is-hover-open) .folder-count, .rail.is-mini:not(.is-hover-open) .folder-more, .rail.is-mini:not(.is-hover-open) .folder-twist,
-  .rail.is-mini:not(.is-hover-open) .folder-name span, .rail.is-mini:not(.is-hover-open) .rail-icon-bar + * { display: none; }
-  .rail.is-mini:not(.is-hover-open) .rail-nav button, .rail.is-mini:not(.is-hover-open) .rail-search-btn { font-size: 0; justify-content: center; }
-  .rail.is-mini:not(.is-hover-open) .folder-row { padding-inline-start: 0 !important; justify-content: center; }
-  .rail.is-mini:not(.is-hover-open) .rail-footer, .rail.is-mini:not(.is-hover-open) .rail-icon-bar { flex-direction: column; }
-  .rail.is-mini:not(.is-hover-open) > :not(.rail-top, .rail-nav, .rail-search-btn, .rail-folders, .rail-footer) { display: none; }
-}
-@media (min-width: 901px) {
-  .rail.is-mini:not(.is-hover-open) .rail-cloud-btn { display: none; }
-  .rail.is-mini:not(.is-hover-open) .rail-footer-row { flex-direction: column; }
+@media (prefers-reduced-motion: reduce) {
+  .rail, .rail .rail-label { transition: none; }
 }
 
 .card { touch-action: pan-y; }
@@ -3056,16 +3129,6 @@ progress {
 .icon-picker { flex-basis: 100%; display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; padding: 6px 0; }
 .icon-picker button { padding: 5px 0; border-radius: 6px; }
 .icon-picker button:hover { background: var(--active); }
-@media (min-width: 901px) {
-  .rail.is-mini:not(.is-hover-open) > .section-list { display: flex; }
-  .rail.is-mini:not(.is-hover-open) .section-row { padding-inline-start: 0 !important; justify-content: center; }
-  .rail.is-mini:not(.is-hover-open) .section-row-btn, .rail.is-mini:not(.is-hover-open) .section-row > button:first-child { justify-content: center; }
-  .rail.is-mini:not(.is-hover-open) .section-row-name, .rail.is-mini:not(.is-hover-open) .section-row .rail-count, .rail.is-mini:not(.is-hover-open) .section-pin-btn,
-  .rail.is-mini:not(.is-hover-open) .section-sort-row, .rail.is-mini:not(.is-hover-open) .icon-picker, .rail.is-mini:not(.is-hover-open) .rail-footer-row,
-  .rail.is-mini:not(.is-hover-open) .rail-search-btn kbd { display: none; }
-  .rail.is-mini:not(.is-hover-open) .rail-search-btn { padding-inline: 0; }
-  .rail.is-mini:not(.is-hover-open) .rail-search-btn span { font-size: 0; }
-}
 .conflict-body { position: relative; max-height: 240px; overflow: auto; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .conflict-body .is-diff { background: color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 3px; }
 

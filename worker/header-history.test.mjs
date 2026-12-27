@@ -58,6 +58,8 @@ it("1.0.7: 11+ мусорных записей не вытесняют заго�
     expect((await put("header", "header", "garbage-" + i)).status).toBe(201)
     sql.prepare("UPDATE header_history SET created_at = created_at - ?")
       .run(25 * 60 * 60 * 1000)
+    sql.prepare("UPDATE header_change_log SET created_at = created_at - ?")
+      .run(25 * 60 * 60 * 1000)
   }
   const rows = sql.prepare(
     "SELECT header FROM header_history ORDER BY id").all()
@@ -80,6 +82,8 @@ it("1.0.7: лимит частоты отклоняет 11-ю смену заг�
   expect((await put("header", "header", "h10")).status).toBe(201)
   // Сутки прошли — смена снова разрешена.
   sql.prepare("UPDATE header_history SET created_at = created_at - ?")
+    .run(DAY + 1000)
+  sql.prepare("UPDATE header_change_log SET created_at = created_at - ?")
     .run(DAY + 1000)
   expect((await put("header", "header", "h11")).status).toBe(201)
   expect(await header()).toBe("h11")
@@ -134,12 +138,67 @@ it("1.0.7: при исчерпанном лимите обычный rekey бл�
     .toBe(0)
 })
 
-it("1.0.7: без таблицы header_history лимит и история молча пропускаются", async () => {
+it("без таблиц истории и счётчика лимит молча пропускается", async () => {
   const { sql, put, header } = harness()
   sql.exec("DROP TABLE header_history")
+  sql.exec("DROP TABLE header_change_log")
   expect((await put("header", "header", "h0")).status).toBe(201)
   for (let i = 1; i <= 12; i++) {
     expect((await put("header", "header", "h" + i)).status).toBe(201)
   }
   expect(await header()).toBe("h12")
+})
+
+it("1.0.9: параллельные перезаписи заголовка не обходят лимит", async () => {
+  const { sql, put, post, header } = harness()
+  const m1 = crypto.randomUUID()
+  expect((await put("header", "header", "legit")).status).toBe(201)
+  await put(m1, "manifest", "a")
+  await post("/api/v1/publish", {
+    expectedManifestId: null, manifestId: m1, generation: 1
+  })
+  // Аудит 1.0.7: 40 параллельных запросов проходили все — читали
+  // один предыдущий заголовок, дедуп истории считал одну смену.
+  const results = await Promise.all(
+    Array.from({ length: 40 }, (_, i) =>
+      put("header", "header", "garbage-" + i)))
+  const ok = results.filter(r => r.status === 201).length
+  expect(ok).toBeLessThanOrEqual(10)
+  expect(results.every(r => [201, 409, 429].includes(r.status))).toBe(true)
+  // Счётчик равен числу успешных смен, а не одной дедуплицированной.
+  expect(sql.prepare(
+    "SELECT COUNT(*) AS n FROM header_change_log").get().n).toBe(ok)
+  expect(await header()).toMatch(/^garbage-\d+$/)
+})
+
+it("1.0.9: rekey с чужим хэшем заголовка отклоняется, с верным проходит", async () => {
+  const { put, post, header } = harness()
+  const m1 = crypto.randomUUID(), m2 = crypto.randomUUID()
+  const m3 = crypto.randomUUID()
+  expect((await put("header", "header", "old-pass")).status).toBe(201)
+  await put(m1, "manifest", "a")
+  await put(m2, "manifest", "b")
+  await put(m3, "manifest", "c")
+  await post("/api/v1/publish", {
+    expectedManifestId: null, manifestId: m1, generation: 1
+  })
+  // Пароль сменили на другом устройстве: manifest/generation те же.
+  expect((await put("header", "header", "new-pass")).status).toBe(201)
+  const digest = async text => [...new Uint8Array(
+    await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(text)))]
+    .map(b => b.toString(16).padStart(2, "0")).join("")
+  // Устаревшее устройство ротирует ключ со старым хэшем — отказ.
+  const stale = await post("/api/v1/rekey", {
+    expectedManifestId: m1, manifestId: m2, generation: 2,
+    header: "rotated", expectedHeaderSha256: await digest("old-pass")
+  })
+  expect(stale.status).toBe(409)
+  expect(await header()).toBe("new-pass")
+  const ok = await post("/api/v1/rekey", {
+    expectedManifestId: m1, manifestId: m3, generation: 2,
+    header: "rotated", expectedHeaderSha256: await digest("new-pass")
+  })
+  expect(ok.status).toBe(200)
+  expect(await header()).toBe("rotated")
 })

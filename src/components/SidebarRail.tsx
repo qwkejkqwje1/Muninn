@@ -1,14 +1,11 @@
 import { FolderTree } from "./organization/FolderTree"
-import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText,
-  PanelLeftClose,
-  PanelLeftOpen
+import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText
 } from "lucide-react"
 import SectionList from "./SectionList"
 import { templateNotes } from "../core/templates"
 import { noteTitle } from "../core/models"
 import CloudIndicator from "./CloudIndicator"
 import { formatBytes } from "../core/storage-usage"
-import RavenLogo from "./RavenLogo"
 import { useEffect, useRef, useState } from "react"
 
 // Вынесено из App.tsx без изменения поведения. Типы props уточнить.
@@ -81,34 +78,7 @@ export function SidebarRail({
           scheduleHover(false, 0)
       }}
     >
-        <div className="rail-top">
-          <div className="rail-brand">
-            <RavenLogo size={30} />
-            <strong>Muninn</strong>
-          </div>
-          <button
-            type="button"
-            className="rail-collapse"
-            title={mini ? "Закрепить панель (Ctrl+\\)" : "Открепить панель: будет появляться при наведении (Ctrl+\\)"}
-            aria-label={mini ? "Закрепить панель" : "Открепить панель"}
-            aria-expanded={!mini}
-            onClick={toggleMini}
-          >
-            {mini
-              ? <PanelLeftOpen size={16} />
-              : <PanelLeftClose size={16} />}
-          </button>
-          <button
-            type="button"
-            className="rail-new-btn"
-            title="Новая заметка"
-            aria-label="Новая заметка"
-            onClick={create}
-          >
-            <Plus size={17} />
-          </button>
-        </div>
-
+      <div className="rail-inner">
         <button
           type="button"
           className="rail-search-btn"
@@ -119,7 +89,7 @@ export function SidebarRail({
         >
           <span>
             <Search size={14} />
-            Быстрый переход…
+            <span className="rail-label">Быстрый переход…</span>
           </span>
           <kbd>Ctrl K</kbd>
         </button>
@@ -137,7 +107,7 @@ export function SidebarRail({
             onClick={() => go("cards")}
           >
             <FileText size={16} />
-            Заметки
+            <span className="rail-label">Заметки</span>
             <span className="rail-count">{active.length}</span>
           </button>
           <button
@@ -145,12 +115,12 @@ export function SidebarRail({
             onClick={() => go("tasks")}
           >
             <ListChecks size={16} />
-            Задачи
+            <span className="rail-label">Задачи</span>
             <span className="rail-count">{openTasks.length}</span>
           </button>
           <button onClick={() => openDaily()}>
             <CalendarDays size={16} />
-            Сегодня
+            <span className="rail-label">Сегодня</span>
           </button>
         </nav>
 
@@ -285,6 +255,7 @@ export function SidebarRail({
             </button>
           </div>
 
+          <div className="rail-footer-main">
           <button
             type="button"
             className="rail-cloud-btn"
@@ -322,8 +293,10 @@ export function SidebarRail({
           <div className="rail-footer-row">
             <CloudIndicator sync={syncInfo} />
           </div>
+          </div>
         </div>
-      </aside>
+      </div>
+    </aside>
   )
 }
 

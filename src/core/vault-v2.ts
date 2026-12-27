@@ -246,6 +246,16 @@ async function verifiedHeaderDigest(
   return headerDigestOf(bytes)
 }
 
+// 1.0.9: хэш заголовка сессии для CAS полной ротации. Нет хэша
+// загрузки — серверный заголовок сверяется по обёрткам, расхождение
+// останавливает ротацию до перешифровки, а не после.
+export async function resolveHeaderDigest(
+  session: Session
+): Promise<string> {
+  return session.headerDigest ??
+    await verifiedHeaderDigest(session.envelope)
+}
+
 async function putHeaderCas(
   bytes: Uint8Array, expectedDigest: string
 ): Promise<void> {
@@ -1063,7 +1073,8 @@ export async function replaceVault(
     ? await persistV2(
       session, session.vault, undefined,
       (expected, id, generation) =>
-        publishRekey(expected, id, generation, session.envelope),
+        publishRekey(expected, id, generation, session.envelope, false,
+          head.headerSha256 ?? undefined),
       onProgress)
     : await publishNew(session, onProgress)
   // Владелец сам заменяет хранилище копией: прежняя отметка поколения

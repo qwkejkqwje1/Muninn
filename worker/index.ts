@@ -468,13 +468,30 @@ async function pruneHistory(env: Env, keep: number = 3): Promise<void> {
 const KINDS = ["header","manifest","note","attachment"]
 
 async function getHead2(env: Env): Promise<Response> {
-  const row = await env.DB.prepare(
-    "SELECT manifest_id, generation, saved_at FROM cloud_head WHERE id = 1"
-  ).first<{ manifest_id: string; generation: number; saved_at: number }>()
+  let row: { manifest_id: string; generation: number; saved_at: number
+    header?: string | null } | null = null
+  try {
+    row = await env.DB.prepare(
+      "SELECT manifest_id, generation, saved_at, header " +
+      "FROM cloud_head WHERE id = 1")
+      .first<{ manifest_id: string; generation: number
+        saved_at: number; header: string | null }>()
+  } catch {
+    row = await env.DB.prepare(
+      "SELECT manifest_id, generation, saved_at FROM cloud_head WHERE id = 1")
+      .first<{ manifest_id: string; generation: number; saved_at: number }>()
+  }
+  // 1.0.9: хэш текущего заголовка — клиент замечает смену пароля
+  // на другом устройстве при обычном опросе головы, без скачивания
+  // самого заголовка каждый раз.
+  const headerSha256 = row?.header
+    ? await sha256(new TextEncoder().encode(row.header))
+    : null
   return json({ ok: true, exists: Boolean(row),
     manifestId: row?.manifest_id ?? null,
     generation: row?.generation ?? null,
-    savedAt: row?.saved_at ?? null })
+    savedAt: row?.saved_at ?? null,
+    headerSha256 })
 }
 
 // Cloudflare Edge Cache для неизменяемых зашифрованных объектов v2
@@ -539,12 +556,15 @@ const HEADER_HISTORY_MIN_AGE_MS = 30 * 24 * 60 * 60 * 1000
 const HEADER_CHANGE_LIMIT = 10
 const HEADER_CHANGE_WINDOW_MS = 24 * 60 * 60 * 1000
 
-// Сколько смен заголовка уже записано в историю за окно.
+// 1.0.9: счётчик смен заголовка — отдельная таблица
+// header_change_log, а не записи истории: дедупликация истории
+// позволяла обойти лимит параллельными запросами (все читали один
+// предыдущий заголовок, история писала одну запись на всех).
 // null — таблицы нет: лимит молча пропускается, как и история.
 async function headerChangesInWindow(env: Env): Promise<number | null> {
   try {
     const row = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM header_history WHERE created_at > ?")
+      "SELECT COUNT(*) AS n FROM header_change_log WHERE created_at > ?")
       .bind(Date.now() - HEADER_CHANGE_WINDOW_MS)
       .first<{ n: number }>()
     return row ? Number(row.n) : 0
@@ -553,9 +573,83 @@ async function headerChangesInWindow(env: Env): Promise<number | null> {
   }
 }
 
-async function headerChangeRateLimited(env: Env): Promise<boolean> {
-  const changes = await headerChangesInWindow(env)
-  return changes !== null && changes >= HEADER_CHANGE_LIMIT
+async function logHeaderChange(env: Env): Promise<void> {
+  try {
+    await env.DB.prepare(
+      "INSERT INTO header_change_log (created_at) VALUES (?)")
+      .bind(Date.now()).run()
+    await env.DB.prepare(
+      "DELETE FROM header_change_log WHERE created_at <= ?")
+      .bind(Date.now() - HEADER_CHANGE_WINDOW_MS).run()
+  } catch { /* нет таблицы 0013 — смену не ломаем */ }
+}
+
+// 1.0.9: атомарная смена заголовка в cloud_head. Условие header IS
+// предыдущий делает параллельные перезаписи невозможными: выигрывает
+// одна, остальные получают conflict. Условие лимита входит в тот же
+// UPDATE, поэтому проверка и запись не расходятся во времени.
+// header IS NULL в условии — legacy: заголовок жил только в KV,
+// колонка ещё пуста, первая смена её заполняет.
+// "norow" — строки cloud_head ещё нет (создание хранилища):
+// заголовок ляжет в KV/реестр, строку создаст публикация.
+async function claimHeader(
+  env: Env, previous: string | null, next: string, rateLimit: boolean
+): Promise<"ok" | "conflict" | "rate" | "norow"> {
+  if (previous === next) return "ok"
+  const counted = Boolean(previous)
+  const run = async (withLimit: boolean) => {
+    const sql = "UPDATE cloud_head SET header = ? WHERE id = 1 " +
+      "AND (header IS ? OR header IS NULL)" +
+      (withLimit
+        ? " AND (SELECT COUNT(*) FROM header_change_log " +
+          "WHERE created_at > ?) < ?"
+        : "")
+    const args: unknown[] = [next, previous]
+    if (withLimit)
+      args.push(Date.now() - HEADER_CHANGE_WINDOW_MS, HEADER_CHANGE_LIMIT)
+    return env.DB.prepare(sql).bind(...args).run()
+  }
+  let result: D1Result
+  try {
+    result = await run(rateLimit && counted)
+  } catch {
+    try {
+      result = await run(false)
+    } catch {
+      return "norow"
+    }
+  }
+  if (result.meta.changes === 1) {
+    if (counted) await logHeaderChange(env)
+    return "ok"
+  }
+  let row: { header: string | null } | null = null
+  try {
+    row = await env.DB.prepare(
+      "SELECT header FROM cloud_head WHERE id = 1")
+      .first<{ header: string | null }>()
+  } catch {
+    return "norow"
+  }
+  if (!row) {
+    // Строки головы нет, а заголовок уже есть (KV без публикации):
+    // атомарно заявить негде, но лимит частоты всё равно ведём
+    // счётчиком последовательно.
+    if (previous && rateLimit) {
+      const changes = await headerChangesInWindow(env)
+      if (changes !== null && changes >= HEADER_CHANGE_LIMIT)
+        return "rate"
+      await logHeaderChange(env)
+      return "ok"
+    }
+    return "norow"
+  }
+  if (row.header !== previous && row.header !== null) return "conflict"
+  if (rateLimit && counted) {
+    const changes = await headerChangesInWindow(env)
+    if (changes !== null && changes >= HEADER_CHANGE_LIMIT) return "rate"
+  }
+  return "conflict"
 }
 
 function headerRateLimited(): Response {
@@ -658,12 +752,25 @@ async function putObject(
           "Заголовок хранилища изменён на другом устройстве.")
       }
     }
-    // 1.0.7: лимит частоты смены заголовка. Первая запись при
-    // создании хранилища и повтор тех же байтов не считаются.
-    if (previousHeader &&
-        previousHeader !== new TextDecoder().decode(bytes) &&
-        await headerChangeRateLimited(env)) {
-      return headerRateLimited()
+  }
+  // 1.0.9: смена заголовка заявляется атомарно в cloud_head до
+  // записи в KV: параллельные перезаписи и обход лимита частоты
+  // закрыты одним UPDATE (см. claimHeader). Первая запись при
+  // создании и повтор тех же байтов не считаются.
+  let headerClaimed = false
+  if (kind === "header") {
+    const nextHeader = new TextDecoder().decode(bytes)
+    const claim = await claimHeader(env, previousHeader, nextHeader, true)
+    if (claim === "conflict") {
+      return failure(409, "OBJECT_CONFLICT",
+        "Заголовок хранилища изменён на другом устройстве.")
+    }
+    if (claim === "rate") return headerRateLimited()
+    headerClaimed = claim === "ok" && previousHeader !== nextHeader
+    if (claim === "ok") {
+      // Архивируем предыдущий: сбой дальше не должен его терять.
+      // Пишет только выигравший claim, а не все параллельные.
+      await saveHeaderHistory(env, previousHeader, nextHeader, "put")
     }
   }
   // Запись в реестре есть, а объекта нет или он другого размера
@@ -705,16 +812,18 @@ async function putObject(
     }
   }
   if (!existing || stale || kind === "header") {
-    if (kind === "header") {
-      // Архивируем ДО перезаписи: сбой между записью и архивацией
-      // не должен терять предыдущий заголовок. При сбое записи в
-      // истории останется дубль текущего — дедуп его поглотит.
-      await saveHeaderHistory(
-        env, previousHeader, new TextDecoder().decode(bytes), "put")
-    }
     try {
       await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
     } catch (error) {
+      // Заявленный в cloud_head заголовок откатываем, если KV не
+      // принял запись: иначе голова указывала бы на заголовок,
+      // которого нет в хранилище объектов.
+      if (headerClaimed) {
+        await env.DB.prepare(
+          "UPDATE cloud_head SET header = ? WHERE id = 1 AND header IS ?")
+          .bind(previousHeader, new TextDecoder().decode(bytes))
+          .run().catch(() => {})
+      }
       // Не глотаем причину: клиент покажет её пользователю вместо
       // голого 500 (например, дневной лимит записей KV).
       return failure(503, "STORAGE_WRITE_FAILED",
@@ -729,12 +838,14 @@ async function putObject(
         content_sha256 = excluded.content_sha256,
         created_at = excluded.created_at`)
       .bind(id, kind, bytes.byteLength, checksum, Date.now()).run()
-    if (kind === "header") {
-      const nextHeader = new TextDecoder().decode(bytes)
-      // До миграции 0006 колонки нет: заголовок живёт только в KV.
+    if (kind === "header" && !headerClaimed) {
+      // Создание хранилища: строки cloud_head ещё не было, claim
+      // не сработал. Если строка появилась пустой — заполняем,
+      // но чужой заголовок не перезаписываем.
       try {
-        await env.DB.prepare("UPDATE cloud_head SET header = ? WHERE id = 1")
-          .bind(nextHeader).run()
+        await env.DB.prepare(
+          "UPDATE cloud_head SET header = ? WHERE id = 1 AND header IS NULL")
+          .bind(new TextDecoder().decode(bytes)).run()
       } catch {}
     }
     if (kind !== "header") {
@@ -909,15 +1020,17 @@ async function publishHead(
   let body: {
     expectedManifestId?: unknown; manifestId?: unknown
     generation?: unknown; header?: unknown; revokeAccess?: unknown
+    expectedHeaderSha256?: unknown
   } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
   }
   const { expectedManifestId, manifestId, generation, header,
-    revokeAccess } =
+    revokeAccess, expectedHeaderSha256 } =
     (body ?? {}) as {
       expectedManifestId?: string | null; manifestId?: string
       generation?: number; header?: string; revokeAccess?: boolean
+      expectedHeaderSha256?: string
     }
   if (rekey && (typeof header !== "string" || !header || header.length > 16384 ||
       !expectedManifestId))
@@ -933,24 +1046,53 @@ async function publishHead(
   const now = Date.now()
   // 1.0.6: предыдущий заголовок — в историю после успешной ротации.
   const previousHeader = rekey ? await currentHeaderText(env) : null
-  // 1.0.7: обычный rekey под тем же лимитом частоты, что и PUT
-  // header, иначе лимит обходился ротацией. Исключение —
-  // rekey+revokeAccess: это критичный путь восстановления при
-  // краже устройства, атакующий не должен запереть владельца,
-  // исчерпав лимит; после отзыва токены устройств мертвы, и
-  // продолжать атаки тем же токеном нельзя.
-  if (rekey && revokeAccess !== true && previousHeader &&
-      previousHeader !== header &&
-      await headerChangeRateLimited(env)) {
-    return headerRateLimited()
+  // 1.0.9: CAS заголовка и для rekey. Смена пароля не двигает ни
+  // manifest, ни generation, поэтому без хэша устаревшее устройство
+  // полной ротацией молча откатывало смену пароля с другого
+  // устройства. Старые клиенты хэш не шлют — для них прежнее
+  // поведение, но атомарное условие ниже всё равно применяется.
+  if (rekey && expectedHeaderSha256 !== undefined) {
+    if (typeof expectedHeaderSha256 !== "string" ||
+        (expectedHeaderSha256 !== "none" &&
+          !/^[0-9a-f]{64}$/.test(expectedHeaderSha256)))
+      return failure(400, "INVALID_PUBLISH", "Некорректная смена ключа.")
+    const currentDigest = previousHeader
+      ? await sha256(new TextEncoder().encode(previousHeader))
+      : "none"
+    if (expectedHeaderSha256 !== currentDigest)
+      return failure(409, "OBJECT_CONFLICT",
+        "Заголовок хранилища изменён на другом устройстве.")
   }
+  // 1.0.7/1.0.9: обычный rekey под тем же лимитом частоты, что и
+  // PUT header, иначе лимит обходился ротацией; условие лимита и
+  // атомарность заголовка — прямо в UPDATE. Исключение —
+  // rekey+revokeAccess: критичный путь восстановления при краже
+  // устройства, атакующий не должен запереть владельца, исчерпав
+  // лимит; после отзыва токены устройств мертвы.
+  const rekeyCounted = rekey && Boolean(previousHeader) &&
+    previousHeader !== header
+  const rekeyLimited = rekeyCounted && revokeAccess !== true
   let result: D1Result
   if (rekey) {
-    result = await env.DB.prepare(`UPDATE cloud_head
-      SET manifest_id = ?, generation = ?, saved_at = ?, header = ?
-      WHERE id = 1 AND manifest_id = ? AND generation < ?`)
+    const runRekey = (withLimit: boolean) => env.DB.prepare(
+      "UPDATE cloud_head SET manifest_id = ?, generation = ?, " +
+      "saved_at = ?, header = ? WHERE id = 1 AND manifest_id = ? " +
+      "AND generation < ? AND (header IS ? OR header IS NULL)" +
+      (withLimit
+        ? " AND (SELECT COUNT(*) FROM header_change_log " +
+          "WHERE created_at > ?) < ?"
+        : ""))
       .bind(manifestId, generation, now, header, expectedManifestId,
-        generation).run()
+        generation, previousHeader,
+        ...(withLimit
+          ? [now - HEADER_CHANGE_WINDOW_MS, HEADER_CHANGE_LIMIT]
+          : []))
+      .run()
+    try {
+      result = await runRekey(rekeyLimited)
+    } catch {
+      result = await runRekey(false)
+    }
   } else if (expectedManifestId === null) {
     result = await env.DB.prepare(`INSERT INTO cloud_head
       (id, manifest_id, generation, saved_at) VALUES (1, ?, ?, ?)
@@ -961,10 +1103,25 @@ async function publishHead(
       WHERE id = 1 AND manifest_id = ? AND generation < ?`)
       .bind(manifestId, generation, now, expectedManifestId, generation).run()
   }
-  if (result.meta.changes !== 1)
+  if (result.meta.changes !== 1) {
+    if (rekey) {
+      // Различаем причины: заголовок успели сменить, манифест
+      // ушёл вперёд или исчерпан лимит частоты.
+      const current = await currentHeaderText(env)
+      if (current !== previousHeader)
+        return failure(409, "OBJECT_CONFLICT",
+          "Заголовок хранилища изменён на другом устройстве.")
+      if (rekeyLimited) {
+        const changes = await headerChangesInWindow(env)
+        if (changes !== null && changes >= HEADER_CHANGE_LIMIT)
+          return headerRateLimited()
+      }
+    }
     return failure(409, "REVISION_CONFLICT", "Хранилище изменено на другом устройстве.")
+  }
   if (rekey) {
     await saveHeaderHistory(env, previousHeader, header!, "rekey")
+    if (rekeyCounted) await logHeaderChange(env)
   }
   if (rekey && revokeAccess === true) {
     // Ротация из-за подозрения на взлом: старые токены устройств

@@ -22,7 +22,7 @@ import { clearTrust, rememberDevice } from "../core/trust"
 import { checkVault } from "../core/vault-check"
 import {
   updateHeaderV2, persistV2, reencryptHistory, loadRemoteState,
-  headerDigestOfEnvelope
+  headerDigestOfEnvelope, resolveHeaderDigest
 } from "../core/vault-v2"
 import { rewrapVaultKeys } from "../core/rotation-keys"
 import { useVaultStore } from "./sync/use-vault-store"
@@ -140,8 +140,25 @@ export function useMaintenance({
       const { envelope: sealed, headerDigest } =
         await updateHeaderV2(current, nextEnvelope)
       setLocalSession({ ...current, envelope: sealed, headerDigest })
+      // 1.0.9: снимок доверенного устройства обновляем сразу, а не
+      // при следующей правке заметки: иначе перезагрузка поднимала
+      // старый пароль и хэш, и вторая смена пароля упиралась в
+      // CAS-отказ «изменён на другом устройстве».
+      if (trusted && current.v2) {
+        void saveFastSnapshot(current.key, {
+          header: sealed,
+          headerDigest,
+          vault: current.vault,
+          v2: current.v2,
+          savedAt: Date.now()
+        })
+      }
       return recovery
     }
+
+    // 1.0.9: CAS заголовка проверяем до дорогой перешифровки:
+    // пароль могли сменить на другом устройстве после загрузки.
+    const expectedHeaderSha256 = await resolveHeaderDigest(current)
 
     // Полная ротация 256-битного ключа хранилища: загружаем все оригиналы,
     // генерируем новый vaultKey + Argon2id-обёртку и перешифровываем все объекты.
@@ -194,7 +211,7 @@ export function useMaintenance({
       // Заголовок и манифест переключаются одной операцией.
       (expected, manifestId, generation) =>
         publishRekey(expected, manifestId, generation,
-          rotated.envelope, revokeAccess)
+          rotated.envelope, revokeAccess, expectedHeaderSha256)
     )
     persisted.headerDigest =
       await headerDigestOfEnvelope(rotated.envelope)

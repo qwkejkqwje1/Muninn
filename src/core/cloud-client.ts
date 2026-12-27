@@ -309,6 +309,8 @@ export interface Head2 {
   manifestId: string | null
   generation: number | null
   savedAt: number | null
+  // 1.0.9: хэш текущего заголовка на сервере; старый воркер не шлёт.
+  headerSha256?: string | null
 }
 
 export async function getHead2(): Promise<Head2> {
@@ -498,7 +500,9 @@ export async function publishRekey(
   manifestId: string,
   generation: number,
   header: Envelope,
-  revokeAccess = false
+  revokeAccess = false,
+  // 1.0.9: CAS заголовка — хэш, который сессия видела при загрузке.
+  expectedHeaderSha256?: string
 ): Promise<void> {
   await request("/api/v1/rekey", {
     method: "POST",
@@ -506,7 +510,8 @@ export async function publishRekey(
     body: JSON.stringify({
       expectedManifestId, manifestId, generation,
       header: JSON.stringify(header),
-      ...(revokeAccess ? { revokeAccess: true } : {})
+      ...(revokeAccess ? { revokeAccess: true } : {}),
+      ...(expectedHeaderSha256 ? { expectedHeaderSha256 } : {})
     })
   })
   setCloudStatus("saved")

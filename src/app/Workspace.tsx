@@ -1,4 +1,7 @@
+import { Menu, PanelLeftClose, PanelLeftOpen, Plus, Search, X }
+  from "lucide-react"
 import { SidebarRail } from "../components/SidebarRail"
+import RavenLogo from "../components/RavenLogo"
 import type { Session } from "../core/crypto"
 import type { Vault } from "../core/models"
 import { useWorkspace } from "./use-workspace"
@@ -28,7 +31,7 @@ export default function Workspace({
     isNotesSection, openDaily, openTasks, page, sectionList, setFolder,
     setFolderDialog, setFoldersOpen, setPaletteOpen, setSettingsTab,
     setTemplateMenu, size, syncInfo, templateMenu, togglePinSection,
-    useSplitPane, editor
+    useSplitPane, editor, query, setQuery, searchRef, setPage
   } = app
 
   return (
@@ -36,6 +39,69 @@ export default function Workspace({
       {drawer && (
         <div className="backdrop" onClick={() => setDrawer(false)} />
       )}
+
+      {/* Верхняя полоса неподвижна, как в Google Keep: логотип,
+          кнопка шторки и поиск не ездят за панелью. */}
+      <header className="app-header">
+        <button
+          type="button"
+          className="mobile-only app-header-menu"
+          onClick={() => setDrawer(true)}
+          aria-label="Меню"
+        >
+          <Menu size={20} />
+        </button>
+        <button
+          type="button"
+          className="rail-collapse desktop-only"
+          title={railMini
+            ? "Закрепить панель (Ctrl+\\)"
+            : "Открепить панель: будет появляться при наведении (Ctrl+\\)"}
+          aria-label={railMini ? "Закрепить панель" : "Открепить панель"}
+          aria-expanded={!railMini}
+          onClick={() => setRailMini(v => !v)}
+        >
+          {railMini
+            ? <PanelLeftOpen size={17} />
+            : <PanelLeftClose size={17} />}
+        </button>
+        <div className="rail-brand app-header-brand">
+          <RavenLogo size={30} />
+          <strong>Muninn</strong>
+        </div>
+        <div className="topbar-search app-header-search">
+          <Search size={15} />
+          <input
+            ref={searchRef}
+            value={query}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Фильтр списка…"
+            onChange={e => {
+              if (!isNotesSection) setPage("cards")
+              setQuery(e.target.value)
+            }}
+          />
+          {query ? (
+            <button onClick={() => setQuery("")} aria-label="Очистить">
+              <X size={14} />
+            </button>
+          ) : (
+            <kbd className="desktop-only" title="Нажмите / для фильтра списка">/</kbd>
+          )}
+        </div>
+        <div className="spacer" />
+        <button
+          type="button"
+          className="primary desktop-only"
+          onClick={create}
+        >
+          <Plus size={16} />
+          Заметка
+        </button>
+      </header>
+
+      <div className="app-body">
 
       {/* ── Левая навигационная панель (4 раздела + папки + теги) ── */}
       <SidebarRail
@@ -84,6 +150,8 @@ export default function Workspace({
           ? <SplitView app={app} />
           : <PageView app={app} />}
       </main>
+
+      </div>
 
       <MobileNav app={app} />
       <Overlays app={app} />

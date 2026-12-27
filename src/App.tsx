@@ -82,6 +82,7 @@ export default function App() {
         if (opened.v2) {
           void saveFastSnapshot(opened.key, {
             header: opened.envelope,
+            headerDigest: opened.headerDigest,
             vault: opened.vault,
             v2: opened.v2,
             savedAt: Date.now()

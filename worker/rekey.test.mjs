@@ -154,6 +154,8 @@ it("rekey меняет манифест и заголовок вместе ил�
     expect((await put("header", "header", "h" + i)).status).toBe(201)
     sql.prepare("UPDATE header_history SET created_at = created_at - ?")
       .run(25 * 60 * 60 * 1000)
+    sql.prepare("UPDATE header_change_log SET created_at = created_at - ?")
+      .run(25 * 60 * 60 * 1000)
   }
   const after = sql.prepare(
     "SELECT COUNT(*) AS n FROM header_history").get().n

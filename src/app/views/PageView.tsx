@@ -1,4 +1,3 @@
-import { Menu, Search, X, Plus } from "lucide-react"
 import { TasksView, Graph, SettingsView } from "../lazy-views"
 import type { WorkspaceModel } from "../use-workspace"
 import NotesPage from "./NotesPage"
@@ -7,8 +6,8 @@ import StatusBanners from "./StatusBanners"
 // Одна панель: сетка, задачи, граф, ссылки, настройки, телефон.
 export default function PageView({ app }: { app: WorkspaceModel }) {
   const {
-    listScrollRef, onListScroll, setDrawer, searchRef, query, isNotesSection,
-    setPage, setQuery, create, page, addQuick, addTaskToNote, busy,
+    listScrollRef, onListScroll, isNotesSection,
+    page, addQuick, addTaskToNote, busy,
     doneTasks, editTask, inlineTaskDraft, notesById, openNote, openTasks,
     quick, renderTask, rescheduleAllOverdue, run, setEditor,
     setInlineTaskDraft, setQuick, setShowDoneTasks, setShowImportChecklists,
@@ -28,50 +27,6 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
 
   return (
           <div className="page-scroll" ref={listScrollRef} onScroll={onListScroll}>
-            <header className="topbar">
-              <button
-                type="button"
-                className="mobile-only"
-                onClick={() => setDrawer(true)}
-                aria-label="Меню"
-              >
-                <Menu size={20} />
-              </button>
-
-              <div className="topbar-search">
-                <Search size={15} />
-                <input
-                  ref={searchRef}
-                  value={query}
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder="Фильтр списка…"
-                  onChange={e => {
-                    if (!isNotesSection) setPage("cards")
-                    setQuery(e.target.value)
-                  }}
-                />
-                {query ? (
-                  <button onClick={() => setQuery("")} aria-label="Очистить">
-                    <X size={14} />
-                  </button>
-                ) : (
-                  <kbd className="desktop-only" title="Нажмите / для фильтра списка">/</kbd>
-                )}
-              </div>
-
-              <div className="spacer" />
-
-              <button
-                type="button"
-                className="primary desktop-only"
-                onClick={create}
-              >
-                <Plus size={16} />
-                Заметка
-              </button>
-            </header>
-
             <div className={"page-body" + (isNotesSection && page !== "links" && page !== "feed" ? " page-body-wide" : "")}>
               <StatusBanners app={app} />
 

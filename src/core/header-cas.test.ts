@@ -11,10 +11,10 @@ import { expect, it, vi } from "vitest"
 // @ts-ignore
 import worker from "../../worker/index.js"
 import { connectCloud, putObject } from "./cloud-client"
-import { rekeyEnvelope } from "./crypto"
+import { headerMatchesKey, rekeyEnvelope, rotateVaultKey } from "./crypto"
 import {
   createV2, loadHeader, loadHeaderWithDigest, openV2, updateHeaderV2,
-  HEADER_CHANGED_MESSAGE
+  resolveHeaderDigest, HEADER_CHANGED_MESSAGE
 } from "./vault-v2"
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite")
@@ -110,4 +110,32 @@ it("обычная смена пароля проходит и обновляе�
   const reopened = await openV2(
     loaded!.header, next, false, undefined, undefined, loaded!.digest)
   expect(reopened.headerDigest).toBe(loaded!.digest)
+}, 60000)
+
+it("1.0.9: заголовок после смены пароля подходит ключу сессии, после ротации — нет", async () => {
+  await harness()
+  const password = "пароль-сверки-12345"
+  const { session } = await createV2(password)
+  const { envelope } = await rekeyEnvelope(
+    session.envelope, password, password + "-новый")
+  const updated = await updateHeaderV2(session, envelope)
+  // Смена пароля: ключ тот же, доверенное устройство тихо примет
+  // новые обёртки при опросе головы.
+  expect(await headerMatchesKey(updated.envelope, session.key)).toBe(true)
+  // Полная ротация: ключ другой, сессию надо переоткрывать.
+  const rotated = await rotateVaultKey(
+    updated.envelope, password + "-новый", password + "-третий",
+    session.vault)
+  expect(await headerMatchesKey(rotated.session.envelope, session.key))
+    .toBe(false)
+}, 60000)
+
+it("1.0.9: resolveHeaderDigest останавливает ротацию устаревшей сессии", async () => {
+  await harness()
+  const password = "пароль-ротации-12345"
+  const { session } = await createV2(password)
+  await otherDeviceChangesHeader()
+  const snapshotSession = { ...session, headerDigest: undefined }
+  await expect(resolveHeaderDigest(snapshotSession))
+    .rejects.toThrow(HEADER_CHANGED_MESSAGE)
 }, 60000)

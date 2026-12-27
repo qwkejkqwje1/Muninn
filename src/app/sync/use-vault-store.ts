@@ -1,7 +1,7 @@
 import { useState, useRef } from "react"
 import type { SyncInfo } from "../../components/CloudIndicator"
 import { getHead2, registerDevice, publishHead, CloudError, listDevices } from "../../core/cloud-client"
-import type { Session } from "../../core/crypto"
+import { headerMatchesKey, type Session } from "../../core/crypto"
 import { deviceIdentity, shouldRegisterDevice, markDeviceRegistered } from "../../core/devices"
 import { logDiag } from "../../core/diag-log"
 import { saveFastSnapshot } from "../../core/fast-cache"
@@ -16,7 +16,9 @@ import { savePendingDelta, clearPending } from "../../core/queue"
 import { backgroundPaused } from "../../core/quota"
 import { reconcile } from "../../core/reconcile"
 import { markTasks } from "../../core/tasks"
-import { type RemoteState, loadRemoteState, persistV2 } from "../../core/vault-v2"
+import {
+  type RemoteState, loadRemoteState, persistV2, loadHeaderWithDigest
+} from "../../core/vault-v2"
 import { createWriteQueue } from "../../core/write-queue"
 import { useWidgetPublisher } from "./use-widget-publisher"
 
@@ -84,6 +86,40 @@ export function useVaultStore(initial: Session, trusted: boolean) {
         return
       }
       throw error
+    }
+    // 1.0.9: смена пароля на другом устройстве не двигает
+    // generation, поэтому заголовок сверяем отдельно по хэшу из
+    // головы. Ключ тот же — тихо принимаем новые обёртки и хэш в
+    // сессию и снимок; ключ другой (полная ротация) — не подменяем
+    // хэш, а просим войти заново.
+    if (head.headerSha256 &&
+        head.headerSha256 !== sessionRef.current.headerDigest) {
+      const loaded = await loadHeaderWithDigest().catch(() => null)
+      const cur0 = sessionRef.current
+      if (loaded && loaded.digest !== cur0.headerDigest) {
+        if (loaded.header.vaultId === cur0.envelope.vaultId &&
+            await headerMatchesKey(loaded.header, cur0.key)) {
+          const next: Session = {
+            ...cur0,
+            envelope: {
+              ...loaded.header, revision: cur0.envelope.revision
+            },
+            headerDigest: loaded.digest
+          }
+          setLocalSession(next)
+          logDiag("info", "Заголовок обновлён с другого устройства")
+          if (trusted && next.v2) {
+            void saveFastSnapshot(next.key, {
+              header: next.envelope, headerDigest: next.headerDigest,
+              vault: next.vault, v2: next.v2, savedAt: Date.now()
+            })
+          }
+        } else {
+          setError("Ключ хранилища сменили на другом устройстве. " +
+            "Выйдите и войдите заново с новым паролем.")
+          return
+        }
+      }
     }
     const cur = sessionRef.current
     if (busyNow() || !head.exists || !head.generation ||

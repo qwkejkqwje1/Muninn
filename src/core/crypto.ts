@@ -751,3 +751,19 @@ export async function sealHeader(
       context(envelope.vaultId, "data:" + envelope.revision))
   }
 }
+
+// 1.0.9: заголовок от того же ключа хранилища? dataBox каждый раз
+// перепечатывается со случайным IV, сравнивать байты нельзя, а
+// расшифровка ключом сессии отличает смену пароля (ключ тот же)
+// от полной ротации (ключ другой, сессию надо переоткрывать).
+export async function headerMatchesKey(
+  envelope: Envelope, key: CryptoKey
+): Promise<boolean> {
+  try {
+    await unseal(key, envelope.dataBox,
+      context(envelope.vaultId, "data:" + envelope.revision))
+    return true
+  } catch {
+    return false
+  }
+}
