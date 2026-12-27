@@ -317,7 +317,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                         renderItem={renderCard}
                       />
                     ) : (
-                      {emptyState}
+                      emptyState
                     )
                   ) : (
                     <>
@@ -358,7 +358,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                             cacheScope={viewMode}
                           />
                         ) : (
-                          {emptyState}
+                          emptyState
                         )
                       })()}
                     </>
