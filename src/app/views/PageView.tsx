@@ -21,7 +21,8 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
     cloudStats, size, imagesCount, imagesBytes, trashBytes, dataTask,
     makeBackup, verifyVault, makeExport, change, importFolderCount,
     emptyNoteCount, cleanImportFolders, trashEmptyNotes, reportGarbage, collectGarbage,
-    cleanupMessage, syncInfo, session, enableSealedInbox, pullInbox,
+    cleanupMessage, autoGcEnabled, setAutoGcEnabled, syncInfo, session,
+    enableSealedInbox, pullInbox,
     connectWidget, disableWidget, performRekey
   } = app
 
@@ -171,6 +172,8 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
                   reportGarbage={reportGarbage}
                   collectGarbage={collectGarbage}
                   cleanupMessage={cleanupMessage}
+                  autoGcEnabled={autoGcEnabled}
+                  setAutoGcEnabled={setAutoGcEnabled}
                   syncInfo={syncInfo}
                   revision={session.envelope.revision}
                   kdf={session.envelope.kdf}

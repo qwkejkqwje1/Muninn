@@ -10,6 +10,9 @@ import { clearFastSnapshot, saveFastSnapshot } from "../core/fast-cache"
 import type { Vault } from "../core/models"
 import { findOrphans } from "../core/orphans"
 import { buildGcReport, type GcReport } from "../core/gc-report"
+import {
+  autoGcDue, autoGcPlan, type AutoGcState
+} from "../core/auto-gc"
 import { logDiag } from "../core/diag-log"
 import { backup, backupChunkedZip, exportObsidian } from "../core/portable"
 import { markBackupDownloaded } from "../core/backup-reminder"
@@ -45,6 +48,17 @@ export function useMaintenance({
 
   const [cleanupMessage, setCleanupMessage] = useState("")
   const [dataTask, setDataTask] = useState("")
+  // 1.0.8: авто-чистка мусора старше недели, по умолчанию включена,
+  // выключается в Настройки → Данные и облако. Настройка устройства.
+  const [autoGcEnabled, setAutoGcEnabledState] = useState(
+    () => localStorage.getItem("muninn.autoGc") !== "0")
+  const autoGcEnabledRef = useRef(autoGcEnabled)
+  autoGcEnabledRef.current = autoGcEnabled
+  const autoGcRunningRef = useRef(false)
+  function setAutoGcEnabled(value: boolean) {
+    localStorage.setItem("muninn.autoGc", value ? "1" : "0")
+    setAutoGcEnabledState(value)
+  }
 
   const { imagesBytes, size, imagesCount, trashBytes } = useMemo(() => {
     let imgB = 0
@@ -240,6 +254,135 @@ export function useMaintenance({
     }
   }
 
+  // Удаление пачками по 10 (лимит подзапросов воркера), три пачки
+  // параллельно: у каждого вызова свой бюджет. Смена generation
+  // останавливает проход, уже удалённое не откатывается.
+  async function deleteBatches(
+    ids: string[], generation: number,
+    onProgress: (done: number, deleted: number) => void,
+    shouldStop: () => boolean = () => false
+  ) {
+    const BATCH = 10
+    const batches: string[][] = []
+    for (let i = 0; i < ids.length; i += BATCH)
+      batches.push(ids.slice(i, i + BATCH))
+    let next = 0
+    let done = 0
+    let deleted = 0
+    let skipped = 0
+    let failed = 0
+    let freedBytes = 0
+    let generationChanged = false
+    let stopped = false
+    const worker = async () => {
+      while (next < batches.length) {
+        if (generationChanged) return
+        if (shouldStop()) { stopped = true; return }
+        const batch = batches[next++]
+        try {
+          const result = await cleanupObjects(batch, generation)
+          deleted += result.deleted
+          skipped += result.skipped
+          failed += result.failed ?? 0
+          freedBytes += result.freedBytes
+        } catch (e) {
+          if (e instanceof CloudError && e.code === "REVISION_CONFLICT") {
+            generationChanged = true
+            return
+          }
+          throw e
+        }
+        done += batch.length
+        onProgress(done, deleted)
+      }
+    }
+    await Promise.all([worker(), worker(), worker()])
+    return { deleted, skipped, failed, freedBytes, generationChanged,
+      stopped, done }
+  }
+
+  // 1.0.8: фоновая авто-чистка. Только давно осиротевшие объекты,
+  // только при тихой синхронизации и совпадающей голове; живые,
+  // история и свежие недоступны по плану отчёта. Ошибки не пугают
+  // баннером: запись в журнал и строка в настройках.
+  async function tryAutoGc() {
+    if (!autoGcEnabledRef.current || autoGcRunningRef.current) return
+    const current = sessionRef.current
+    if (!current.v2?.manifestId || current.v2.damaged?.length) return
+    if (writing.current || pendingRef.current || conflictRef.current)
+      return
+    let state: AutoGcState = { lastAttemptAt: 0, lastFinishedAt: 0 }
+    try {
+      state = { ...state,
+        ...JSON.parse(localStorage.getItem("muninn.autoGcState") || "{}") }
+    } catch { /* битое состояние — считаем, что прохода не было */ }
+    const now = Date.now()
+    if (!autoGcDue(state, now)) return
+    autoGcRunningRef.current = true
+    const saveState = (patch: Partial<AutoGcState>) => {
+      state = { ...state, ...patch }
+      localStorage.setItem("muninn.autoGcState", JSON.stringify(state))
+    }
+    saveState({ lastAttemptAt: now })
+    try {
+      const { objects } = await listObjects()
+      const head = await getHead2()
+      if (head.generation !== current.v2.generation) return
+      const report = buildGcReport(current.v2, current.vault, objects)
+      if (report.missing.length) {
+        logDiag("error", "Авто-чистка остановлена: нужных объектов нет " +
+          "в облаке: " + report.missing.length)
+        setCleanupMessage("Авто-чистка не запущена: нужных объектов нет " +
+          "в облаке (" + report.missing.length + "). Сделайте экспорт и " +
+          "«Проверить копию».")
+        saveState({ lastFinishedAt: Date.now() })
+        return
+      }
+      const plan = autoGcPlan(report, Date.now())
+      if (!plan.worthIt) {
+        saveState({ lastFinishedAt: Date.now() })
+        return
+      }
+      logDiag("info", "Авто-чистка: кандидатов старше недели " +
+        plan.total.count + ", " + formatBytes(plan.total.bytes))
+      let lastShown = 0
+      const result = await deleteBatches(
+        plan.ids, current.v2.generation,
+        done => {
+          if (Date.now() - lastShown < 2000) return
+          lastShown = Date.now()
+          setCleanupMessage("Авто-чистка мусора: " + done + " / " +
+            plan.ids.length + "…")
+        },
+        () => !autoGcEnabledRef.current)
+      logDiag("info", "Авто-чистка: удалено " + result.deleted +
+        ", освобождено " + formatBytes(result.freedBytes) +
+        (result.failed ? ", не удалось " + result.failed : "") +
+        (result.generationChanged ? ", остановлена сменой хранилища" : "") +
+        (result.stopped ? ", выключена пользователем" : ""))
+      if (result.deleted) {
+        setCleanupMessage("Авто-чистка мусора: удалено объектов " +
+          result.deleted + ", освобождено " +
+          formatBytes(result.freedBytes) + ".")
+        getStorageStats().then(setCloudStats).catch(() => {})
+      }
+      if (!result.generationChanged && !result.stopped && !result.failed)
+        saveState({ lastFinishedAt: Date.now() })
+    } catch (error) {
+      logDiag("error", "Авто-чистка: " + (error as Error).message)
+    } finally {
+      autoGcRunningRef.current = false
+    }
+  }
+
+  useEffect(() => {
+    const first = setTimeout(() => void tryAutoGc(), 20_000)
+    const timer = setInterval(() => void tryAutoGc(), 60_000)
+    return () => { clearTimeout(first); clearInterval(timer) }
+    // tryAutoGc читает всё из ref-ов, подписка одна на монтирование.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   async function collectGarbage() {
     if (!sessionRef.current.v2?.manifestId) {
       setError("Нет активного облачного манифеста.")
@@ -250,10 +393,8 @@ export function useMaintenance({
     setError("")
     setCleanupMessage("Считаю объекты в облаке…")
 
-    // Пачка маленькая: бесплатный воркер даёт 50 подзапросов на
-    // вызов, объект — это DELETE в KV и Koofr. Пачки по 500
-    // падали на сервере в 500, и мусор не удалялся вообще.
-    const BATCH = 10
+    // Пачки по 10 в deleteBatches: бесплатный воркер даёт 50
+    // подзапросов на вызов, объект — это DELETE в KV и Koofr.
     let deleted = 0
     let skipped = 0
     let failed = 0
@@ -301,31 +442,16 @@ export function useMaintenance({
           confirmed = true
         }
 
-        let generationChanged = false
-        for (let i = 0; i < plan.deleteIds.length; i += BATCH) {
-          try {
-            const result = await cleanupObjects(
-              plan.deleteIds.slice(i, i + BATCH),
-              current.v2.generation
-            )
-            deleted += result.deleted
-            skipped += result.skipped
-            failed += result.failed ?? 0
-            freedBytes += result.freedBytes
-          } catch (e) {
-            if (e instanceof CloudError &&
-                e.code === "REVISION_CONFLICT") {
-              generationChanged = true
-              break
-            }
-            throw e
-          }
-          setCleanupMessage(
-            "Удаляю мусор: " + deleted + " удалено, " +
-            Math.min(i + BATCH, plan.deleteIds.length) +
-            " / " + plan.deleteIds.length + " в этой волне…"
-          )
-        }
+        const result = await deleteBatches(
+          plan.deleteIds, current.v2.generation,
+          (done, waveDeleted) => setCleanupMessage(
+            "Удаляю мусор: " + (deleted + waveDeleted) + " удалено, " +
+            done + " / " + plan.deleteIds.length + " в этой волне…"))
+        deleted += result.deleted
+        skipped += result.skipped
+        failed += result.failed
+        freedBytes += result.freedBytes
+        const generationChanged = result.generationChanged
 
         if (!generationChanged) {
           setCleanupMessage(
@@ -480,6 +606,8 @@ export function useMaintenance({
     performRekey,
     reportGarbage,
     collectGarbage,
+    autoGcEnabled,
+    setAutoGcEnabled,
     verifyVault,
     makeBackup,
     makeExport

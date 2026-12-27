@@ -509,6 +509,7 @@ progress {
 .rail-cloud-row {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   font-variant-numeric: tabular-nums;
 }
 .rail-cloud-track {
@@ -2002,6 +2003,7 @@ progress {
   border-bottom: 1px solid var(--border);
 }
 .setting:last-child { border-bottom: none; }
+.setting small { display: block; color: var(--muted); margin-top: 2px; max-width: 560px; }
 
 .stats-inline {
   display: flex;
@@ -2993,25 +2995,38 @@ progress {
 .saved-searches span { display: inline-flex; border: 1px solid var(--border); border-radius: 14px; }
 .saved-searches button { padding: 3px 9px; font-size: var(--fs-label); }
 
-/* Свёрнутая панель: только значки. */
-.rail { transition: width .18s ease; }
+/* Свёрнутая панель: только значки. При наведении мыши разворачивается
+   поверх содержимого, как шторка Google Keep: в потоке остаётся
+   полоса 62px (отрицательный margin), содержимое не прыгает. */
+@media (min-width: 901px) {
+  .rail.is-mini.is-hover-open {
+    width: var(--rail-w);
+    min-width: var(--rail-w);
+    margin-right: calc(62px - var(--rail-w));
+    position: relative;
+    z-index: 40;
+    box-shadow: 12px 0 32px rgba(0, 0, 0, .35);
+    overflow-x: hidden;
+  }
+}
+.rail { transition: width .18s ease, margin-right .18s ease; }
 .rail-collapse { padding: 2px 8px; }
 .folder-twist { padding: 0 3px; }
 [data-card]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (min-width: 901px) {
-  .rail.is-mini { width: 62px; min-width: 62px; overflow-x: hidden; }
-  .rail.is-mini .rail-top { flex-direction: column; gap: 6px; }
-  .rail.is-mini .rail-brand strong, .rail.is-mini .rail-section, .rail.is-mini .rail-count,
-  .rail.is-mini .folder-count, .rail.is-mini .folder-more, .rail.is-mini .folder-twist,
-  .rail.is-mini .folder-name span, .rail.is-mini .rail-icon-bar + * { display: none; }
-  .rail.is-mini .rail-nav button, .rail.is-mini .rail-search-btn { font-size: 0; justify-content: center; }
-  .rail.is-mini .folder-row { padding-inline-start: 0 !important; justify-content: center; }
-  .rail.is-mini .rail-footer, .rail.is-mini .rail-icon-bar { flex-direction: column; }
-  .rail.is-mini > :not(.rail-top, .rail-nav, .rail-search-btn, .rail-folders, .rail-footer) { display: none; }
+  .rail.is-mini:not(.is-hover-open) { width: 62px; min-width: 62px; overflow-x: hidden; }
+  .rail.is-mini:not(.is-hover-open) .rail-top { flex-direction: column; gap: 6px; }
+  .rail.is-mini:not(.is-hover-open) .rail-brand strong, .rail.is-mini:not(.is-hover-open) .rail-section, .rail.is-mini:not(.is-hover-open) .rail-count,
+  .rail.is-mini:not(.is-hover-open) .folder-count, .rail.is-mini:not(.is-hover-open) .folder-more, .rail.is-mini:not(.is-hover-open) .folder-twist,
+  .rail.is-mini:not(.is-hover-open) .folder-name span, .rail.is-mini:not(.is-hover-open) .rail-icon-bar + * { display: none; }
+  .rail.is-mini:not(.is-hover-open) .rail-nav button, .rail.is-mini:not(.is-hover-open) .rail-search-btn { font-size: 0; justify-content: center; }
+  .rail.is-mini:not(.is-hover-open) .folder-row { padding-inline-start: 0 !important; justify-content: center; }
+  .rail.is-mini:not(.is-hover-open) .rail-footer, .rail.is-mini:not(.is-hover-open) .rail-icon-bar { flex-direction: column; }
+  .rail.is-mini:not(.is-hover-open) > :not(.rail-top, .rail-nav, .rail-search-btn, .rail-folders, .rail-footer) { display: none; }
 }
 @media (min-width: 901px) {
-  .rail.is-mini .rail-cloud-btn { display: none; }
-  .rail.is-mini .rail-footer-row { flex-direction: column; }
+  .rail.is-mini:not(.is-hover-open) .rail-cloud-btn { display: none; }
+  .rail.is-mini:not(.is-hover-open) .rail-footer-row { flex-direction: column; }
 }
 
 .card { touch-action: pan-y; }
@@ -3042,14 +3057,14 @@ progress {
 .icon-picker button { padding: 5px 0; border-radius: 6px; }
 .icon-picker button:hover { background: var(--active); }
 @media (min-width: 901px) {
-  .rail.is-mini > .section-list { display: flex; }
-  .rail.is-mini .section-row { padding-inline-start: 0 !important; justify-content: center; }
-  .rail.is-mini .section-row-btn, .rail.is-mini .section-row > button:first-child { justify-content: center; }
-  .rail.is-mini .section-row-name, .rail.is-mini .section-row .rail-count, .rail.is-mini .section-pin-btn,
-  .rail.is-mini .section-sort-row, .rail.is-mini .icon-picker, .rail.is-mini .rail-footer-row,
-  .rail.is-mini .rail-search-btn kbd { display: none; }
-  .rail.is-mini .rail-search-btn { padding-inline: 0; }
-  .rail.is-mini .rail-search-btn span { font-size: 0; }
+  .rail.is-mini:not(.is-hover-open) > .section-list { display: flex; }
+  .rail.is-mini:not(.is-hover-open) .section-row { padding-inline-start: 0 !important; justify-content: center; }
+  .rail.is-mini:not(.is-hover-open) .section-row-btn, .rail.is-mini:not(.is-hover-open) .section-row > button:first-child { justify-content: center; }
+  .rail.is-mini:not(.is-hover-open) .section-row-name, .rail.is-mini:not(.is-hover-open) .section-row .rail-count, .rail.is-mini:not(.is-hover-open) .section-pin-btn,
+  .rail.is-mini:not(.is-hover-open) .section-sort-row, .rail.is-mini:not(.is-hover-open) .icon-picker, .rail.is-mini:not(.is-hover-open) .rail-footer-row,
+  .rail.is-mini:not(.is-hover-open) .rail-search-btn kbd { display: none; }
+  .rail.is-mini:not(.is-hover-open) .rail-search-btn { padding-inline: 0; }
+  .rail.is-mini:not(.is-hover-open) .rail-search-btn span { font-size: 0; }
 }
 .conflict-body { position: relative; max-height: 240px; overflow: auto; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .conflict-body .is-diff { background: color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 3px; }

@@ -9,6 +9,7 @@ import { noteTitle } from "../core/models"
 import CloudIndicator from "./CloudIndicator"
 import { formatBytes } from "../core/storage-usage"
 import RavenLogo from "./RavenLogo"
+import { useEffect, useRef, useState } from "react"
 
 // Вынесено из App.tsx без изменения поведения. Типы props уточнить.
 export function SidebarRail({
@@ -50,12 +51,36 @@ export function SidebarRail({
 }: any) {
   // «Входящие» уже стоят первой строкой «Разделов»; в дереве папок
   // оставляем их, только если внутри есть подпапки.
+  // 1.0.8: свёрнутая (откреплённая) панель — как в Google Keep:
+  // наведение мыши разворачивает её поверх содержимого, увод мыши
+  // сворачивает обратно в полосу значков. Кнопка закрепляет.
+  const [hoverOpen, setHoverOpen] = useState(false)
+  const hoverTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
+  const finePointer = () =>
+    window.matchMedia("(hover: hover) and (pointer: fine)").matches
+  const scheduleHover = (open: boolean, delay: number) => {
+    window.clearTimeout(hoverTimer.current)
+    hoverTimer.current = window.setTimeout(() => setHoverOpen(open), delay)
+  }
+
   const visibleFolders = folderTree.filter(
     (node: { path: string; children: unknown[] }) =>
       node.path !== "Входящие" || node.children.length > 0)
 
   return (
-    <aside className={"rail" + (drawer ? " is-open" : "") + (mini ? " is-mini" : "")}>
+    <aside
+      className={"rail" + (drawer ? " is-open" : "") +
+        (mini ? " is-mini" : "") +
+        (mini && hoverOpen ? " is-hover-open" : "")}
+      onMouseEnter={() => { if (mini && finePointer()) scheduleHover(true, 90) }}
+      onMouseLeave={() => scheduleHover(false, 160)}
+      onFocus={() => { if (mini) scheduleHover(true, 0) }}
+      onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node))
+          scheduleHover(false, 0)
+      }}
+    >
         <div className="rail-top">
           <div className="rail-brand">
             <RavenLogo size={30} />
@@ -64,8 +89,8 @@ export function SidebarRail({
           <button
             type="button"
             className="rail-collapse"
-            title={mini ? "Развернуть панель (Ctrl+\\)" : "Свернуть панель (Ctrl+\\)"}
-            aria-label={mini ? "Развернуть панель" : "Свернуть панель"}
+            title={mini ? "Закрепить панель (Ctrl+\\)" : "Открепить панель: будет появляться при наведении (Ctrl+\\)"}
+            aria-label={mini ? "Закрепить панель" : "Открепить панель"}
             aria-expanded={!mini}
             onClick={toggleMini}
           >

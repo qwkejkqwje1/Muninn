@@ -83,6 +83,8 @@ export interface SettingsViewProps {
   reportGarbage: () => Promise<GcReport>
   collectGarbage: () => Promise<void>
   cleanupMessage: string
+  autoGcEnabled: boolean
+  setAutoGcEnabled: (v: boolean) => void
   syncInfo: SyncInfo
   revision: number
   kdf: "PBKDF2-SHA256" | "Argon2id"
@@ -485,6 +487,22 @@ export default function SettingsView(props: SettingsViewProps) {
                 Собрать мусор в облаке
               </button>
             </div>
+            <label className="setting">
+              <span>
+                Авто-чистка мусора
+                <small>
+                  Сама удаляет из облака объекты, которые никому не нужны
+                  уже больше недели: дубли импортов, старые копии после
+                  смены ключа. Живые заметки, вложения и история версий
+                  не затрагиваются.
+                </small>
+              </span>
+              <input
+                type="checkbox"
+                checked={props.autoGcEnabled}
+                onChange={e => props.setAutoGcEnabled(e.target.checked)}
+              />
+            </label>
             {props.cleanupMessage && <p className="muted">{props.cleanupMessage}</p>}
 
             <GcReportPanel build={props.reportGarbage} />
