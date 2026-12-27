@@ -1,9 +1,10 @@
 name: E2E Muninn
 
 on:
-  push:
-    branches: [main]
+  # 1.0.6: на push в main e2e запускает deploy.yml и ждёт его
+  # перед выкладкой; здесь остаются PR и переиспользование.
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

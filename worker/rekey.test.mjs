@@ -41,6 +41,18 @@ it("rekey меняет манифест и заголовок вместе ил�
   await put(m2, "manifest", "b")
   await post("/api/v1/publish", { expectedManifestId: null, manifestId: m1, generation: 1 })
 
+  // 1.0.6: откат и повтор generation отклоняются даже при верном
+  // expectedManifestId — синхронизация не должна ломаться откатом.
+  const rollback = await post("/api/v1/publish", {
+    expectedManifestId: m1, manifestId: m2, generation: 1
+  })
+  expect(rollback.status).toBe(409)
+  const rollbackRekey = await post("/api/v1/rekey", {
+    expectedManifestId: m1, manifestId: m2, generation: 1, header: "new"
+  })
+  expect(rollbackRekey.status).toBe(409)
+  expect(await header()).toBe("old")
+
   const stale = await post("/api/v1/rekey", { expectedManifestId: m2, manifestId: m2, generation: 2, header: "new" })
   expect(stale.status).toBe(409)
   expect(await header()).toBe("old")
@@ -51,6 +63,32 @@ it("rekey меняет манифест и заголовок вместе ил�
 
   await put("header", "header", "password-changed")
   expect(await header()).toBe("password-changed")
+
+  // 1.0.6: предыдущие заголовки сохранены в историю и обратимы.
+  const history = sql.prepare(
+    "SELECT header, source FROM header_history ORDER BY id").all()
+  expect(history).toEqual([
+    { header: "old", source: "rekey" },
+    { header: "new", source: "put" }
+  ])
+
+  // 1.0.6: CAS — чужой ожидаемый хэш отклоняется, верный проходит.
+  const digest = async text => [...new Uint8Array(
+    await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(text)))]
+    .map(b => b.toString(16).padStart(2, "0")).join("")
+  const casPut = expected => call("/api/v1/objects/header", {
+    method: "PUT", body: "cas-header",
+    headers: {
+      "X-Muninn-Kind": "header",
+      "X-Muninn-Expected-Header-Sha256": expected
+    }
+  })
+  expect((await casPut(await digest("something-else"))).status).toBe(409)
+  expect(await header()).toBe("password-changed")
+  expect((await casPut("none")).status).toBe(409)
+  expect((await casPut(await digest("password-changed"))).status).toBe(201)
+  expect(await header()).toBe("cas-header")
 
   // Ротация без флага токены не трогает, с revokeAccess — отзывает
   // все устройства и виджет вместе со старым ключом.
@@ -63,6 +101,17 @@ it("rekey меняет манифест и заголовок вместе ил�
   sql.prepare("INSERT INTO widget_tokens " +
     "(token_hash, created_at, last_used, expires_at) " +
     "VALUES ('h2', ?, ?, ?)").run(now, now, now + 1e9)
+  // 1.0.6: внешний контур — публичный снимок, AI-доступ и чанки.
+  sql.prepare("INSERT INTO public_snapshots " +
+    "(id, payload, created_at, expires_at) VALUES ('pub1', '', ?, ?)")
+    .run(now, now + 1e9)
+  sql.prepare("INSERT INTO ai_grants " +
+    "(id, token_hash, payload, note_count, created_at, expires_at) " +
+    "VALUES ('ai1', 'th1', '', 1, ?, ?)").run(now, now + 1e9)
+  sql.prepare("INSERT INTO external_payload_chunks " +
+    "(kind, owner_id, idx, chunk) VALUES ('public', 'pub1', 0, 'x')").run()
+  sql.prepare("INSERT INTO external_payload_chunks " +
+    "(kind, owner_id, idx, chunk) VALUES ('ai', 'ai1', 0, 'y')").run()
   const m3 = crypto.randomUUID()
   await put(m3, "manifest", "c")
   const keep = await post("/api/v1/rekey", {
@@ -70,6 +119,10 @@ it("rekey меняет манифест и заголовок вместе ил�
   })
   expect(keep.status).toBe(200)
   expect(sql.prepare("SELECT COUNT(*) AS n FROM device_tokens").get().n)
+    .toBe(1)
+  expect(sql.prepare("SELECT COUNT(*) AS n FROM public_snapshots").get().n)
+    .toBe(1)
+  expect(sql.prepare("SELECT COUNT(*) AS n FROM ai_grants").get().n)
     .toBe(1)
   const m4 = crypto.randomUUID()
   await put(m4, "manifest", "d")
@@ -82,6 +135,30 @@ it("rekey меняет манифест и заголовок вместе ил�
     .toBe(0)
   expect(sql.prepare("SELECT COUNT(*) AS n FROM widget_tokens").get().n)
     .toBe(0)
+  // 1.0.6: revokeAccess отзывает и внешний контур целиком.
+  expect(sql.prepare("SELECT COUNT(*) AS n FROM public_snapshots").get().n)
+    .toBe(0)
+  expect(sql.prepare("SELECT COUNT(*) AS n FROM ai_grants").get().n)
+    .toBe(0)
+  expect(sql.prepare(
+    "SELECT COUNT(*) AS n FROM external_payload_chunks").get().n)
+    .toBe(0)
+
+  // 1.0.6: история заголовков обрезается до 10 последних.
+  for (let i = 0; i < 12; i++) {
+    expect((await put("header", "header", "h" + i)).status).toBe(201)
+  }
+  expect(sql.prepare(
+    "SELECT COUNT(*) AS n FROM header_history").get().n).toBe(10)
+  // Повтор тех же байтов историю не забивает.
+  await put("header", "header", "h11")
+  expect(sql.prepare(
+    "SELECT COUNT(*) AS n FROM header_history").get().n).toBe(10)
+
+  // Без таблицы 0012 перезапись заголовка не ломается.
+  sql.exec("DROP TABLE header_history")
+  expect((await put("header", "header", "after-drop")).status).toBe(201)
+  expect(await header()).toBe("after-drop")
 })
 
 it("исчерпанный лимит отдаётся понятным кодом", async () => {

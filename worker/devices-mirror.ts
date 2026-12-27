@@ -2,7 +2,7 @@
 // index.ts в 1.0.3 механически.
 import { issueDeviceToken, revokeDeviceTokens } from "./access.js"
 import { createBlobStore } from "./blobstore.js"
-import type { Bytes, Env } from "./env.js"
+import type { Access, Bytes, Env } from "./env.js"
 import {
   OBJECT_ID, UUID_PATTERN, failure, json, sha256, store
 } from "./shared.js"
@@ -81,8 +81,14 @@ export async function deleteDevice(env: Env, id: string): Promise<Response> {
 
 // Выдача токена доверенному устройству или расширению. Вызывается
 // только с полным доступом: токен нельзя получить из другого токена
-// ограниченной области.
-export async function trustDevice(request: Request, env: Env): Promise<Response> {
+// ограниченной области. 1.0.6: устройство с full-токеном не выпускает
+// full-токен другому устройству — иначе отзыв первого обходится
+// заранее выпущенным вторым. Новое доверенное устройство подключает
+// только главный ключ (access.deviceId === null); самообновление и
+// выпуск inbox-токенов (API-ключи из настроек) сохранены.
+export async function trustDevice(
+  request: Request, env: Env, access: Access
+): Promise<Response> {
   let body: { id?: unknown; name?: unknown; scope?: unknown } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
@@ -96,6 +102,10 @@ export async function trustDevice(request: Request, env: Env): Promise<Response>
     !["full", "inbox"].includes(scope)
   ) {
     return failure(400, "INVALID_DEVICE", "Проверьте имя, ID и область доступа.")
+  }
+  if (access.deviceId && scope === "full" && id !== access.deviceId) {
+    return failure(403, "SCOPE_DENIED",
+      "Новое доверенное устройство подключается главным ключом.")
   }
   const issued = await issueDeviceToken(
     env, { deviceId: id!, name: name.trim(), scope })

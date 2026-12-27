@@ -190,6 +190,13 @@ it("cleanup проверяет generation, лимит и формат id", async
   expect((await cleanup([oldId], 1)).status).toBe(409)
   expect(objects.has(oldId)).toBe(true)
 
+  // 1.0.6: без generation проверка свежести не обходится.
+  const noGeneration = await worker.fetch(request("/api/v1/cleanup", {
+    method: "POST", body: JSON.stringify({ deleteIds: [oldId] })
+  }), env())
+  expect(noGeneration.status).toBe(400)
+  expect(objects.has(oldId)).toBe(true)
+
   expect((await cleanup(Array(21).fill(oldId))).status).toBe(400)
   expect((await cleanup(["../etc/passwd"])).status).toBe(400)
   expect((await cleanup([oldId], 2, "wrong")).status).toBe(401)

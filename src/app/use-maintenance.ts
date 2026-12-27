@@ -3,7 +3,7 @@ import { alertDialog, confirmDialog } from "../components/ConfirmDialog"
 import { hydrateVault } from "../core/attachment-cache"
 import {
   type CloudStorageStats, getStorageStats, publishRekey, listObjects,
-  cleanupObjects, CloudError, getHead2
+  cleanupObjects, CloudError, disconnectCloud, getHead2
 } from "../core/cloud-client"
 import { rekeyEnvelope, rotateVaultKey, encryptVault } from "../core/crypto"
 import { clearFastSnapshot, saveFastSnapshot } from "../core/fast-cache"
@@ -12,6 +12,7 @@ import { findOrphans } from "../core/orphans"
 import { buildGcReport, type GcReport } from "../core/gc-report"
 import { logDiag } from "../core/diag-log"
 import { backup, backupChunkedZip, exportObsidian } from "../core/portable"
+import { markBackupDownloaded } from "../core/backup-reminder"
 import { clearPending } from "../core/queue"
 import { base64PayloadBytes, formatBytes } from "../core/storage-usage"
 import { clearTrust, rememberDevice } from "../core/trust"
@@ -187,7 +188,11 @@ export function useMaintenance({
     if (revokeAccess) {
       // Токен этого устройства тоже отозван: доверие сбрасываем,
       // следующий вход — с ключом сервера и мастер-паролем.
+      // disconnectCloud: иначе первый же опрос получит 401 и
+      // приложение закроется (1.0.6) до того, как пользователь
+      // успеет сохранить новый ключ восстановления.
       await clearTrust().catch(() => {})
+      disconnectCloud()
     } else if (trusted) {
       await rememberDevice(persisted)
       if (persisted.v2) {
@@ -410,6 +415,7 @@ export function useMaintenance({
           throw err
         }
       }
+      markBackupDownloaded()
     } catch (e) {
       setError(
         e instanceof Error

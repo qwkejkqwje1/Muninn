@@ -214,3 +214,45 @@ describe("Dedup не подтверждает то, чего нет (0.4)", () =
     expect((await put(env, "attachment", new Uint8Array([1, 2, 3]))).status).toBe(409)
   })
 })
+
+describe("1.0.6: kind=header не перезаписывает чужие объекты", () => {
+  const putId = (env, id, kind, body, extra = {}) => worker.fetch(
+    new Request("https://muninn.test/api/v1/objects/" + id, {
+      method: "PUT",
+      headers: authHeaders({ "X-Muninn-Kind": kind, ...extra }),
+      body
+    }), env)
+
+  it("PUT заметки с kind=header — 400, содержимое цело", async () => {
+    const env = makeEnv()
+    expect((await putId(env, ID_A, "note",
+      new Uint8Array([1, 2, 3]))).status).toBe(201)
+    const attack = await putId(env, ID_A, "header",
+      new Uint8Array([9, 9, 9]))
+    expect(attack.status).toBe(400)
+    expect((await attack.json()).code).toBe("INVALID_OBJECT")
+    const getResp = await worker.fetch(
+      new Request("https://muninn.test/api/v1/objects/" + ID_A, {
+        method: "GET", headers: authHeaders()
+      }), env)
+    expect([...new Uint8Array(await getResp.arrayBuffer())])
+      .toEqual([1, 2, 3])
+  })
+
+  it("PUT header с чужим kind — 400; легитимный header — 201", async () => {
+    const env = makeEnv()
+    expect((await putId(env, "header", "note",
+      new Uint8Array([1]))).status).toBe(400)
+    expect((await putId(env, "header", "header",
+      new Uint8Array([2]))).status).toBe(201)
+  })
+
+  it("смена kind существующего объекта без dedup — 409", async () => {
+    const env = makeEnv()
+    await putId(env, ID_A, "note", new Uint8Array([1, 2, 3]))
+    const res = await putId(env, ID_A, "attachment",
+      new Uint8Array([1, 2, 3]))
+    expect(res.status).toBe(409)
+    expect(objects.get(ID_A).kind).toBe("note")
+  })
+})

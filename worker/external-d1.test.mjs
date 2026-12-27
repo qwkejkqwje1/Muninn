@@ -41,10 +41,25 @@ async function applySql(db, sql) {
 }
 
 async function freshDb(upTo = "9999") {
+  // Miniflare 5: конфигурация воркера — workers[].config с манифестом
+  // модулей и биндингами env (старый modules/script/d1Databases убран).
   mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch: () => new Response('ok') }",
-    d1Databases: ["DB"]
+    workers: [{
+      config: {
+        name: "muninn-test",
+        compatibilityDate: "2026-01-01",
+        manifest: {
+          mainModule: "index.js",
+          modules: {
+            "index.js": {
+              type: "esm",
+              contents: "export default { fetch: () => new Response('ok') }"
+            }
+          }
+        },
+        env: { DB: { type: "d1", name: "muninn-test-db" } }
+      }
+    }]
   })
   const db = await mf.getD1Database("DB")
   const files = readdirSync(MIGRATIONS)

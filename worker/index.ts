@@ -522,12 +522,61 @@ function edgeCachePut(
   }
 }
 
+// 1.0.6: предыдущие заголовки хранилища. Перезапись header —
+// единственная разрушительная операция, доступная полному токену
+// без знания пароля: история делает её обратимой (вручную через
+// D1, API чтения нет — старые обёртки ключа по токену не отдаём).
+// Устойчиво к отсутствию таблицы 0012: история просто не пишется.
+const HEADER_HISTORY_KEEP = 10
+
+async function currentHeaderText(env: Env): Promise<string | null> {
+  try {
+    const head = await env.DB.prepare(
+      "SELECT header FROM cloud_head WHERE id = 1")
+      .first<{ header: string | null }>()
+    if (head?.header) return head.header
+  } catch { /* до миграции 0006 колонки нет */ }
+  try {
+    const bytes = await vaultGet(env, "objects/header", "header")
+    if (bytes) return new TextDecoder().decode(bytes as Uint8Array)
+  } catch { /* заголовка ещё нет */ }
+  return null
+}
+
+async function saveHeaderHistory(
+  env: Env, previous: string | null, next: string, source: string
+): Promise<void> {
+  // Легитимный заголовок < 16 КиБ (потолок rekey); мусорный
+  // большой header в историю не тащим.
+  if (!previous || previous === next || previous.length > 16384) return
+  try {
+    const digest = await sha256(new TextEncoder().encode(previous))
+    // Дедуп подряд идущих: архивация до записи при сбое оставит
+    // текущий заголовок в истории, повтор не должен её забивать.
+    await env.DB.prepare(
+      "INSERT INTO header_history (header, sha256, source, created_at) " +
+      "SELECT ?, ?, ?, ? WHERE NOT EXISTS (" +
+      "SELECT 1 FROM header_history WHERE sha256 = ? AND id = (" +
+      "SELECT MAX(id) FROM header_history))")
+      .bind(previous, digest, source, Date.now(), digest).run()
+    await env.DB.prepare(
+      "DELETE FROM header_history WHERE id NOT IN (" +
+      "SELECT id FROM header_history ORDER BY id DESC LIMIT ?)")
+      .bind(HEADER_HISTORY_KEEP).run()
+  } catch { /* нет таблицы 0012 — перезапись не ломаем */ }
+}
+
 async function putObject(
   request: Request, env: Env, id: string,
   ctx?: ExecutionContext | null
 ): Promise<Response> {
   const kind = request.headers.get("X-Muninn-Kind") || ""
   if (!OBJECT_ID.test(id) || !KINDS.includes(kind))
+    return failure(400, "INVALID_OBJECT", "Некорректный объект.")
+  // 1.0.6: заголовок — только объект header, и наоборот. Иначе любой
+  // объект перезаписывался мусором под видом заголовка в обход
+  // защиты от конфликта ниже.
+  if ((id === "header") !== (kind === "header"))
     return failure(400, "INVALID_OBJECT", "Некорректный объект.")
   let bytes: Uint8Array
   try { bytes = await readLimitedBody(request) }
@@ -540,6 +589,35 @@ async function putObject(
   ).bind(id).first<{
     content_sha256: string; kind: string; encrypted_size: number
   }>()
+  // 1.0.6: тип существующего объекта не меняется перезаписью,
+  // независимо от dedup.
+  if (existing && existing.kind !== kind) {
+    return failure(409, "OBJECT_CONFLICT",
+      "Объект уже существует с другим типом.")
+  }
+  // 1.0.6: CAS заголовка. Клиент, перезаписывающий header при смене
+  // пароля/восстановлении, присылает хэш заголовка, который видел;
+  // расхождение — кто-то успел сменить заголовок, перезапись
+  // отклоняется. Без заголовка запроса поведение прежнее (старые
+  // клиенты), но предыдущая версия всё равно уйдёт в историю ниже.
+  let previousHeader: string | null = null
+  if (kind === "header") {
+    previousHeader = await currentHeaderText(env)
+    const expected = request.headers.get(
+      "X-Muninn-Expected-Header-Sha256")
+    if (expected !== null) {
+      if (expected !== "none" && !/^[0-9a-f]{64}$/.test(expected)) {
+        return failure(400, "INVALID_OBJECT", "Некорректный объект.")
+      }
+      const currentDigest = previousHeader
+        ? await sha256(new TextEncoder().encode(previousHeader))
+        : "none"
+      if (expected !== currentDigest) {
+        return failure(409, "OBJECT_CONFLICT",
+          "Заголовок хранилища изменён на другом устройстве.")
+      }
+    }
+  }
   // Запись в реестре есть, а объекта нет или он другого размера
   // (записан прежним клиентом): принимаем заново.
   let stale = false
@@ -579,6 +657,13 @@ async function putObject(
     }
   }
   if (!existing || stale || kind === "header") {
+    if (kind === "header") {
+      // Архивируем ДО перезаписи: сбой между записью и архивацией
+      // не должен терять предыдущий заголовок. При сбое записи в
+      // истории останется дубль текущего — дедуп его поглотит.
+      await saveHeaderHistory(
+        env, previousHeader, new TextDecoder().decode(bytes), "put")
+    }
     try {
       await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
     } catch (error) {
@@ -597,10 +682,11 @@ async function putObject(
         created_at = excluded.created_at`)
       .bind(id, kind, bytes.byteLength, checksum, Date.now()).run()
     if (kind === "header") {
+      const nextHeader = new TextDecoder().decode(bytes)
       // До миграции 0006 колонки нет: заголовок живёт только в KV.
       try {
         await env.DB.prepare("UPDATE cloud_head SET header = ? WHERE id = 1")
-          .bind(new TextDecoder().decode(bytes)).run()
+          .bind(nextHeader).run()
       } catch {}
     }
     if (kind !== "header") {
@@ -797,12 +883,15 @@ async function publishHead(
   ).bind(manifestId).first()
   if (!manifest) return failure(400, "MANIFEST_MISSING", "Манифест не загружен.")
   const now = Date.now()
+  // 1.0.6: предыдущий заголовок — в историю после успешной ротации.
+  const previousHeader = rekey ? await currentHeaderText(env) : null
   let result: D1Result
   if (rekey) {
     result = await env.DB.prepare(`UPDATE cloud_head
       SET manifest_id = ?, generation = ?, saved_at = ?, header = ?
-      WHERE id = 1 AND manifest_id = ?`)
-      .bind(manifestId, generation, now, header, expectedManifestId).run()
+      WHERE id = 1 AND manifest_id = ? AND generation < ?`)
+      .bind(manifestId, generation, now, header, expectedManifestId,
+        generation).run()
   } else if (expectedManifestId === null) {
     result = await env.DB.prepare(`INSERT INTO cloud_head
       (id, manifest_id, generation, saved_at) VALUES (1, ?, ?, ?)
@@ -810,11 +899,14 @@ async function publishHead(
   } else {
     result = await env.DB.prepare(`UPDATE cloud_head
       SET manifest_id = ?, generation = ?, saved_at = ?
-      WHERE id = 1 AND manifest_id = ?`)
-      .bind(manifestId, generation, now, expectedManifestId).run()
+      WHERE id = 1 AND manifest_id = ? AND generation < ?`)
+      .bind(manifestId, generation, now, expectedManifestId, generation).run()
   }
   if (result.meta.changes !== 1)
     return failure(409, "REVISION_CONFLICT", "Хранилище изменено на другом устройстве.")
+  if (rekey) {
+    await saveHeaderHistory(env, previousHeader, header!, "rekey")
+  }
   if (rekey && revokeAccess === true) {
     // Ротация из-за подозрения на взлом: старые токены устройств
     // и виджета умирают вместе со старым ключом. Главный ключ
@@ -822,6 +914,15 @@ async function publishHead(
     await env.DB.prepare("DELETE FROM device_tokens").run()
       .catch(() => {})
     await revokeWidgetToken(env).catch(() => {})
+    // 1.0.6: внешний контур отзывается целиком — публичные снимки
+    // и AI-доступы не должны переживать ротацию из-за взлома.
+    // catch: старая схема без таблиц ротацию не ломает.
+    await env.DB.prepare("DELETE FROM external_payload_chunks").run()
+      .catch(() => {})
+    await env.DB.prepare("DELETE FROM public_snapshots").run()
+      .catch(() => {})
+    await env.DB.prepare("DELETE FROM ai_grants").run()
+      .catch(() => {})
   }
   if (!rekey) await pruneManifests(env, manifestId!)
   notifySignal(env, ctx, generation!)
@@ -874,8 +975,9 @@ async function cleanupObjects(request: Request, env: Env): Promise<Response> {
     !Array.isArray(deleteIds) ||
     deleteIds.length > 20 ||
     !deleteIds.every(id => id === "header" || UUID_PATTERN.test(id)) ||
-    (generation !== undefined &&
-      (!Number.isSafeInteger(generation) || generation < 1))
+    // 1.0.6: generation обязателен — без него проверка свежести
+    // плана обходилась простым пропуском поля.
+    !Number.isSafeInteger(generation) || (generation as number) < 1
   ) {
     return failure(400, "INVALID_CLEANUP", "Некорректный список объектов.")
   }
@@ -884,7 +986,7 @@ async function cleanupObjects(request: Request, env: Env): Promise<Response> {
     "SELECT manifest_id, generation FROM cloud_head WHERE id = 1"
   ).first<{ manifest_id: string; generation: number }>()
 
-  if (generation !== undefined && generation !== head?.generation) {
+  if (generation !== head?.generation) {
     return failure(
       409,
       "REVISION_CONFLICT",
@@ -1113,7 +1215,7 @@ async function api(
     return ackInboxItems(request, env)
 
   if (url.pathname === "/api/v1/devices/trust" && request.method === "POST")
-    return trustDevice(request, env)
+    return trustDevice(request, env, access)
 
   if (
     url.pathname === "/api/v1/head" &&

@@ -2,7 +2,9 @@ import { clearLinkPreviews } from "./core/link-preview"
 import { useState, useEffect } from "react"
 import { deferred } from "./components/lazy"
 import Unlock from "./components/Unlock"
-import { CloudError, deleteDevice } from "./core/cloud-client"
+import {
+  CloudError, deleteDevice, disconnectCloud, onAccessRevoked
+} from "./core/cloud-client"
 import type { Session, Envelope } from "./core/crypto"
 import { deviceIdentity as thisDevice } from "./core/devices"
 import { loadFastSnapshot, saveFastSnapshot, clearFastSnapshot } from "./core/fast-cache"
@@ -106,6 +108,26 @@ export default function App() {
       cancelled = true
     }
   }, [])
+
+  // 1.0.6: отзыв устройства закрывает уже открытое приложение,
+  // а не только останавливает синхронизацию. Подписка только при
+  // открытой сессии: 401 главного ключа на экране входа и сетевые
+  // сбои сюда не попадают. Зашифрованную очередь правок не трогаем:
+  // после повторного входа она применится или уйдёт в карантин.
+  useEffect(() => {
+    if (!session) return
+    let closing = false
+    return onAccessRevoked(() => {
+      if (closing) return
+      closing = true
+      document.documentElement.style.visibility = "hidden"
+      disconnectCloud()
+      void Promise.allSettled([
+        clearTrust(), clearFastSnapshot(),
+        clearObjectCache(), clearLinkPreviews()
+      ]).finally(() => location.reload())
+    })
+  }, [session])
 
   if (fatal) {
     return <main className="gate">{fatal}</main>

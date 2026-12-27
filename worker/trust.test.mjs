@@ -142,6 +142,30 @@ describe("доверенные устройства", () => {
     expect(r.status).toBe(200)
   })
 
+  it("1.0.6: full-токен не выпускает full-токен другому устройству", async () => {
+    const device = await trust()
+    const other = "44444444-4444-4444-8444-444444444444"
+    // Обход отзыва: заранее выпущенный второй токен запрещён.
+    const denied = await call("/api/v1/devices/trust", {
+      method: "POST",
+      body: JSON.stringify({ id: other, name: "Второе", scope: "full" })
+    }, device.body.token)
+    expect(denied.status).toBe(403)
+    expect((await denied.json()).code).toBe("SCOPE_DENIED")
+    // Самообновление тем же устройством разрешено.
+    const self = await call("/api/v1/devices/trust", {
+      method: "POST",
+      body: JSON.stringify({ id: DEVICE, name: "Телефон", scope: "full" })
+    }, device.body.token)
+    expect(self.status).toBe(200)
+    // Главный ключ подключает новое устройство.
+    const byMaster = await call("/api/v1/devices/trust", {
+      method: "POST",
+      body: JSON.stringify({ id: other, name: "Второе", scope: "full" })
+    })
+    expect(byMaster.status).toBe(200)
+  })
+
   it("мусорные токены и неверные данные отклоняются", async () => {
     expect((await call("/api/v1/head2", {}, "mdt_" + "a".repeat(43))).status).toBe(401)
     expect((await call("/api/v1/head2", {}, "x".repeat(300))).status).toBe(401)

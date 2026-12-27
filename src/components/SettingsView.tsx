@@ -1,4 +1,5 @@
 import { APP_VERSION } from "../core/version"
+import { backupReminderText } from "../core/backup-reminder"
 import { setLinkPreviews, useLinkPreviewsEnabled } from "../core/link-preview"
 import { ocrEnabled, setOcrEnabled } from "../core/ocr"
 import {
@@ -18,7 +19,10 @@ import {
 } from "lucide-react"
 import { pageSchema, type Note, type StartPage } from "../core/models"
 import { formatBytes } from "../core/storage-usage"
-import { deleteDevice, type CloudStorageStats } from "../core/cloud-client"
+import {
+  deleteDevice, disconnectCloud, type CloudStorageStats
+} from "../core/cloud-client"
+import { confirmDialog } from "./ConfirmDialog"
 import { deviceIdentity as thisDevice } from "../core/devices"
 import { clearTrust } from "../core/trust"
 import { StorageMeter } from "./StorageMeter"
@@ -133,6 +137,18 @@ export default function SettingsView(props: SettingsViewProps) {
       setRekeyMsg("Новые пароли не совпадают.")
       return
     }
+    // 1.0.6: отзыв при ротации теперь полный — подтверждаем явно.
+    if (fullRotate && revokeAccess && !(await confirmDialog({
+      title: "Отозвать весь доступ",
+      message:
+        "Вместе с ротацией ключа будут отозваны все доверенные " +
+        "устройства, виджет задач, публичные ссылки и AI-доступы. " +
+        "Ссылки и AI-пакеты перестанут открываться, это устройство " +
+        "выйдет из доверенных, синхронизация остановится до " +
+        "повторного входа с ключом сервера. Продолжить?",
+      confirmLabel: "Ротировать и отозвать",
+      danger: true
+    }))) return
     setRekeyBusy(true)
     try {
       const recovery = await props.onRekey(
@@ -146,7 +162,12 @@ export default function SettingsView(props: SettingsViewProps) {
       setRevokeAccess(false)
       setRekeyMsg(
         fullRotate
-          ? "Хранилище полностью перешифровано новым ключом (Argon2id)."
+          ? "Хранилище полностью перешифровано новым ключом (Argon2id)." +
+            (revokeAccess
+              ? " Устройства, виджет, публичные ссылки и AI-доступы " +
+                "отозваны; сохраните ключ восстановления и войдите " +
+                "заново с ключом сервера."
+              : "")
           : "Мастер-пароль обновлён в облаке (Argon2id)."
       )
       if (recovery) setFreshRecovery(recovery)
@@ -432,6 +453,9 @@ export default function SettingsView(props: SettingsViewProps) {
               Базы до 16 МиБ сохраняются в .muninn, более крупные автоматически
               упаковываются в пообъектный зашифрованный .muninn.zip без лимита размера.
             </p>
+            <p className="muted" style={{ margin: "0 0 8px", fontSize: 12.5 }}>
+              {backupReminderText()}
+            </p>
             <div className="row wrap">
               <button onClick={() => void props.verifyVault()}>
                 Проверить хранилище
@@ -567,6 +591,10 @@ export default function SettingsView(props: SettingsViewProps) {
                 onClick={async () => {
                   await deleteDevice(thisDevice().id).catch(() => {})
                   await clearTrust()
+                  // Токен уже отозван на сервере: без disconnect
+                  // первый опрос закроет приложение (1.0.6) прямо
+                  // здесь, а пользователь сам нажал «забыть».
+                  disconnectCloud()
                   props.setError("Устройство забыто: следующий вход с паролями.")
                 }}
               >
@@ -649,9 +677,11 @@ export default function SettingsView(props: SettingsViewProps) {
                         checked={revokeAccess}
                         onChange={e => setRevokeAccess(e.target.checked)}
                       />
-                      Отозвать все устройства и виджет (если ключ
-                      меняете из-за подозрения на взлом; это
-                      устройство тоже выйдет из доверенных)
+                      Отозвать все устройства, виджет, публичные
+                      ссылки и AI-доступы (если ключ меняете
+                      из-за подозрения на взлом; это устройство
+                      тоже выйдет из доверенных, а выданные
+                      ссылки и AI-пакеты перестанут открываться)
                     </label>
                   </>
                 )}

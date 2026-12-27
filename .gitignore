@@ -27,3 +27,4 @@ worker-dist/
 public/ocr/
 test-results/
 playwright-report/
+coverage/

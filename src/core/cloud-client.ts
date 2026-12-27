@@ -1,10 +1,7 @@
 import { logDiag } from "./diag-log"
 import { countWrite, noteCloudError } from "./quota"
 import { getCachedObject, putCachedObject } from "./object-cache"
-import {
-  envelopeSchema,
-  type Envelope
-} from "./crypto"
+import type { Envelope } from "./crypto"
 import type { MirrorCopyResult, MirrorObject } from "./mirror"
 
 export type CloudStatus =
@@ -16,28 +13,6 @@ export type CloudStatus =
   | "offline"
   | "conflict"
   | "error"
-
-export interface CloudHead {
-  exists: boolean
-  snapshotId: string | null
-  revision: number | null
-  savedAt: number | null
-}
-
-export interface CloudVault {
-  exists: boolean
-  snapshotId: string | null
-  envelope: Envelope | null
-  savedAt?: number
-}
-
-export interface SaveResponse {
-  ok: boolean
-  snapshotId: string
-  revision: number
-  savedAt: number
-  encryptedSize: number
-}
 
 export class CloudError extends Error {
   constructor(
@@ -74,10 +49,29 @@ function assertAccess(): string {
   return accessToken
 }
 
+// 1.0.6: подписка на отзыв доступа во время работы. Приложение
+// по ней закрывает открытую сессию (clearTrust + кэши + reload),
+// а не оставляет расшифрованное хранилище висеть. Колбэк, а не
+// прямой импорт trust: trust.ts импортирует этот модуль.
+const revokedListeners = new Set<() => void>()
+
+export function onAccessRevoked(listener: () => void) {
+  revokedListeners.add(listener)
+  return () => {
+    revokedListeners.delete(listener)
+  }
+}
+
 function noteAuthFailure(status: number): boolean {
   if (status !== 401 || !accessToken) return false
+  const transition = revokedToken !== accessToken
   revokedToken = accessToken
   setCloudStatus("error")
+  if (transition) {
+    for (const listener of revokedListeners) {
+      try { listener() } catch { /* закрытие не должно падать */ }
+    }
+  }
   return true
 }
 
@@ -237,6 +231,13 @@ async function request<T>(
   }
 }
 
+export interface CloudHead {
+  exists: boolean
+  snapshotId: string | null
+  revision: number | null
+  savedAt: number | null
+}
+
 export async function connectCloud(
   token: string
 ): Promise<CloudHead> {
@@ -261,88 +262,6 @@ export async function connectCloud(
 
     throw error
   }
-}
-
-export async function getCloudHead() {
-  return request<CloudHead>("/api/v1/head")
-}
-
-export async function loadCloudVault():
-  Promise<CloudVault> {
-  const data = await request<CloudVault>(
-    "/api/v1/vault"
-  )
-
-  if (data.exists) {
-    if (!data.snapshotId || !data.envelope) {
-      throw new CloudError(
-        "Неполный ответ сервера.",
-        "INVALID_VAULT",
-        500
-      )
-    }
-
-    data.envelope = envelopeSchema.parse(
-      data.envelope
-    )
-  } else if (
-    data.envelope !== null ||
-    data.snapshotId !== null
-  ) {
-    throw new CloudError(
-      "Несогласованное состояние сервера.",
-      "INVALID_VAULT",
-      500
-    )
-  }
-
-  setCloudStatus("connected")
-
-  return data
-}
-
-export async function saveCloudVault(
-  envelope: Envelope,
-  parent: string | null
-): Promise<SaveResponse> {
-  const validated = envelopeSchema.parse(
-    envelope
-  )
-
-  setCloudStatus("saving")
-
-  const result = await request<SaveResponse>(
-    "/api/v1/vault",
-    {
-      method: "PUT",
-
-      headers: {
-        "Content-Type": "application/json",
-
-        "X-Muninn-Parent": parent ?? "ROOT"
-      },
-
-      body: JSON.stringify(validated)
-    }
-  )
-
-  if (
-    !result.ok ||
-    !result.snapshotId ||
-    result.revision !== validated.revision
-  ) {
-    setCloudStatus("error")
-
-    throw new CloudError(
-      "Сервер не подтвердил ревизию.",
-      "SAVE_UNCONFIRMED",
-      500
-    )
-  }
-
-  setCloudStatus("saved")
-
-  return result
 }
 
 export interface CloudStorageStats {
@@ -446,7 +365,11 @@ async function rawRequest(
 }
 
 export async function putObject(
-  id: string, kind: string, bytes: Uint8Array, dedup = false
+  id: string, kind: string, bytes: Uint8Array, dedup = false,
+  // 1.0.6: CAS заголовка — хэш текущего header на сервере или
+  // "none", если заголовка ещё нет. Сервер отклонит перезапись
+  // при расхождении.
+  expectedHeaderSha256?: string
 ): Promise<void> {
   setCloudStatus("saving")
   countWrite()
@@ -455,7 +378,10 @@ export async function putObject(
     headers: {
       "Content-Type": "application/octet-stream",
       "X-Muninn-Kind": kind,
-      ...(dedup ? { "X-Muninn-Dedup": "1" } : {})
+      ...(dedup ? { "X-Muninn-Dedup": "1" } : {}),
+      ...(expectedHeaderSha256
+        ? { "X-Muninn-Expected-Header-Sha256": expectedHeaderSha256 }
+        : {})
     },
     body: bytes as BodyInit
   })

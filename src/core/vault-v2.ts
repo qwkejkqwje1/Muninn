@@ -688,11 +688,28 @@ export interface RemoteState {
 // Скачать и расшифровать текущее удалённое состояние: манифест,
 // заметки и миниатюры, без полных вложений. Используется и при
 // разблокировке, и при слиянии после конфликта 409.
+// 1.0.6: хэш заголовка, который сейчас лежит на сервере, для CAS
+// перезаписи. "none" — заголовка ещё нет.
+async function currentHeaderDigest(): Promise<string> {
+  try {
+    const bytes = await getObject(HEADER_ID)
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", bytes as BufferSource))
+    return Array.from(digest)
+      .map(b => b.toString(16).padStart(2, "0")).join("")
+  } catch (error) {
+    if (error instanceof CloudError && error.status === 404) return "none"
+    throw error
+  }
+}
+
 export async function updateHeaderV2(
   key: CryptoKey, envelope: Envelope
 ): Promise<Envelope> {
   const sealed = await sealHeader(key, envelope)
-  await putObject(HEADER_ID, "header", enc.encode(JSON.stringify(sealed)))
+  await putObject(HEADER_ID, "header",
+    enc.encode(JSON.stringify(sealed)), false,
+    await currentHeaderDigest())
   return sealed
 }
 
@@ -887,8 +904,11 @@ export async function openV2(
   }
   if (recoveryMode) {
     // Новый пароль: обновляем заголовок с новыми обёртками ключа.
+    // CAS: если заголовок успели сменить после загрузки, сервер
+    // отклонит перезапись вместо тихой порчи.
     await putObject(HEADER_ID, "header",
-      enc.encode(JSON.stringify(unlocked.envelope)))
+      enc.encode(JSON.stringify(unlocked.envelope)), false,
+      await currentHeaderDigest())
   }
   return session
 }
