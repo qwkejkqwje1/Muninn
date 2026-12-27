@@ -84,7 +84,7 @@ export function useWorkspace(
   }
 
   useSyncLifecycle({ ...parts, initial })
-  const { renderCard } = useCardRenderer({ ...parts, go })
+  const { renderCard, shareDialog } = useCardRenderer({ ...parts, go })
 
   // Быстрые действия со значка приложения.
   useEffect(() => {
@@ -132,6 +132,7 @@ export function useWorkspace(
     setHelpOpen,
     go,
     renderCard,
+    shareDialog,
     renderTask,
     isNotesSection,
     useSplitPane,

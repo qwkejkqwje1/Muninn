@@ -41,3 +41,11 @@ export function clipperBookmarklet(origin: string): string {
     "'_blank','noopener')})()"
   return "javascript:" + encodeURIComponent(code)
 }
+
+// Вырезка дописывается в конец быстрого ввода: набранный, но ещё
+// не сохранённый текст владельца клиппер не затирает.
+export function appendClipText(current: string, clip: string): string {
+  if (!clip.trim()) return current
+  if (!current.trim()) return clip
+  return current.replace(/\s+$/, "") + "\n" + clip
+}

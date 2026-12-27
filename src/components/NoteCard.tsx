@@ -10,6 +10,7 @@ import {
   Paperclip,
   Pin,
   RotateCcw,
+  Share2,
   Trash2
 } from "lucide-react"
 import { tasksFromNote, type Note } from "../core/models"
@@ -79,6 +80,7 @@ export interface NoteCardProps {
   onTrash: (note: Note) => void
   onRestore: (note: Note) => void
   onDeleteForever: (noteId: string) => void
+  onShare: (note: Note) => void
 }
 
 const NoteCard = memo(function NoteCard({
@@ -97,7 +99,8 @@ const NoteCard = memo(function NoteCard({
   onToggleArchive,
   onTrash,
   onRestore,
-  onDeleteForever
+  onDeleteForever,
+  onShare
 }: NoteCardProps) {
   const { title, excerpt, tasks, visibleTasks, hiddenTaskCount, createdLabel, dateTooltip } =
     useMemo(() => {
@@ -358,6 +361,17 @@ const NoteCard = memo(function NoteCard({
               onClick={() => onToggleArchive(note)}
             >
               <Archive size={15} />
+            </button>
+            <button
+              type="button"
+              title="Поделиться заметкой по ссылке"
+              aria-label="Поделиться заметкой"
+              onClick={e => {
+                e.stopPropagation()
+                onShare(note)
+              }}
+            >
+              <Share2 size={15} />
             </button>
             <button
               type="button"

@@ -3245,3 +3245,41 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
   display: block;
   margin: 12px 0;
 }
+
+/* 1.0.2: простое «Поделиться» из редактора и карточки. */
+.share-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.share-dialog-head button { min-width: 44px; min-height: 44px; }
+.share-dialog-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.share-dialog-options select { min-height: 44px; }
+.share-dialog-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+}
+.share-dialog-link { width: 100%; margin-bottom: var(--space-4); }
+.share-dialog-error { color: var(--danger); margin-bottom: var(--space-4); }
+.share-dialog-actions { justify-content: flex-start; }
+.share-dialog-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.editor-share-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 10px;
+}

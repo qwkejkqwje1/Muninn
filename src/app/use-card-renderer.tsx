@@ -1,4 +1,4 @@
-import { useRef, useCallback } from "react"
+import { useRef, useCallback, useState } from "react"
 import NoteCard from "../components/NoteCard"
 import { confirmDialog } from "../components/ConfirmDialog"
 import { useReminders } from "../components/reminders"
@@ -13,6 +13,9 @@ import { useNoteActions } from "./use-note-actions"
 import { useNotesIndex } from "./use-notes-index"
 import { useTasks } from "./use-tasks"
 import { useToast } from "./use-toast"
+import { deferred } from "../components/lazy"
+
+const ShareDialog = deferred(() => import("../components/ShareDialog").then(m => m.default))
 
 // Карточка заметки, свайпы по ней и напоминания.
 type Deps =
@@ -24,7 +27,7 @@ type Deps =
     "patch" | "selectMode" | "bulk" | "deleteForever" | "colorMenuId" |
     "setColorMenuId"> &
   Pick<ReturnType<typeof useVaultStore>,
-    "vault"> &
+    "vault" | "session"> &
   Pick<ReturnType<typeof useEditorTabs>,
     "openNote"> &
   Pick<ReturnType<typeof useFilters>,
@@ -38,7 +41,7 @@ type Deps =
   }
 
 export function useCardRenderer({
-  notesById, setToast, patch, vault, selectMode, openNote, bulk, selection,
+  notesById, setToast, patch, vault, session, selectMode, openNote, bulk, selection,
   toggleTask, go, setFolder, deleteForever, viewMode, page, colorMenuId,
   setColorMenuId
 }: Deps) {
@@ -46,6 +49,7 @@ export function useCardRenderer({
   // пробивали React.memo NoteCard, и каждое изменение (удаление
   // одной заметки) перерисовывало все ~120 видимых карточек.
   const cardHandlersRef = useRef<any>(null)
+  const [shareNote, setShareNote] = useState<Note | null>(null)
   useCardSwipe((id, action) => {
     const note = notesById.get(id)
     if (!note || note.deleted) return
@@ -74,6 +78,7 @@ export function useCardRenderer({
       setToast({ text: "Заметка в корзине", undo: () => patch({ ...note, deleted: true }, { deleted: false }) })
     },
     restore: (note: Note) => patch(note, { deleted: false }),
+    share: (note: Note) => setShareNote(note),
     deleteForever: (id: string) => {
       void confirmDialog({
         title: "Удалить безвозвратно",
@@ -92,6 +97,7 @@ export function useCardRenderer({
   const cardOnTrash = useCallback((n: Note) => cardHandlersRef.current.trash(n), [])
   const cardOnRestore = useCallback((n: Note) => cardHandlersRef.current.restore(n), [])
   const cardOnDeleteForever = useCallback((id: string) => cardHandlersRef.current.deleteForever(id), [])
+  const cardOnShare = useCallback((n: Note) => cardHandlersRef.current.share(n), [])
 
   function renderCard(n: Note) {
     const isList = viewMode === "list" && page !== "feed" && page !== "home"
@@ -114,11 +120,21 @@ export function useCardRenderer({
         onTrash={cardOnTrash}
         onRestore={cardOnRestore}
         onDeleteForever={cardOnDeleteForever}
+        onShare={cardOnShare}
       />
     )
   }
 
+  const shareDialog = shareNote ? (
+    <ShareDialog
+      note={shareNote}
+      session={session}
+      onClose={() => setShareNote(null)}
+    />
+  ) : null
+
   return {
-    renderCard
+    renderCard,
+    shareDialog
   }
 }

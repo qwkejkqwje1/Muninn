@@ -71,7 +71,20 @@ export function useVaultStore(initial: Session, trusted: boolean) {
       Boolean(conflictRef.current)
     if (busyNow() || backgroundPaused()) return
     const seq = localMutationSeqRef.current
-    const head = await getHead2()
+    let head
+    try {
+      head = await getHead2()
+    } catch (error) {
+      // Отозванное устройство: опрос остановлен в cloud-client,
+      // здесь только понятное состояние вместо молчаливого 401
+      // каждые 10 секунд и 429 на весь IP (1.0.2).
+      if (error instanceof CloudError && error.status === 401) {
+        setSyncInfo({ kind: "error" })
+        setError(error.message)
+        return
+      }
+      throw error
+    }
     const cur = sessionRef.current
     if (busyNow() || !head.exists || !head.generation ||
         head.generation <= (cur.v2?.generation ?? 0)) return

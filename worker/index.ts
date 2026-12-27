@@ -2012,7 +2012,7 @@ export default {
             "Внутренняя ошибка облачного хранилища."
           )
         }
-      })
+      }, undefined, () => authorized(request, env))
     }
 
     return env.ASSETS!.fetch(request)

@@ -3,8 +3,10 @@
 // Запросы без ключа не считаются: smoke-проверки и случайные пробы
 // владельца счётчик не двигают и доступ не запирают.
 //
-// Окно фиксированное, от первой неудачи, а не скользящее. Успешный
-// вход счётчик не сбрасывает. Счётчик живёт в памяти изолята:
+// Окно фиксированное, от первой неудачи, а не скользящее. Верный
+// главный ключ лимитер не блокирует и не считает: отозванное
+// устройство с того же IP не должно запирать владельца (1.0.2).
+// Счётчик живёт в памяти изолята:
 // best-effort — сбрасывается при рестарте, разные колы Cloudflare
 // считают отдельно. Строгий лимит (D1/Durable Object) — отдельной
 // волной, если понадобится.
@@ -54,7 +56,8 @@ const shared = createAuthLimiter()
 export async function limitAuthFailures(
   request: Request,
   handle: () => Promise<Response>,
-  limiter = shared
+  limiter = shared,
+  isMainKey?: () => Promise<boolean>
 ): Promise<Response> {
   const ip = request.headers.get("CF-Connecting-IP")
   if (!ip || !new URL(request.url).pathname.startsWith("/api/")) {
@@ -62,7 +65,7 @@ export async function limitAuthFailures(
   }
 
   const wait = limiter.retryAfter(ip)
-  if (wait) {
+  if (wait && !(isMainKey && await isMainKey())) {
     return new Response(JSON.stringify({
       ok: false,
       code: "RATE_LIMITED",
@@ -78,7 +81,8 @@ export async function limitAuthFailures(
   }
 
   const response = await handle()
-  if (response.status === 401 && request.headers.has("Authorization")) {
+  if (response.status === 401 && request.headers.has("Authorization") &&
+      !(isMainKey && await isMainKey())) {
     limiter.failed(ip)
   }
   return response

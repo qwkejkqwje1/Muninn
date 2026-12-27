@@ -6,7 +6,9 @@ import { newNote, type ImageData } from "../core/models"
 import { allFolderPaths } from "../core/organization/folder-ops"
 import { installImagePaste } from "../core/paste"
 import { buildCapture } from "../core/quick-parse"
-import { CLIP_CHANNEL, parseClipHash, type ClipParts } from "../core/clip"
+import {
+  appendClipText, CLIP_CHANNEL, parseClipHash, type ClipParts
+} from "../core/clip"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
@@ -36,7 +38,7 @@ export function useQuickCapture({
       const parts = [clip.title, clip.text, clip.url]
         .filter(v => v.trim())
       if (!parts.length) return
-      setQuick([...new Set(parts)].join("\n"))
+      setQuick(current => appendClipText(current, [...new Set(parts)].join("\n")))
       setPage("home")
     }
 
@@ -57,7 +59,7 @@ export function useQuickCapture({
         ].filter((v): v is string => Boolean(v?.trim()))
         if (parts.length) {
           history.replaceState(null, "", location.pathname)
-          setQuick([...new Set(parts)].join("\n"))
+          setQuick(current => appendClipText(current, [...new Set(parts)].join("\n")))
           setPage("home")
         }
       }

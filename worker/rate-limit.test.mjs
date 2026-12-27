@@ -84,6 +84,22 @@ describe("limitAuthFailures", () => {
     expect(same.status).toBe(429)
   })
 
+  it("верный главный ключ не блокируется чужими неудачами с того же IP", async () => {
+    const limiter = createAuthLimiter(() => 0)
+    // Отозванное устройство с того же IP набрало лимит.
+    for (let i = 0; i < MAX_FAILURES; i++) {
+      await limitAuthFailures(request(), unauthorized, limiter,
+        async () => false)
+    }
+    const stranger = await limitAuthFailures(request(), ok, limiter,
+      async () => false)
+    expect(stranger.status).toBe(429)
+    // Владелец с верным главным ключом проходит.
+    const owner = await limitAuthFailures(request(), ok, limiter,
+      async () => true)
+    expect(owner.status).toBe(200)
+  })
+
   it("MAX_KEYS: переполнение вытесняет старую запись, не падает", () => {
     const limiter = createAuthLimiter(() => 0)
     for (let i = 0; i <= MAX_KEYS; i++) {

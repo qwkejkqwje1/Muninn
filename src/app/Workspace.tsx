@@ -87,6 +87,7 @@ export default function Workspace({
 
       <MobileNav app={app} />
       <Overlays app={app} />
+      {app.shareDialog}
 
       {editor && !useSplitPane && (
         <NoteEditor key={editor.id} app={app} note={editor} />

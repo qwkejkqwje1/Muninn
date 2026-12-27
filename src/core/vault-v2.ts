@@ -5,7 +5,7 @@ import {
   type Envelope, type Session, type V2State
 } from "./crypto"
 import {
-  MAX_NOTES, noteSchema, vaultSchema,
+  MAX_NOTES, noteSchema, noteTitle, vaultSchema,
   type ImageData, type Note, type Vault
 } from "./models"
 import {
@@ -225,17 +225,26 @@ async function uploadAttachment(
   existing: string | undefined,
   refId: string | undefined,
   domain: "attachment" | "thumb" = "attachment",
-  presentRemote?: ReadonlySet<string>
+  presentRemote?: ReadonlySet<string>,
+  // Только проверенные и не найденные id. «Не проверяли» сюда не
+  // входит: предпроверка кандидатов не должна считать базовые
+  // ссылки удалёнными (регрессия 1.0.1).
+  missingRemote?: ReadonlySet<string>,
+  // Человеческое имя для ошибки битой ссылки: заметка и вложение.
+  label?: string
 ): Promise<{ ref: string; objectId: string; hash: string }> {
   if (!data) {
     // Ссылка вне базового манифеста проверена через /objects/exists
     // вызывающим: отсутствующий объект — честная ошибка, а не
     // публикация битой ссылки на удалённое вложение.
-    if (presentRemote && refId && !presentRemote.has(refId)) {
+    if (refId && missingRemote?.has(refId)) {
       throw new Error(
-        "Вложение отсутствует в облаке (возможно, удалено и " +
-        "собрано как мусор на другом устройстве). Заметка не " +
-        "опубликована, чтобы не оставить битую ссылку.")
+        "Вложение отсутствует в облаке" +
+        (label ? ": " + label : "") +
+        " (возможно, удалено и собрано как мусор на другом " +
+        "устройстве). Уберите это вложение из заметки и сохраните " +
+        "снова — остальные заметки и вложения не пострадали. " +
+        "Публикация остановлена, чтобы не оставить битую ссылку.")
     }
     if (existing && (!refId || existing.split(":")[0] === refId)) {
       return {
@@ -254,8 +263,7 @@ async function uploadAttachment(
 
   const hash = await hashText(data)
   if (existing && existing.endsWith(":" + hash) &&
-      !(presentRemote &&
-        !presentRemote.has(existing.split(":")[0]))) {
+      !missingRemote?.has(existing.split(":")[0])) {
     return {
       ref: existing,
       objectId: existing.split(":")[0],
@@ -466,6 +474,8 @@ export async function persistV2(
     attachCandidates.length >= 4 || foreignRefs.length
       ? await checkObjectsExist([...attachCandidates, ...foreignRefs])
       : undefined
+  const missingAttachments = new Set(
+    foreignRefs.filter(id => !presentAttachments?.has(id)))
 
   // Ссылки нетронутых заметок переносятся без обращения к байтам.
   for (const note of untouched) {
@@ -499,7 +509,9 @@ export async function persistV2(
           refOf(previous?.objectId, previous?.hash),
         image.objectId ?? previous?.objectId,
         "attachment",
-        presentAttachments
+        presentAttachments,
+        missingAttachments,
+        "заметка «" + noteTitle(note) + "», картинка «" + image.name + "»"
       )
       const previousObjectId = image.objectId ?? previous?.objectId
       const attachmentChanged = Boolean(
@@ -545,7 +557,9 @@ export async function persistV2(
             refOf(previous?.thumbObjectId, previous?.thumbHash),
           image.thumbObjectId ?? previous?.thumbObjectId,
           "thumb",
-          presentAttachments
+          presentAttachments,
+          missingAttachments,
+          "заметка «" + noteTitle(note) + "», миниатюра «" + image.name + "»"
         )
         thumbs[image.id] = thumb.ref
         image.thumbObjectId = thumb.objectId
@@ -562,7 +576,9 @@ export async function persistV2(
         state.attachments[file.id] ?? refOf(file.objectId, file.hash),
         file.objectId,
         "attachment",
-        presentAttachments
+        presentAttachments,
+        missingAttachments,
+        "заметка «" + noteTitle(note) + "», файл «" + file.name + "»"
       )
       attachments[file.id] = attachment.ref
       file.objectId = attachment.objectId

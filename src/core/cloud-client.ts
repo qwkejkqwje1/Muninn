@@ -53,6 +53,34 @@ export class CloudError extends Error {
 
 let accessToken: string | null = null
 
+// Токен, которому сервер уже ответил 401 (устройство отозвали или
+// ключ неверен): с ним в сеть больше не ходим, иначе отозванное
+// устройство опросом каждые 10 с доводит весь IP до 429 (1.0.2).
+// Новый токен (переподключение) блокировку снимает.
+let revokedToken: string | null = null
+
+export const ACCESS_REVOKED_MESSAGE =
+  "Доступ этого устройства отозван или ключ сервера неверен. " +
+  "Синхронизация остановлена, локальные заметки на месте. " +
+  "Подключите устройство заново в настройках."
+
+function assertAccess(): string {
+  if (!accessToken) {
+    throw new CloudError("Сервер не подключён.", "NO_ACCESS", 401)
+  }
+  if (accessToken === revokedToken) {
+    throw new CloudError(ACCESS_REVOKED_MESSAGE, "ACCESS_REVOKED", 401)
+  }
+  return accessToken
+}
+
+function noteAuthFailure(status: number): boolean {
+  if (status !== 401 || !accessToken) return false
+  revokedToken = accessToken
+  setCloudStatus("error")
+  return true
+}
+
 let cloudStatus: CloudStatus = "disconnected"
 
 const listeners = new Set<
@@ -85,6 +113,7 @@ export function subscribeCloudStatus(
 
 export function disconnectCloud() {
   accessToken = null
+  revokedToken = null
 
   setCloudStatus("disconnected")
 }
@@ -98,6 +127,7 @@ export function hasCloudAccess() {
 // сверка с сервером идёт без блокировки экрана.
 export function primeCloudToken(token: string) {
   accessToken = token.trim()
+  if (accessToken !== revokedToken) revokedToken = null
   setCloudStatus("connecting")
 }
 
@@ -105,19 +135,13 @@ async function request<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
-  if (!accessToken) {
-    throw new CloudError(
-      "Сервер не подключён.",
-      "NO_ACCESS",
-      401
-    )
-  }
+  const token = assertAccess()
 
   const headers = new Headers(init.headers)
 
   headers.set(
     "Authorization",
-    "Bearer " + accessToken
+    "Bearer " + token
   )
 
   headers.set(
@@ -179,6 +203,10 @@ async function request<T>(
         (init.method || "GET") + " " + path + " -> " +
         response.status + " " + (error.code || "UNKNOWN") +
         ": " + (error.message || "Ошибка Cloud API."))
+      if (noteAuthFailure(response.status)) {
+        throw new CloudError(
+          ACCESS_REVOKED_MESSAGE, "ACCESS_REVOKED", 401)
+      }
       throw new CloudError(
         error.message || "Ошибка Cloud API.",
         error.code || "UNKNOWN",
@@ -213,6 +241,7 @@ export async function connectCloud(
   token: string
 ): Promise<CloudHead> {
   accessToken = token.trim()
+  if (accessToken !== revokedToken) revokedToken = null
 
   setCloudStatus("connecting")
 
@@ -226,6 +255,7 @@ export async function connectCloud(
     return head
   } catch (error) {
     accessToken = null
+    revokedToken = null
 
     setCloudStatus("error")
 
@@ -385,9 +415,9 @@ async function fetchWithRetry(
 async function rawRequest(
   path: string, init: RequestInit, retry = true
 ): Promise<Response> {
-  if (!accessToken) throw new CloudError("Сервер не подключён.", "NO_ACCESS", 401)
+  const token = assertAccess()
   const headers = new Headers(init.headers)
-  headers.set("Authorization", "Bearer " + accessToken)
+  headers.set("Authorization", "Bearer " + token)
   const response = await fetchWithRetry(path, { ...init, headers }, retry)
   if (!response.ok) {
     if (response.status === 409) setCloudStatus("conflict")
@@ -405,6 +435,9 @@ async function rawRequest(
       code = data.code || code
     } catch { /* тело не JSON — обойдёмся статусом */ }
     noteCloudError(code, detail)
+    if (noteAuthFailure(response.status)) {
+      throw new CloudError(ACCESS_REVOKED_MESSAGE, "ACCESS_REVOKED", 401)
+    }
     throw new CloudError(
       detail || "Ошибка Cloud API (" + response.status + ").",
       code, response.status)
@@ -758,15 +791,13 @@ export async function getMirrorRegistry(
 export async function getMirrorListPage(
   token: string | null
 ): Promise<{ provider: string; xml: string }> {
-  if (!accessToken) {
-    throw new CloudError("Сервер не подключён.", "NO_ACCESS", 401)
-  }
+  const access = assertAccess()
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 90000)
   try {
     const response = await fetch("/api/v1/mirror/list" +
       (token ? "?token=" + encodeURIComponent(token) : ""), {
-      headers: { Authorization: "Bearer " + accessToken },
+      headers: { Authorization: "Bearer " + access },
       mode: "same-origin", credentials: "omit", redirect: "error",
       cache: "no-store", referrerPolicy: "no-referrer",
       signal: controller.signal
@@ -774,6 +805,9 @@ export async function getMirrorListPage(
     if (!response.ok) {
       const error = await response.json().catch(() => null) as
         { code?: string; message?: string } | null
+      if (noteAuthFailure(response.status)) {
+        throw new CloudError(ACCESS_REVOKED_MESSAGE, "ACCESS_REVOKED", 401)
+      }
       throw new CloudError(
         error?.message || "Зеркало не отдало список.",
         error?.code || "UNKNOWN", response.status)

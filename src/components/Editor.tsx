@@ -34,7 +34,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Paperclip,
-  Download
+  Download,
+  Share2
 } from "lucide-react"
 import { loadFileAttachment } from "../core/attachment-cache"
 import { downloadBlob } from "../core/portable"
@@ -71,6 +72,7 @@ import { ImageUploader } from "./ImageUploader"
 import { deferred } from "./lazy"
 
 const InkEditor = deferred(() => import("./ink/InkEditor").then(m => m.InkEditor))
+const ShareDialog = deferred(() => import("./ShareDialog").then(m => m.default))
 import { FormattingToolbar } from "./editor/FormattingToolbar"
 import { TagInput } from "./organization/TagInput"
 import { extractHashtags } from "../core/organization/tags"
@@ -228,6 +230,7 @@ export default function Editor({
   const [showOutline, setShowOutline] = useState(false)
   const [showGraph, setShowGraph] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
   const editorHandleRef =
     useRef<MarkdownEditorHandle | null>(null)
   const [editorSettings] = useState(readEditorSettings)
@@ -804,6 +807,16 @@ export default function Editor({
 
           
 
+          <button
+            type="button"
+            className="editor-share-btn"
+            title="Поделиться заметкой по ссылке"
+            aria-label="Поделиться заметкой"
+            onClick={() => setShareOpen(true)}
+          >
+            <Share2 size={16} />
+            Поделиться
+          </button>
           {!inline && (
             <button
               className="primary editor-done-btn"
@@ -1427,6 +1440,14 @@ export default function Editor({
               await addImage(file)
               setInk(false)
             }}
+          />
+        )}
+
+        {shareOpen && (
+          <ShareDialog
+            note={normalized(draft, tags)}
+            session={session}
+            onClose={() => setShareOpen(false)}
           />
         )}
 
