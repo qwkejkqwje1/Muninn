@@ -1,5 +1,5 @@
 import { FolderTree } from "./organization/FolderTree"
-import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText
+import { ListChecks, Archive, Trash2, Settings, Plus, Search, Waypoints, CalendarDays, LayoutTemplate, ChevronDown, FileText, FolderPlus
 } from "lucide-react"
 import SectionList from "./SectionList"
 import { templateNotes } from "../core/templates"
@@ -36,6 +36,10 @@ export function SidebarRail({
   setDrawer,
   setFolder,
   setFolderDialog,
+  openConvertFolder,
+  setSectionDialog,
+  addShortcut,
+  removeShortcut,
   setFoldersOpen,
   setPaletteOpen,
   setSettingsTab,
@@ -64,6 +68,22 @@ export function SidebarRail({
   const visibleFolders = folderTree.filter(
     (node: { path: string; children: unknown[] }) =>
       node.path !== "Входящие" || node.children.length > 0)
+
+  // 1.0.12: ярлыки разделов внутри папок. Висячий родитель
+  // (папку удалили на другом устройстве) ярлык прячет, раздел жив.
+  const shortcuts: Record<string, any[]> = {}
+  for (const section of sectionList) {
+    const parent = sectionPrefs?.parents?.[section.path.toLowerCase()]
+    if (!parent) continue
+    if (findNode(folderTree, section.path)) continue
+    const parentNode = findNode(folderTree, parent)
+    if (!parentNode) continue
+    ;(shortcuts[parentNode.path] ??= []).push({
+      path: section.path, name: section.name,
+      count: section.count, parentFolder: parentNode.path
+    })
+  }
+  const [sectionsDrop, setSectionsDrop] = useState(false)
 
   return (
     <aside
@@ -163,12 +183,36 @@ export function SidebarRail({
               onSelect={(path: string) => { go("cards"); setFolder(path) }}
               onMoveNotes={moveToFolder}
               onMoveFolder={dropFolder}
-              onAction={(mode: string, node: unknown) => setFolderDialog({ mode, node })}
+              shortcuts={shortcuts}
+              onSelectSection={(path: string) => {
+                go("cards"); setFolder(path)
+              }}
+              onRemoveShortcut={removeShortcut}
+              onDropSection={addShortcut}
+              onAction={(mode: string, node: any) => mode === "convert"
+                ? openConvertFolder(node.path)
+                : setFolderDialog({ mode, node })}
             />
           </div>
         )}
 
-        <div className="rail-section">
+        <div
+          className={"rail-section" + (sectionsDrop ? " is-drop" : "")}
+          onDragOver={e => {
+            if (e.dataTransfer.types.includes("application/x-muninn-folder")) {
+              e.preventDefault()
+              setSectionsDrop(true)
+            }
+          }}
+          onDragLeave={() => setSectionsDrop(false)}
+          onDrop={e => {
+            setSectionsDrop(false)
+            const path = e.dataTransfer.getData("application/x-muninn-folder")
+            if (!path) return
+            e.preventDefault()
+            openConvertFolder(path)
+          }}
+        >
           <button
             className="rail-section-toggle"
             onClick={() => setFoldersOpen(!foldersOpen)}
@@ -190,12 +234,21 @@ export function SidebarRail({
             </button>
             <button
               className="rail-add-btn"
+              title="Новый раздел"
+              aria-label="Создать раздел"
+              disabled={busy}
+              onClick={() => setSectionDialog({ mode: "create" })}
+            >
+              <Plus size={15} />
+            </button>
+            <button
+              className="rail-add-btn"
               title="Новая папка"
               aria-label="Создать папку"
               disabled={busy}
               onClick={() => setFolderDialog({ mode: "create", node: null })}
             >
-              <Plus size={15} />
+              <FolderPlus size={14} />
             </button>
           </div>
         </div>
@@ -211,6 +264,13 @@ export function SidebarRail({
             }}
             onTogglePin={togglePinSection}
             onDropNote={assignNoteToSection}
+            onAddToFolder={(section: string) =>
+              setSectionDialog({ mode: "add-to-folder", section })}
+            onRemoveFromFolder={removeShortcut}
+            onDeleteEmptySection={(section: string) =>
+              setSectionDialog({ mode: "delete-empty", section })}
+            onDropFolder={(path: string, section: string) =>
+              openConvertFolder(path, section)}
             prefs={sectionPrefs}
             onPrefs={setSectionPrefs}
           />

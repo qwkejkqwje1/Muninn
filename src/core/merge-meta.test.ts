@@ -19,3 +19,30 @@ describe("слияние настроек хранилища", () => {
     expect(merged.sectionPrefs!.sort).toBe("count")
   })
 })
+
+describe("слияние реестра разделов и ярлыков (1.0.12)", () => {
+  it("пустые разделы и ярлыки с двух устройств объединяются", () => {
+    const merged = mergeMeta(
+      { sectionPrefs: { empty: ["А"], parents: { "кино": "Дом" } } },
+      { sectionPrefs: {
+          empty: ["А", "Б"],
+          parents: { "кино": "Работа" },
+          colors: { "игры": "blue" } } },
+      { sectionPrefs: {
+          empty: ["А", "В"],
+          parents: { "кино": "Дом", "вело": "Дом" } } })
+    expect(merged.sectionPrefs!.empty).toEqual(["А", "Б", "В"])
+    expect(merged.sectionPrefs!.parents).toEqual(
+      { "кино": "Работа", "вело": "Дом" })
+    expect(merged.sectionPrefs!.colors).toEqual({ "игры": "blue" })
+  })
+
+  it("удаление ярлыка и пустого раздела не воскресает", () => {
+    const merged = mergeMeta(
+      { sectionPrefs: { empty: ["А"], parents: { "кино": "Дом" } } },
+      { sectionPrefs: { empty: [], parents: {} } },
+      { sectionPrefs: { empty: ["А"], parents: { "кино": "Дом" } } })
+    expect(merged.sectionPrefs!.empty).toBeUndefined()
+    expect(merged.sectionPrefs!.parents).toBeUndefined()
+  })
+})

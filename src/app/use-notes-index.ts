@@ -44,8 +44,9 @@ export function useNotesIndex(vault: Vault) {
   )
 
   const { sections: sectionList, inboxCount } = useMemo(
-    () => buildSectionList(active, vault.folders, pinnedSections),
-    [active, vault.folders, pinnedSections]
+    () => buildSectionList(active, vault.folders, pinnedSections,
+      vault.sectionPrefs?.empty ?? []),
+    [active, vault.folders, pinnedSections, vault.sectionPrefs?.empty]
   )
 
   const tagStats = useMemo(

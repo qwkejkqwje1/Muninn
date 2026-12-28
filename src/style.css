@@ -2442,6 +2442,7 @@ progress {
 
 .section-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-height: 31px;
@@ -3466,3 +3467,17 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .chron{display:flex;flex-direction:column;gap:8px;max-width:640px}
 .chron h4{margin:10px 0 4px}
 .calendar-panel{max-height:90vh;overflow:auto}
+
+/* 1.0.12: папки и разделы вместе */
+.rail-section.is-drop {
+  outline: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+}
+.folder-shortcut-row { color: var(--muted); }
+.folder-shortcut-row .folder-name svg { color: var(--accent); }
+.folder-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.section-actions { flex-basis: 100%; margin: 3px 0 6px 23px; }
+.section-row:hover .section-more-btn,
+.section-row:focus-within .section-more-btn { opacity: 1; }
+@media (hover: none) { .section-more-btn { opacity: .65; } }

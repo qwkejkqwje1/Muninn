@@ -14,31 +14,63 @@ export const metaOf = (v: Meta): Meta => structuredClone({
   searches: v.searches, sectionPrefs: v.sectionPrefs, widgetKey: v.widgetKey
 })
 
-export function mergeMeta(base: Meta | undefined, local: Meta, remote: Meta): Meta {
-  const was = local.searches ?? [], now = remote.searches ?? []
-  const old = base?.searches ?? []
-  // Без предка ничего не удаляем: объединяем.
-  const searches = [...new Set([...was, ...now])]
+// Запись словаря (значки, ярлыки разделов, цвета): по ключам,
+// удаление на одной стороне не воскресает от другой.
+function mergeRecord(
+  base: Record<string, string> | undefined,
+  local: Record<string, string> | undefined,
+  remote: Record<string, string> | undefined
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const key of new Set([
+    ...Object.keys(local ?? {}),
+    ...Object.keys(remote ?? {})
+  ])) {
+    const value = pick(base?.[key], local?.[key], remote?.[key])
+    if (value !== undefined) out[key] = value
+  }
+  return out
+}
+
+// Список-множество (поиски, пустые разделы): без предка ничего
+// не удаляем, объединяем.
+function mergeSet(
+  base: string[] | undefined,
+  local: string[] | undefined,
+  remote: string[] | undefined,
+  limit: number
+): string[] {
+  const was = local ?? [], now = remote ?? [], old = base ?? []
+  return [...new Set([...was, ...now])]
     .filter(s => !old.includes(s) || (was.includes(s) && now.includes(s)))
-    .slice(0, 30)
+    .slice(0, limit)
+}
+
+export function mergeMeta(base: Meta | undefined, local: Meta, remote: Meta): Meta {
+  const searches = mergeSet(base?.searches, local.searches, remote.searches, 30)
 
   const prefs = (m?: Meta) => m?.sectionPrefs ?? {}
-  const icons: Record<string, string> = {}
-  for (const key of new Set([
-    ...Object.keys(prefs(local).icons ?? {}),
-    ...Object.keys(prefs(remote).icons ?? {})
-  ])) {
-    const value = pick(prefs(base).icons?.[key],
-      prefs(local).icons?.[key], prefs(remote).icons?.[key])
-    if (value !== undefined) icons[key] = value
-  }
+  const icons = mergeRecord(prefs(base).icons, prefs(local).icons, prefs(remote).icons)
+  // 1.0.12: пустые разделы, ярлыки внутри папок, цвета разделов.
+  const empty = mergeSet(prefs(base).empty, prefs(local).empty, prefs(remote).empty, 3000)
+  const parents = mergeRecord(
+    prefs(base).parents, prefs(local).parents, prefs(remote).parents)
+  const colors = mergeRecord(
+    prefs(base).colors, prefs(local).colors, prefs(remote).colors)
   const order = pick(prefs(base).order, prefs(local).order, prefs(remote).order)
   const sort = pick(prefs(base).sort, prefs(local).sort, prefs(remote).sort)
 
   return {
     searches: searches.length ? searches : undefined,
     sectionPrefs: local.sectionPrefs || remote.sectionPrefs
-      ? { ...(order ? { order } : {}), ...(sort ? { sort } : {}), icons }
+      ? {
+          ...(order ? { order } : {}),
+          ...(sort ? { sort } : {}),
+          icons,
+          ...(empty.length ? { empty } : {}),
+          ...(Object.keys(parents).length ? { parents } : {}),
+          ...(Object.keys(colors).length ? { colors } : {})
+        }
       : undefined,
     widgetKey: pick(base?.widgetKey,
       local.widgetKey, remote.widgetKey) ?? (base ? undefined : remote.widgetKey)

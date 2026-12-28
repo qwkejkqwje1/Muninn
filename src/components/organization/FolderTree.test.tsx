@@ -35,3 +35,27 @@ describe("список папок в сайдбаре", () => {
     expect(css).toMatch(/\n\.folder-row \.folder-more \{[^}]*width: auto/)
   })
 })
+
+describe("ярлык раздела внутри папки (1.0.12)", () => {
+  it("ярлык идёт после подпапок и показывает имя раздела", () => {
+    let vault: FolderVault = { notes: [], folders: [] }
+    vault = createFolder(vault, "Работа")
+    vault = createFolder(vault, "Работа/Проекты")
+    const html = renderToStaticMarkup(
+      <FolderTree
+        nodes={buildFullTree(vault)}
+        selected={null}
+        onSelect={() => {}}
+        onAction={() => {}}
+        shortcuts={{ "Работа": [{
+          path: "кино", name: "кино", count: 3, parentFolder: "Работа"
+        }] }}
+        onSelectSection={() => {}}
+        onRemoveShortcut={() => {}}
+      />
+    )
+    expect(html).toContain("<span>кино</span>")
+    expect(html.indexOf("Проекты")).toBeLessThan(html.indexOf("кино"))
+    expect(html).toContain("folder-shortcut-row")
+  })
+})

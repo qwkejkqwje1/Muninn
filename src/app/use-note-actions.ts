@@ -1,6 +1,13 @@
 import { useState, useRef, useMemo } from "react"
 import { confirmDialog } from "../components/ConfirmDialog"
 import type { FolderDialogState } from "../components/organization/FolderDialog"
+import type { SectionDialogState } from "../components/organization/SectionDialog"
+import {
+  addSectionToFolder, conversionTarget, convertFolderToSection,
+  createSection, deleteEmptySection, removeSectionFromFolder,
+  restoreConversion,
+  snapshotConversion
+} from "../core/organization/sections"
 import { type Vault, type Note, newNote } from "../core/models"
 import { moveFolderInto } from "../core/organization/folder-ops"
 import { useNoteSelection, updateSelectedNotes } from "../core/organization/selection"
@@ -47,6 +54,8 @@ export function useNoteActions({
   const [selectMode, setSelectMode] = useState(false)
   const [folderDialog, setFolderDialog] =
     useState<FolderDialogState | null>(null)
+  const [sectionDialog, setSectionDialog] =
+    useState<SectionDialogState | null>(null)
 
   const [colorMenuId, setColorMenuId] = useState<string | null>(null)
 
@@ -134,6 +143,58 @@ export function useNoteActions({
         ? { ...n, folder: target, updated: Date.now() } : n)
     })))
     setToast({ text: `Перемещено в «${target}»: ${all.size}` })
+  }
+
+  // 1.0.12: превращение папки в раздел одной атомарной правкой,
+  // с отменой из тоста на время сессии.
+  function openConvertFolder(path: string, intoSection?: string) {
+    setFolderDialog({ mode: "convert", path, intoSection })
+  }
+
+  function convertFolder(path: string, intoSection?: string) {
+    const snapshot = snapshotConversion(sessionRef.current.vault, path)
+    const target = conversionTarget(path, intoSection)
+    const wasFolder = folder
+    folderOp(v => convertFolderToSection(v, path, intoSection))
+    followFolder(path, target)
+    setToast({
+      text: `Папка «${path}» теперь раздел «${target}»`,
+      undo: () => {
+        run(change(v => restoreConversion(v, snapshot)))
+        if (wasFolder === path || wasFolder.startsWith(path + "/"))
+          setFolder(wasFolder)
+      }
+    })
+  }
+
+  function createSectionByName(name: string) {
+    folderOp(v => createSection(v, name))
+    setToast({ text: `Раздел «${name.trim()}» создан` })
+  }
+
+  function addShortcut(section: string, targetFolder: string) {
+    try {
+      folderOp(v => addSectionToFolder(v, section, targetFolder))
+      setToast({
+        text: `Раздел «${section}» добавлен в папку «${targetFolder}»`
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось добавить раздел.")
+    }
+  }
+
+  function removeShortcut(section: string) {
+    folderOp(v => removeSectionFromFolder(v, section))
+    setToast({ text: `Ярлык раздела «${section}» убран из папки` })
+  }
+
+  function deleteEmptySectionByName(section: string) {
+    folderOp(v => deleteEmptySection(v, section))
+    // Открытый вид удалённого раздела (или его подраздела)
+    // сбрасываем на все заметки.
+    const view = folder.toLowerCase(), gone = section.toLowerCase()
+    if (view === gone || view.startsWith(gone + "/")) setFolder("")
+    setToast({ text: `Пустой раздел «${section}» удалён` })
   }
 
   function dropFolder(path: string, parent: string) {
@@ -259,7 +320,7 @@ export function useNoteActions({
     setTemplateMenu(false)
 
     const n = newNote()
-    Object.assign(n, placeForView(folder, vault.notes, vault.folders))
+    Object.assign(n, placeForView(folder, vault.notes, vault.folders, vault.sectionPrefs?.empty ?? []))
 
     openEditor(n)
   }
@@ -296,7 +357,8 @@ export function useNoteActions({
       fillTemplate(template.body, "", new Date(), dailyFormat)
     )
     const place = placeForView(
-      folder === TEMPLATES_FOLDER ? "" : folder, vault.notes, vault.folders)
+      folder === TEMPLATES_FOLDER ? "" : folder, vault.notes, vault.folders,
+      vault.sectionPrefs?.empty ?? [])
     n.folder = place.folder
     n.tags = [...new Set([...template.tags, ...place.tags])]
     openEditor(n)
@@ -307,7 +369,7 @@ export function useNoteActions({
   function createTitled(title: string) {
     const n = newNote()
     n.title = title
-    Object.assign(n, placeForView(folder, vault.notes, vault.folders))
+    Object.assign(n, placeForView(folder, vault.notes, vault.folders, vault.sectionPrefs?.empty ?? []))
     openEditor(n)
   }
 
@@ -337,6 +399,14 @@ export function useNoteActions({
     setSelectMode,
     folderDialog,
     setFolderDialog,
+    sectionDialog,
+    setSectionDialog,
+    openConvertFolder,
+    convertFolder,
+    createSectionByName,
+    addShortcut,
+    removeShortcut,
+    deleteEmptySectionByName,
     colorMenuId,
     setColorMenuId,
     bulkTag,

@@ -72,3 +72,13 @@ describe("parseSearchQuery & noteMatchesQuery", () => {
     expect(noteMatchesQuery(bad, parsed)).toBe(false)
   })
 })
+
+describe("пустые разделы из реестра (1.0.12)", () => {
+  it("пустой раздел виден со счётчиком 0, вложенный — с родителем", () => {
+    const { sections } = buildSectionList([], [], [], ["Хобби/Вело"])
+    expect(sections.map(s => [s.path, s.count, s.isFolder])).toEqual([
+      ["Хобби", 0, false],
+      ["Хобби/Вело", 0, false]
+    ])
+  })
+})

@@ -20,3 +20,12 @@ describe("placeForView: раздел не превращается в папку
     expect(at("")).toEqual({ folder: "Входящие", tags: [] })
   })
 })
+
+describe("placeForView: пустой раздел и ярлык (1.0.12)", () => {
+  it("заметка из пустого раздела получает метку, а не папку", () => {
+    expect(placeForView("Хобби", [], [], ["Хобби"]))
+      .toEqual({ folder: "Входящие", tags: ["Хобби"] })
+    expect(placeForView("Хобби/Вело", [], [{ path: "Дом" }], ["Хобби"]))
+      .toEqual({ folder: "Входящие", tags: ["Хобби/Вело"] })
+  })
+})

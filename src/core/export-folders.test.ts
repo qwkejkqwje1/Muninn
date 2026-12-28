@@ -18,3 +18,22 @@ describe("экспорт в Obsidian: папки", () => {
     expect(names).toContain("Идеи/Черновики/")
   })
 })
+
+describe("экспорт в Obsidian: превращённая папка (1.0.12)", () => {
+  it("заметка уезжает во Входящие с меткой, а не в папку", async () => {
+    const { convertFolderToSection } =
+      await import("./organization/sections")
+    const vault = emptyVault()
+    const note = newNote("текст")
+    note.title = "Игра"
+    note.folder = "Игры"
+    vault.notes.push(note)
+    const converted = convertFolderToSection(vault, "Игры")
+    const names = Object.keys(unzipSync(buildObsidianZip(converted)))
+    expect(names).toContain("Входящие/Игра.md")
+    expect(names.some(n => n.startsWith("Игры/"))).toBe(false)
+    const md = new TextDecoder().decode(
+      unzipSync(buildObsidianZip(converted))["Входящие/Игра.md"])
+    expect(md).toContain('"Игры"')
+  })
+})

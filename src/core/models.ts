@@ -131,7 +131,14 @@ export const vaultSchema = z.object({
   sectionPrefs: z.optional(z.object({
     order: z.optional(arr(z.string(), 2000)),
     icons: z.optional(z.record(z.string(), str(30))),
-    sort: z.optional(z.enum(["alpha", "count", "custom"]))
+    sort: z.optional(z.enum(["alpha", "count", "custom"])),
+    // 1.0.12: пустые разделы, ярлыки разделов внутри папок
+    // (раздел -> папка) и цвета, перенесённые из папок.
+    // Старый клиент эти поля при сохранении срезает (zod object
+    // без loose), поэтому второе устройство надо обновлять.
+    empty: z.optional(arr(str(1200), 3000)),
+    parents: z.optional(z.record(z.string(), str(1200))),
+    colors: z.optional(z.record(z.string(), str(30)))
   }))
 })
 

@@ -30,6 +30,7 @@ export default function Workspace({
     dropFolder, vault, change, folder, foldersOpen, go, inboxCount,
     isNotesSection, openDaily, openTasks, page, sectionList, setFolder,
     setFolderDialog, setFoldersOpen, setPaletteOpen, setSettingsTab,
+    openConvertFolder, setSectionDialog, addShortcut, removeShortcut,
     setTemplateMenu, size, syncInfo, templateMenu, togglePinSection,
     useSplitPane, editor, query, setQuery, searchRef, setPage
   } = app
@@ -132,6 +133,10 @@ export default function Workspace({
         setDrawer={setDrawer}
         setFolder={setFolder}
         setFolderDialog={setFolderDialog}
+        openConvertFolder={openConvertFolder}
+        setSectionDialog={setSectionDialog}
+        addShortcut={addShortcut}
+        removeShortcut={removeShortcut}
         setFoldersOpen={setFoldersOpen}
         setPaletteOpen={setPaletteOpen}
         setSettingsTab={setSettingsTab}

@@ -52,7 +52,9 @@ export function noteMatchesSection(
 export function buildSectionList(
   notes: readonly Note[],
   folderEntries: readonly FolderEntry[] = [],
-  pinnedSections: readonly string[] = []
+  pinnedSections: readonly string[] = [],
+  // 1.0.12: пустые разделы из реестра (sectionPrefs.empty).
+  emptySections: readonly string[] = []
 ): { sections: SectionNode[]; inboxCount: number } {
   const pinnedSet = new Set(pinnedSections.map(p => normalizeSectionPath(p).toLowerCase()))
   const folderColorMap = new Map<string, FolderEntry["color"]>()
@@ -78,6 +80,8 @@ export function buildSectionList(
     registerPath(clean, true)
     if (entry.color) folderColorMap.set(clean.toLowerCase(), entry.color)
   }
+
+  for (const path of emptySections) registerPath(path, false)
 
   let inboxCount = 0
   for (const n of notes) {
@@ -191,7 +195,10 @@ export function noteMatchesQuery(note: Note, parsed: ParsedQuery): boolean {
 export function placeForView(
   view: string,
   notes: readonly Pick<Note, "tags">[],
-  folders: readonly Pick<FolderEntry, "path">[] = []
+  folders: readonly Pick<FolderEntry, "path">[] = [],
+  // 1.0.12: пустые разделы и ярлыки разделов внутри папок ведут
+  // в раздел-метку, а не в папку-родителя ярлыка.
+  emptySections: readonly string[] = []
 ): { folder: string; tags: string[] } {
   const path = view === "__inbox__" ? "" : normalizeSectionPath(view)
   if (!path) return { folder: DEFAULT_FOLDER, tags: [] }
@@ -202,7 +209,10 @@ export function placeForView(
   const isTag = notes.some(n => n.tags.some(tag => {
     const t = normalizeSectionPath(tag).toLowerCase()
     return t === key || t.startsWith(key + "/")
-  }))
+  })) || emptySections.some(p => {
+    const t = normalizeSectionPath(p).toLowerCase()
+    return t === key || t.startsWith(key + "/") || key.startsWith(t + "/")
+  })
   return isTag
     ? { folder: DEFAULT_FOLDER, tags: [path] }
     : { folder: path, tags: [] }

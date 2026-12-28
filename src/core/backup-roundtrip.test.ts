@@ -88,7 +88,7 @@ async function source() {
   session = await persistV2(session, {
     ...session.vault, notes: [note, trashed],
     folders: [{ path: "Пустая", order: 0 }], searches: ["#кот"],
-    sectionPrefs: { sort: "count" }
+    sectionPrefs: { sort: "count", empty: ["Хобби"], parents: { "кино": "Пустая" }, colors: { "игры": "blue" } }
   })
   markCheckpoint(note.id)
   const first = session.vault.notes[0]
@@ -144,7 +144,10 @@ describe("восстановление копии в пустое хранили
     }
     expect(opened.vault.folders).toEqual([{ path: "Пустая", order: 0 }])
     expect(opened.vault.searches).toEqual(["#кот"])
-    expect(opened.vault.sectionPrefs).toEqual({ sort: "count" })
+    expect(opened.vault.sectionPrefs).toEqual({
+      sort: "count", empty: ["Хобби"],
+      parents: { "кино": "Пустая" }, colors: { "игры": "blue" }
+    })
 
     const full = await hydrateVault(opened, opened.vault,
       { includeDeleted: true })

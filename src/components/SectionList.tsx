@@ -10,6 +10,11 @@ interface SectionListProps {
   onSelect: (path: string) => void
   onTogglePin: (path: string) => void
   onDropNote: (noteId: string, sectionPath: string) => void
+  // 1.0.12: меню раздела и превращение папки перетаскиванием.
+  onAddToFolder?: (section: string) => void
+  onRemoveFromFolder?: (section: string) => void
+  onDeleteEmptySection?: (section: string) => void
+  onDropFolder?: (folder: string, section: string) => void
 }
 
 const PALETTE = ["#e08250", "#6ea8d8", "#9874f5", "#6cc293", "#deb552"]
@@ -28,6 +33,10 @@ export default function SectionList({
   onSelect,
   onTogglePin,
   onDropNote,
+  onAddToFolder,
+  onRemoveFromFolder,
+  onDeleteEmptySection,
+  onDropFolder,
   prefs = {},
   onPrefs
 }: SectionListProps & {
@@ -35,6 +44,7 @@ export default function SectionList({
   onPrefs?: (prefs: SectionPrefs) => void
 }) {
   const [picking, setPicking] = useState<string | null>(null)
+  const [menu, setMenu] = useState<string | null>(null)
   const sortMode: SectionSort =
     prefs.sort ?? (prefs.order?.length ? "custom" : "alpha")
   const ordered = sortSections(sections, prefs)
@@ -60,7 +70,9 @@ export default function SectionList({
 
   function handleDragOver(e: React.DragEvent, path: string) {
     if (e.dataTransfer.types.includes("application/x-muninn-note") ||
-        e.dataTransfer.types.includes("application/x-muninn-section")) {
+        e.dataTransfer.types.includes("application/x-muninn-section") ||
+        (onDropFolder &&
+          e.dataTransfer.types.includes("application/x-muninn-folder"))) {
       e.preventDefault()
       if (dropTarget !== path) setDropTarget(path)
     }
@@ -69,10 +81,18 @@ export default function SectionList({
   function handleDrop(e: React.DragEvent, path: string) {
     const noteId = e.dataTransfer.getData("application/x-muninn-note")
     setDropTarget(null)
+    // Папку перетащили на раздел: диалог превращения внутрь него.
+    const folder = e.dataTransfer.getData("application/x-muninn-folder")
+    if (folder && onDropFolder) {
+      e.preventDefault()
+      e.stopPropagation()
+      onDropFolder(folder, path)
+      return
+    }
     const moved = e.dataTransfer.getData("application/x-muninn-section")
     if (moved) {
       e.preventDefault()
-      reorder(moved, path.toLowerCase())
+      if (sortMode === "custom") reorder(moved.toLowerCase(), path.toLowerCase())
       return
     }
     if (!noteId) return
@@ -126,7 +146,9 @@ export default function SectionList({
         const color =
           node.color && node.color !== "default"
             ? COLOR_HEX[node.color]
-            : PALETTE[hash % PALETTE.length]
+            : prefs.colors?.[key] && COLOR_HEX[prefs.colors[key]]
+              ? COLOR_HEX[prefs.colors[key]]
+              : PALETTE[hash % PALETTE.length]
 
         return (
           <div
@@ -137,8 +159,14 @@ export default function SectionList({
               (dropTarget === node.path ? " is-drop" : "")
             }
             style={{ paddingInlineStart: 8 + node.depth * 14 }}
-            draggable={sortMode === "custom"}
-            onDragStart={e => e.dataTransfer.setData("application/x-muninn-section", key)}
+            draggable
+            onDragStart={e =>
+              e.dataTransfer.setData("application/x-muninn-section", node.path)}
+            onContextMenu={e => {
+              if (!onAddToFolder) return
+              e.preventDefault()
+              setMenu(menu === key ? null : key)
+            }}
             onDragOver={e => handleDragOver(e, node.path)}
             onDragLeave={() => {
               if (dropTarget === node.path) setDropTarget(null)
@@ -178,6 +206,61 @@ export default function SectionList({
             >
               <Pin size={12} />
             </button>
+            {onAddToFolder && (
+              <button
+                type="button"
+                className="section-pin-btn section-more-btn"
+                title={"Действия с разделом " + node.name}
+                aria-label={"Действия с разделом " + node.name}
+                aria-expanded={menu === key}
+                onClick={e => {
+                  e.stopPropagation()
+                  setMenu(menu === key ? null : key)
+                }}
+              >
+                ⋯
+              </button>
+            )}
+            {menu === key && onAddToFolder && (
+              <div className="folder-actions section-actions" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenu(null)
+                    onAddToFolder(node.path)
+                  }}
+                >
+                  Добавить в папку…
+                </button>
+                {prefs.parents?.[key] && onRemoveFromFolder && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenu(null)
+                      onRemoveFromFolder(node.path)
+                    }}
+                  >
+                    Убрать из папки «{prefs.parents[key]}»
+                  </button>
+                  )}
+                {node.count === 0 && onDeleteEmptySection &&
+                  (prefs.empty ?? []).some(
+                    p => p.toLowerCase() === key) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenu(null)
+                      onDeleteEmptySection(node.path)
+                    }}
+                  >
+                    Удалить пустой раздел…
+                  </button>
+                  )}
+              </div>
+            )}
             {picking === key && (
               <div className="icon-picker" role="menu">
                 {Object.entries(SECTION_ICONS).map(([name, Choice]) => (

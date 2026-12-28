@@ -28,6 +28,32 @@ interface NoteLike {
 export interface FolderVault<N extends NoteLike = NoteLike> {
   notes: N[]
   folders: FolderMeta[]
+  // 1.0.12: ярлыки разделов внутри папок живут в sectionPrefs;
+  // перенос и удаление папки обязаны двигать их вместе с ней.
+  sectionPrefs?: {
+    order?: string[]
+    icons?: Record<string, string>
+    sort?: "alpha" | "count" | "custom"
+    empty?: string[]
+    parents?: Record<string, string>
+    colors?: Record<string, string>
+  }
+}
+
+// Ярлыки разделов после переноса/удаления папки: значение
+// (путь папки-родителя) преобразуется той же функцией, что и
+// пути папок; undefined — ярлык убирается.
+function remapParents<V extends FolderVault>(
+  vault: V, map: (folder: string) => string | undefined
+): V["sectionPrefs"] {
+  const prefs = vault.sectionPrefs
+  if (!prefs?.parents) return prefs
+  const parents: Record<string, string> = {}
+  for (const [section, folder] of Object.entries(prefs.parents)) {
+    const next = map(safeFolder(folder))
+    if (next) parents[section] = next
+  }
+  return { ...prefs, parents }
 }
 
 export interface FolderTreeNode {
@@ -176,7 +202,11 @@ export function moveFolder<V extends FolderVault>(
   // Сама папка должна остаться видимой, даже если была пустой.
   if (!registry.has(newPath)) registry.set(newPath, { path: newPath })
 
-  return { ...vault, notes, folders: [...registry.values()] }
+  return {
+    ...vault, notes, folders: [...registry.values()],
+    sectionPrefs: remapParents(vault, folder =>
+      under(folder, oldPath) ? replacePrefix(folder, oldPath, newPath) : folder)
+  }
 }
 
 export function moveFolderInto<V extends FolderVault>(
@@ -205,7 +235,10 @@ export function deleteFolder<V extends FolderVault>(
         under(normalizeFolder(note.folder || INBOX_FOLDER), target)
           ? { ...note, deleted: true, updated: now }
           : note),
-      folders: vault.folders.filter(m => !under(safeFolder(m.path), target))
+      folders: vault.folders.filter(m => !under(safeFolder(m.path), target)),
+      // Папки больше нет: ярлыки внутри неё убираются, раздел жив.
+      sectionPrefs: remapParents(vault, folder =>
+        under(folder, target) ? undefined : folder)
     }
   }
 
@@ -229,7 +262,17 @@ export function deleteFolder<V extends FolderVault>(
       folders.push({ ...meta, path: parent ? parent + "/" + rest : rest })
     } else folders.push(meta)
   }
-  return { ...vault, notes, folders }
+  return {
+    ...vault, notes, folders,
+    // Ярлыки поднимаются на уровень выше вместе с подпапками;
+    // ярлык в самой удалённой папке уходит к её родителю.
+    sectionPrefs: remapParents(vault, folder => {
+      if (!under(folder, target)) return folder
+      const rest = folder.slice(target.length).replace(/^\//, "")
+      const next = parent ? (rest ? parent + "/" + rest : parent) : rest
+      return next || undefined
+    })
+  }
 }
 
 export function setFolderColor<V extends FolderVault>(

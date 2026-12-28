@@ -1,5 +1,6 @@
 import type { PaletteCommand } from "../../components/CommandPalette"
 import FolderDialog from "../../components/organization/FolderDialog"
+import SectionDialog from "../../components/organization/SectionDialog"
 import { sortNotes } from "../../core/note-display"
 import {
   createFolder, moveFolder, moveFolderInto, setFolderColor, deleteFolder
@@ -14,6 +15,8 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
     applyConflicts, setShowConflicts, gallery, session, setGallery, toast,
     setToast, openEditor, folderDialog, active, vault, setFolderDialog,
     folderOp, followFolder, folder, setFolder, paletteOpen, recentIds,
+    convertFolder, sectionDialog, setSectionDialog, createSectionByName,
+    addShortcut, deleteEmptySectionByName,
     create, openDaily, go, notesLayout, setNotesLayout, setTheme, openNote,
     setPaletteOpen, calendarOpen, setCalendarOpen, helpOpen, setHelpOpen,
     dailyFormat
@@ -72,7 +75,10 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
       {folderDialog && (
         <FolderDialog
           state={folderDialog}
-          vault={{ notes: active, folders: vault.folders }}
+          vault={{
+            notes: vault.notes, folders: vault.folders,
+            sectionPrefs: vault.sectionPrefs
+          }}
           onClose={() => setFolderDialog(null)}
           onCreate={(parent, name) =>
             folderOp(v =>
@@ -96,6 +102,21 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
             folderOp(v => deleteFolder(v, path, mode))
             if (folder === path || folder.startsWith(path + "/")) setFolder("")
           }}
+          onConvert={(path, intoSection) => convertFolder(path, intoSection)}
+        />
+      )}
+
+      {sectionDialog && (
+        <SectionDialog
+          state={sectionDialog}
+          vault={{
+            notes: vault.notes, folders: vault.folders,
+            sectionPrefs: vault.sectionPrefs
+          }}
+          onClose={() => setSectionDialog(null)}
+          onCreate={name => createSectionByName(name)}
+          onAddToFolder={(section, target) => addShortcut(section, target)}
+          onDeleteEmpty={section => deleteEmptySectionByName(section)}
         />
       )}
 
