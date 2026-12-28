@@ -9,7 +9,7 @@ type Deps =
   Pick<ReturnType<typeof usePreferences>,
     "minutes"> &
   Pick<ReturnType<typeof useVaultStore>,
-    "writing"> &
+    "writing" | "unsavedRef"> &
   Pick<ReturnType<typeof useEditorTabs>,
     "editor"> &
   {
@@ -28,7 +28,7 @@ export function shouldBlockLeave(
 }
 
 export function useLeaveGuard({
-  trusted, minutes, writing, lock, editor
+  trusted, minutes, writing, unsavedRef, lock, editor
 }: Deps) {
   useEffect(() => {
     // Доверенное устройство не блокируется по таймеру: блокировка
@@ -85,7 +85,7 @@ export function useLeaveGuard({
 
   useEffect(() => {
     const block = (e: BeforeUnloadEvent) => {
-      if (shouldBlockLeave(editor, writing.current)) {
+      if (shouldBlockLeave(editor, writing.current || unsavedRef.current)) {
         e.preventDefault()
         e.returnValue = ""
       }
@@ -97,5 +97,5 @@ export function useLeaveGuard({
       "beforeunload",
       block
     )
-  }, [editor, writing])
+  }, [editor, writing, unsavedRef])
 }

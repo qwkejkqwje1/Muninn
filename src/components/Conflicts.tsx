@@ -57,6 +57,14 @@ function Version({
         {deviceName ? " · Изменено на: " + deviceName : ""}
       </small>
       <b>{noteTitle(note)}</b>
+      <small>
+        {"Раздел: " + (note.folder || "—")}
+        {note.tags.length ? " · Теги: " + note.tags.join(", ") : ""}
+        {note.color !== "default" ? " · Цвет: " + note.color : ""}
+        {note.pinned ? " · Закреплена" : ""}
+        {note.archived ? " · В архиве" : ""}
+        {note.files?.length ? " · Файлов: " + note.files.length : ""}
+      </small>
       <Body note={note} other={other} />
       {note.images.length > 0 && (
         <small>Изображений: {note.images.length}</small>

@@ -372,7 +372,9 @@ export function mergeFields(
 
   if (base && !base.deleted && local.deleted !== remote.deleted) {
     const kept = local.deleted ? remote : local
-    const edited = (["title", "body", "images", "files"] as const)
+    const edited = ([
+      "title", "body", "images", "files", "folder", "tags", "pinned"
+    ] as const)
       .some(field => !FIELDS[field](kept, base))
     if (edited) return null
   }

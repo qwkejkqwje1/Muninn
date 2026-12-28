@@ -1,4 +1,6 @@
-import { useState, useRef } from "react"
+import { useState, useRef, useEffect } from "react"
+import { confirmDialog } from "../../components/ConfirmDialog"
+import { checkWraps, trustWraps, wrapsDiffer } from "../../core/wraps"
 import type { SyncInfo } from "../../components/CloudIndicator"
 import { getHead2, registerDevice, publishHead, CloudError, listDevices } from "../../core/cloud-client"
 import { headerMatchesKey, type Session } from "../../core/crypto"
@@ -17,10 +19,22 @@ import { backgroundPaused } from "../../core/quota"
 import { reconcile } from "../../core/reconcile"
 import { markTasks } from "../../core/tasks"
 import {
-  type RemoteState, loadRemoteState, persistV2, loadHeaderWithDigest
+  type RemoteState, loadRemoteState, persistV2, loadHeaderWithDigest, updateHeaderV2
 } from "../../core/vault-v2"
 import { createWriteQueue } from "../../core/write-queue"
 import { useWidgetPublisher } from "./use-widget-publisher"
+
+// Пока очередь восстанавливается (disk: false) или идёт ротация
+// ключа (disk: true), правки запоминаются и повторяются поверх
+// нового состояния, а не затираются им.
+function createHold(disk: boolean) {
+  let done = () => {}
+  const ready = new Promise<void>(resolve => { done = resolve })
+  return { disk, ready, done, transforms: [] as ((v: Vault) => Vault)[] }
+}
+
+const SAVE_FAILED =
+  "Не удалось сохранить на устройстве. Проверьте свободное место."
 
 // Huginn Sync: состояние хранилища и всё, что его меняет или отправляет.
 // Эффекты расписания — отдельно, в use-sync-lifecycle.ts: их порядок
@@ -32,6 +46,10 @@ export function useVaultStore(initial: Session, trusted: boolean) {
 
   const writing = useRef(false)
   const localMutationSeqRef = useRef(0)
+  const [initialHold] = useState(() => createHold(false))
+  const holdRef = useRef<ReturnType<typeof createHold> | null>(initialHold)
+  // Правка есть только в памяти: на диск не легла и не отправлена.
+  const unsavedRef = useRef(false)
   const removedIdsRef = useRef(new Set<string>())
 
   const [error, setError] = useState("")
@@ -51,10 +69,19 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   const [remoteDeviceName, setRemoteDeviceName] = useState("")
   const [pendingOffer, setPendingOffer] = useState(0)
   const deviceRef = useRef(deviceIdentity())
+  const rejectedDigestRef = useRef("")
+  const [wrapsSuspect] = useState(() => checkWraps(initial.envelope))
   const pendingRef = useRef(false)
   const awaitingOfferRef = useRef(false)
   const conflictRef = useRef<typeof conflict>(null)
   conflictRef.current = conflict
+
+  useEffect(() => {
+    if (wrapsSuspect) {
+      setError("Пароль или recovery отличаются от тех, что знает это " +
+        "устройство. Если меняли не вы, отзовите устройства и смените пароль.")
+    }
+  }, [wrapsSuspect])
 
   function setLocalSession(next: Session) {
     sessionRef.current = next
@@ -64,13 +91,79 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   const outboxRef = useRef<Promise<void>>(Promise.resolve())
   const { publishWidgetFeed } = useWidgetPublisher(sessionRef)
 
+  // Все записи очереди идут строго по одной.
+  function serial<T>(job: () => Promise<T>): Promise<T> {
+    const result = outboxRef.current.then(job)
+    outboxRef.current = result.then(() => {}, () => {})
+    return result
+  }
+
+  const clearQueue = (vaultId: string) => serial(() => clearPending(vaultId))
+
+  function beginHold() {
+    const hold = createHold(true)
+    holdRef.current = hold
+    return hold
+  }
+
+  // Повторить удержанные правки поверх vault и снять удержание.
+  function endHold(
+    hold: ReturnType<typeof createHold>, vault: Vault
+  ): { vault: Vault; replayed: number } {
+    const result = hold.transforms.reduce(applyTransform, vault)
+    const replayed = hold.transforms.length
+    hold.transforms = []
+    if (holdRef.current === hold) holdRef.current = null
+    hold.done()
+    return { vault: result, replayed }
+  }
+
+  function finishRestore(snapshot?: { vault: Vault; base: Session["v2"] & object }) {
+    if (holdRef.current !== initialHold) return
+    if (snapshot) {
+      pendingRef.current = true
+      const hold = initialHold
+      setLocalSession({
+        ...sessionRef.current,
+        vault: hold.transforms.reduce(applyTransform, snapshot.vault),
+        v2: snapshot.base,
+        envelope: {
+          ...sessionRef.current.envelope,
+          revision: snapshot.base.generation
+        }
+      })
+    }
+    initialHold.transforms = []
+    holdRef.current = null
+    initialHold.done()
+  }
+
+  function applyTransform(before: Vault, transform: (v: Vault) => Vault): Vault {
+    const transformed = transform(before)
+    const previousBodies = new Map(before.notes.map(n => [n.id, n.body]))
+    const next: Vault = {
+      ...transformed,
+      notes: transformed.notes.map(note =>
+        previousBodies.get(note.id) === note.body
+          ? note
+          : { ...note, body: markTasks(note.body) }
+      )
+    }
+    const kept = new Set(next.notes.map(n => n.id))
+    for (const id of kept) removedIdsRef.current.delete(id)
+    for (const note of before.notes) {
+      if (!kept.has(note.id)) removedIdsRef.current.add(note.id)
+    }
+    return next
+  }
+
   // Подтянуть чужие правки. Только когда нечего терять: нет
   // неотправленного, конфликта и открытого редактора.
   async function pullRemote() {
     // Открытый редактор pull не блокирует: чужая правка вливается
     // в черновик живым обновлением (live+absorb в Editor).
     const busyNow = () => writing.current || pendingRef.current ||
-      Boolean(conflictRef.current)
+      Boolean(conflictRef.current) || Boolean(holdRef.current)
     if (busyNow() || backgroundPaused()) return
     const seq = localMutationSeqRef.current
     let head
@@ -99,24 +192,48 @@ export function useVaultStore(initial: Session, trusted: boolean) {
       if (loaded && loaded.digest !== cur0.headerDigest) {
         if (loaded.header.vaultId === cur0.envelope.vaultId &&
             await headerMatchesKey(loaded.header, cur0.key)) {
-          // 1.0.10: ключ тот же, но обёртки пароля/recovery могли
-          // сменить не только на другом устройстве владельца:
-          // full-токена достаточно, чтобы подменить их. Принимаем
-          // заголовок, но показываем заметное уведомление, а не
-          // только запись в журнале.
-          const wrapsChanged =
-            loaded.header.salt !== cur0.envelope.salt ||
-            loaded.header.kdf !== cur0.envelope.kdf ||
-            JSON.stringify(loaded.header.passwordBox) !==
-              JSON.stringify(cur0.envelope.passwordBox) ||
-            JSON.stringify(loaded.header.recoveryBox) !==
-              JSON.stringify(cur0.envelope.recoveryBox)
-          if (wrapsChanged) {
-            logDiag("error", "Обёртки пароля/recovery изменены на " +
-              "другом устройстве")
-            setError("Пароль или recovery изменены на другом " +
-              "устройстве. Если это были не вы, смените пароль и " +
-              "ключ восстановления и отзовите устройства.")
+          // Ключ тот же, но обёртки пароля/recovery мог подменить
+          // любой с full-токеном. Без подтверждения не принимаем.
+          if (wrapsDiffer(loaded.header, cur0.envelope)) {
+            if (rejectedDigestRef.current === loaded.digest) return
+            logDiag("error", "Обёртки пароля/recovery изменены извне")
+            // Следующий опрос не должен открыть второй такой же диалог.
+            rejectedDigestRef.current = loaded.digest
+            const mine = await confirmDialog({
+              title: "Пароль изменён",
+              message: "Пароль или ключ восстановления изменены не на этом " +
+                "устройстве. Это сделали вы?",
+              confirmLabel: "Да, это я",
+              cancelLabel: "Нет или не уверен",
+              danger: true
+            })
+            if (!mine) {
+              const restore = await confirmDialog({
+                title: "Вернуть прежний пароль?",
+                message: "Записать в облако прежние пароль и ключ " +
+                  "восстановления с этого устройства? После этого " +
+                  "отзовите устройства и смените пароль.",
+                confirmLabel: "Вернуть прежние",
+                danger: true
+              })
+              if (restore) {
+                const back = await updateHeaderV2(
+                  { ...cur0, headerDigest: loaded.digest }, cur0.envelope)
+                setLocalSession({
+                  ...sessionRef.current,
+                  envelope: {
+                    ...back.envelope,
+                    revision: sessionRef.current.envelope.revision
+                  },
+                  headerDigest: back.headerDigest
+                })
+              } else {
+                setError("Чужой заголовок не принят. Отзовите устройства " +
+                  "и проверьте, кто менял пароль.")
+              }
+              return
+            }
+            trustWraps(loaded.header)
           }
           const next: Session = {
             ...cur0,
@@ -173,18 +290,20 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   // В офлайн-очередь кладётся дельта относительно базы, а не снимок
   // всего хранилища: buildDelta внутри savePendingDelta заодно
   // считает изменённые заметки для индикатора синхронизации.
-  async function queueSnapshot(localVault: Vault) {
-    const current = sessionRef.current
-    if (!current.v2) return
-
-    const delta = await savePendingDelta(current.key, {
-      vault: localVault,
-      base: current.v2,
-      changed: 0,
-      savedAt: Date.now()
-    })
+  function queueSnapshot(localVault: Vault) {
     pendingRef.current = true
-    return delta.changedCount
+    return serial(async () => {
+      const current = sessionRef.current
+      if (!current.v2) return
+      const delta = await savePendingDelta(current.key, {
+        vault: localVault,
+        base: current.v2,
+        changed: 0,
+        savedAt: Date.now()
+      })
+      unsavedRef.current = false
+      return delta.changedCount
+    })
   }
 
   function registerThisDevice() {
@@ -208,7 +327,11 @@ export function useVaultStore(initial: Session, trusted: boolean) {
         }
       : next
     setLocalSession(mergedSession)
-    pendingRef.current = false
+    for (const note of mergedSession.vault.notes) {
+      removedIdsRef.current.delete(note.id)
+    }
+    pendingRef.current = hasNewerLocal
+    unsavedRef.current = hasNewerLocal && unsavedRef.current
     awaitingOfferRef.current = false
     setPendingOffer(0)
     setConflict(null)
@@ -222,13 +345,9 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     // Но её снимок записан со старой базой: после перезапуска наша же
     // публикация выглядела бы чужой правкой. Переписываем с новой.
     if (hasNewerLocal) {
-      await (outboxRef.current = outboxRef.current
-        .then(() => queueSnapshot(sessionRef.current.vault))
-        .then(() => {}, () => {}))
+      await queueSnapshot(sessionRef.current.vault).catch(() => {})
     } else {
-      await (outboxRef.current = outboxRef.current
-        .then(() => clearPending(mergedSession.vault.id))
-        .catch(() => {}))
+      await clearQueue(mergedSession.vault.id).catch(() => {})
     }
     if (trusted && next.v2) {
       void saveFastSnapshot(mergedSession.key, {
@@ -415,48 +534,38 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   // stored: правка записана на устройстве. synced: отработала отправка.
   function commit(transform: (v: Vault) => Vault) {
     const before = sessionRef.current
-    const transformed = transform(before.vault)
-
-    const previousBodies = new Map(
-      before.vault.notes.map(n => [n.id, n.body])
-    )
-    const nextVault: Vault = {
-      ...transformed,
-      notes: transformed.notes.map(note =>
-        previousBodies.get(note.id) === note.body
-          ? note
-          : { ...note, body: markTasks(note.body) }
-      )
-    }
-
-    const kept = new Set(nextVault.notes.map(n => n.id))
-    for (const id of kept) removedIdsRef.current.delete(id)
-    for (const note of before.vault.notes) {
-      if (!kept.has(note.id)) removedIdsRef.current.add(note.id)
-    }
+    const nextVault = applyTransform(before.vault, transform)
+    const hold = holdRef.current
+    hold?.transforms.push(transform)
 
     const mySeq = ++localMutationSeqRef.current
     awaitingOfferRef.current = false
     setPendingOffer(0)
+    pendingRef.current = true
     setLocalSession({ ...before, vault: nextVault })
 
-    const stored = outboxRef.current
-      .then(() => queueSnapshot(nextVault))
-      .then(() => {}, () => {
-        throw new Error(
-          "Не удалось сохранить на устройстве. Проверьте свободное место.")
-      })
+    const write = hold && !hold.disk
+      ? hold.ready.then(() => queueSnapshot(sessionRef.current.vault))
+      : queueSnapshot(nextVault)
+    let failed = false
+    const stored = write.then(() => {}, () => {
+      failed = true
+      unsavedRef.current = true
+      throw new Error(SAVE_FAILED)
+    })
     const settled = stored.catch(() => {})
-    outboxRef.current = settled
 
     const synced = withWriting(async () => {
       await settled
-      if (localMutationSeqRef.current !== mySeq) return
-      await attemptSync(
-        sessionRef.current.vault,
-        conflictRef.current?.choices,
-        mySeq
-      )
+      if (localMutationSeqRef.current === mySeq) {
+        await attemptSync(
+          sessionRef.current.vault,
+          conflictRef.current?.choices,
+          mySeq
+        )
+      }
+      // Ошибка записи видна и тогда, когда вызывающий ждёт только synced.
+      if (failed && unsavedRef.current) setError(SAVE_FAILED)
     })
 
     return { stored, synced }
@@ -468,19 +577,38 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     await commit(transform).synced
   }
 
+  // Решение принимается по снимку, а применяется к тому, что есть
+  // сейчас: заново читаем облако и сливаем с текущим хранилищем.
   async function applyConflicts() {
     const current = conflictRef.current
     if (!current) return
 
     await withWriting(async () => {
-      const date = new Date().toLocaleDateString("ru-RU")
+      const remote = await loadRemoteState(sessionRef.current.key)
+      let local: Vault
+      let result: MergeResult
+      do {
+        local = sessionRef.current.vault
+        result = await reconcile(
+          sessionRef.current.key, sessionRef.current.v2, local.notes, remote)
+      } while (local !== sessionRef.current.vault)
+
+      const seen = new Set(current.result.conflicts.map(c => c.signature))
+      const choices = conflictRef.current?.choices ?? current.choices
+      if (result.conflicts.some(c => !seen.has(c.signature))) {
+        setConflict({ result, remote, choices })
+        setShowConflicts(true)
+        setError("Пока конфликт ждал решения, заметки изменились. " +
+          "Проверьте обновлённый список и примените ещё раз.")
+        return
+      }
+
       const notes = resolveConflicts(
-        current.result,
-        current.choices,
-        date
-      )
+        result, choices, new Date().toLocaleDateString("ru-RU"))
       const resolved: Vault = {
-        ...sessionRef.current.vault,
+        ...local,
+        ...mergeMeta(sessionRef.current.v2?.meta, local, remote.vault),
+        folders: mergeFolderMeta(local.folders, remote.vault.folders),
         notes
       }
       for (const note of notes) removedIdsRef.current.delete(note.id)
@@ -490,18 +618,22 @@ export function useVaultStore(initial: Session, trusted: boolean) {
       setLocalSession({
         ...sessionRef.current,
         vault: resolved,
-        v2: current.remote.state,
+        v2: remote.state,
         envelope: {
           ...sessionRef.current.envelope,
-          revision: current.remote.generation
+          revision: remote.generation
         }
       })
-      await attemptSync(resolved, current.choices)
+      await attemptSync(resolved, choices)
+    }).catch(error => {
+      setError(error instanceof Error
+        ? error.message
+        : "Не удалось применить решение.")
     })
   }
 
   async function retryPending() {
-    if (writing.current || conflictRef.current) return
+    if (writing.current || conflictRef.current || holdRef.current) return
     if (!pendingRef.current) return
 
     await withWriting(async () => {
@@ -556,6 +688,13 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     pendingOffer,
     setPendingOffer,
     pendingRef,
+    unsavedRef,
+    restored: initialHold.ready,
+    finishRestore,
+    beginHold,
+    endHold,
+    queueSnapshot,
+    clearQueue,
     awaitingOfferRef,
     setLocalSession,
     publishWidgetFeed,

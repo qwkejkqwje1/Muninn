@@ -121,6 +121,10 @@ export interface PublicLinkRecord {
 }
 
 const PUBLIC_REGISTRY_KEY = "muninn.publicLinks"
+
+export function clearPublicLinks(): void {
+  try { localStorage.removeItem(PUBLIC_REGISTRY_KEY) } catch { /* нет хранилища */ }
+}
 const AI_REGISTRY_KEY = "muninn.aiGrants"
 
 function readRegistry<T>(key: string): T[] {

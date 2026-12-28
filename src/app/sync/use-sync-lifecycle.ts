@@ -10,8 +10,9 @@ import { useVaultStore } from "./use-vault-store"
 type Deps =
   Pick<ReturnType<typeof useVaultStore>,
     "pullRemote" | "sessionRef" | "pendingRef" | "setSyncInfo" |
-    "setLocalSession" | "retryPending" | "publishWidgetFeed" |
-    "registerThisDevice" | "awaitingOfferRef" | "setError"> &
+    "retryPending" | "publishWidgetFeed" |
+    "registerThisDevice" | "awaitingOfferRef" | "setError" |
+    "finishRestore"> &
   Pick<ReturnType<typeof useInbox>,
     "pullInbox"> &
   {
@@ -20,8 +21,8 @@ type Deps =
 
 export function useSyncLifecycle({
   pullRemote, sessionRef, initial, pendingRef, setSyncInfo,
-  setLocalSession, retryPending, publishWidgetFeed, registerThisDevice,
-  pullInbox, awaitingOfferRef, setError
+  retryPending, publishWidgetFeed, registerThisDevice,
+  pullInbox, awaitingOfferRef, setError, finishRestore
 }: Deps) {
   useSyncPull(pullRemote, () =>
     sessionRef.current.v2?.generation ?? 0)
@@ -58,23 +59,15 @@ export function useSyncLifecycle({
         const snapshot = result.value
         if (snapshot.vault.id !== initial.vault.id) return
 
-        pendingRef.current = true
+        finishRestore(snapshot)
         setSyncInfo({
           kind: "pending",
           changed: snapshot.changed
         })
-        setLocalSession({
-          ...sessionRef.current,
-          vault: snapshot.vault,
-          v2: snapshot.base,
-          envelope: {
-            ...sessionRef.current.envelope,
-            revision: snapshot.base.generation
-          }
-        })
         void retryPending()
       })
       .catch(() => {})
+      .then(() => { if (!cancelled) finishRestore() })
       .then(() => pullRemote())
       .catch(() => {})
       // Фид виджета при открытии: хэш в памяти пуст, поэтому одна

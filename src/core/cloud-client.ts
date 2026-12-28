@@ -503,8 +503,8 @@ export async function publishRekey(
   revokeAccess = false,
   // 1.0.9: CAS заголовка — хэш, который сессия видела при загрузке.
   expectedHeaderSha256?: string
-): Promise<void> {
-  await request("/api/v1/rekey", {
+): Promise<{ revokeFailed?: boolean } | void> {
+  const result = await request<{ revokeFailed?: boolean }>("/api/v1/rekey", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -515,6 +515,7 @@ export async function publishRekey(
     })
   })
   setCloudStatus("saved")
+  return result
 }
 
 export interface ObjectMeta {

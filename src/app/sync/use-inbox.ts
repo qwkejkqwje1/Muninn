@@ -1,4 +1,5 @@
 import { useRef } from "react"
+import { z } from "zod"
 import { copyTextDialog } from "../../components/ConfirmDialog"
 import { issueWidgetToken, revokeWidgetToken, fetchInbox, ackInbox } from "../../core/cloud-client"
 import { base64 } from "../../core/crypto"
@@ -16,12 +17,12 @@ import { useVaultStore } from "./use-vault-store"
 // Внешний мир: API входящих, запечатанный ящик и виджет.
 type Deps =
   Pick<ReturnType<typeof useVaultStore>,
-    "sessionRef" | "change" | "writing" | "conflictRef"> &
+    "sessionRef" | "change" | "commit" | "restored" | "writing" | "conflictRef"> &
   Pick<ReturnType<typeof useToast>,
     "setToast">
 
 export function useInbox({
-  sessionRef, change, setToast, writing, conflictRef
+  sessionRef, change, commit, restored, setToast, writing, conflictRef
 }: Deps) {
   async function connectWidget() {
     const { widgetKey, raw } = await generateWidgetKey(sessionRef.current.key)
@@ -52,6 +53,7 @@ export function useInbox({
     }
     inboxPullingRef.current = true
     try {
+      await restored
       const items = await fetchInbox()
       if (!items.length) return 0
 
@@ -83,7 +85,6 @@ export function useInbox({
         // запись остаётся на сервере до следующей синхронизации.
         if (item.body.startsWith(SEALED_PREFIX) &&
             !sessionRef.current.vault.inboxKey) continue
-        handled.push(item.id)
         let title = item.title
         let body = item.body
         let itemFolder = item.folder
@@ -106,7 +107,8 @@ export function useInbox({
             tags = opened.tags ?? tags
             mode = opened.kind ?? mode
           } catch {
-            // Если конверт не расшифровался — оставим как есть с пометкой, не теряя запись
+            // Не расшифровалось: оставляем в ящике, не подтверждаем.
+            continue
           }
         }
 
@@ -117,7 +119,10 @@ export function useInbox({
           new Date(item.createdAt || Date.now()),
           folderPaths
         )
+        handled.push(item.id)
         const n = newNote(capture?.body ?? body)
+        // Повторная доставка той же записи не создаёт дубль.
+        if (z.uuid().safeParse(item.id).success) n.id = item.id
         n.title = title || capture?.title || ""
         n.folder = itemFolder || capture?.folder || "Входящие"
         n.tags = [...new Set([...tags])]
@@ -130,10 +135,17 @@ export function useInbox({
 
       if (!handled.length) return 0
       addedNotes.reverse()
-      await change(v => commands.reduce(
-        (next, command) => applyWidgetCommand(
-          next, command, new Date().toLocaleDateString("sv"), folderPaths).vault,
-        { ...v, notes: [...addedNotes, ...v.notes] }))
+      const { stored, synced } = commit(v => {
+        const have = new Set(v.notes.map(n => n.id))
+        const fresh = addedNotes.filter(n => !have.has(n.id))
+        return commands.reduce(
+          (next, command) => applyWidgetCommand(
+            next, command, new Date().toLocaleDateString("sv"), folderPaths).vault,
+          { ...v, notes: [...fresh, ...v.notes] })
+      })
+      // Подтверждаем только то, что уже лежит на устройстве или в облаке.
+      synced.catch(() => {})
+      await stored.catch(() => synced)
       await ackInbox(handled).catch(() => {})
       if (!addedNotes.length) return commands.length
 

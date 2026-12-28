@@ -48,6 +48,8 @@ export default defineConfig({
       },
       workbox: {
         cleanupOutdatedCaches: true,
+        // Чтобы чанки первого же визита попали в runtime-кэш.
+        clientsClaim: true,
         navigateFallback: "/index.html",
         // Редкие подмножества Manrope браузер скачает сам, если
         // встретит такие буквы; заранее всем их качать незачем.

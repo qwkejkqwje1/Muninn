@@ -354,6 +354,17 @@ export function buildObsidianZip(vault: Vault): Uint8Array {
       }
     }
 
+    for (const file of n.files ?? []) {
+      if (!file.data) {
+        throw new Error(
+          "Вложение «" + file.name + "» не загружено: " +
+          "экспорт остановлен, чтобы не потерять данные.")
+      }
+      const fileName = file.id + "-" + safeName(file.name)
+      files["Attachments/" + fileName] = bytes64(file.data)
+      md += "\n\n[[Attachments/" + fileName + "]]"
+    }
+
     files[name] = strToU8(md)
   }
 

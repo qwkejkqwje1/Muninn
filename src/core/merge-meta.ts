@@ -2,7 +2,7 @@
 // берётся с другого устройства.
 import type { Vault } from "./models"
 
-type Meta = Pick<Vault, "searches" | "sectionPrefs" | "widgetKey">
+type Meta = Pick<Vault, "searches" | "sectionPrefs" | "widgetKey" | "inboxKey">
 
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
@@ -11,7 +11,8 @@ const pick = <T>(base: T, local: T, remote: T): T =>
   equal(local, base) ? remote : local
 
 export const metaOf = (v: Meta): Meta => structuredClone({
-  searches: v.searches, sectionPrefs: v.sectionPrefs, widgetKey: v.widgetKey
+  searches: v.searches, sectionPrefs: v.sectionPrefs, widgetKey: v.widgetKey,
+  inboxKey: v.inboxKey
 })
 
 // Запись словаря (значки, ярлыки разделов, цвета): по ключам,
@@ -72,6 +73,8 @@ export function mergeMeta(base: Meta | undefined, local: Meta, remote: Meta): Me
           ...(Object.keys(colors).length ? { colors } : {})
         }
       : undefined,
+    inboxKey: pick(base?.inboxKey,
+      local.inboxKey, remote.inboxKey) ?? (base ? undefined : remote.inboxKey),
     widgetKey: pick(base?.widgetKey,
       local.widgetKey, remote.widgetKey) ?? (base ? undefined : remote.widgetKey)
   }

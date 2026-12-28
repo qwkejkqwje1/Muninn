@@ -1,3 +1,5 @@
+import { clearPublicLinks } from "../core/external"
+import { trustWraps } from "../core/wraps"
 import { useState, useMemo, useEffect, useRef } from "react"
 import { alertDialog, confirmDialog } from "../components/ConfirmDialog"
 import { hydrateVault } from "../core/attachment-cache"
@@ -17,7 +19,6 @@ import {
 import { logDiag } from "../core/diag-log"
 import { backup, backupChunkedZip, exportObsidian } from "../core/portable"
 import { markBackupDownloaded } from "../core/backup-reminder"
-import { clearPending } from "../core/queue"
 import { base64PayloadBytes, formatBytes } from "../core/storage-usage"
 import { clearTrust, rememberDevice } from "../core/trust"
 import { checkVault } from "../core/vault-check"
@@ -34,16 +35,34 @@ type Deps =
   Pick<ReturnType<typeof useVaultStore>,
     "vault" | "withWriting" | "sessionRef" | "setLocalSession" |
     "deviceRef" | "pendingRef" | "setError" | "setBusy" | "writing" |
-    "conflictRef" | "session"> &
+    "conflictRef" | "session" | "restored" | "beginHold" | "endHold" |
+    "queueSnapshot" | "clearQueue"> &
   Pick<ReturnType<typeof useEditorTabs>,
     "editor"> &
   {
     trusted: boolean
   }
 
+// Ссылки на объекты после ротации берём из перешифрованного
+// хранилища: черновик мог принести старые.
+function keepRefs(vault: Vault, rotated: Vault): Vault {
+  const refs = new Map(rotated.notes.flatMap(n =>
+    [...n.images, ...(n.files ?? [])].map(a => [a.id, a] as const)))
+  const swap = <T extends { id: string }>(a: T) => (refs.get(a.id) as T | undefined) ?? a
+  return {
+    ...vault,
+    notes: vault.notes.map(n => ({
+      ...n,
+      images: n.images.map(swap),
+      ...(n.files ? { files: n.files.map(swap) } : {})
+    }))
+  }
+}
+
 export function useMaintenance({
   vault, editor, withWriting, sessionRef, setLocalSession, deviceRef,
-  pendingRef, trusted, setError, setBusy, writing, conflictRef, session
+  pendingRef, trusted, setError, setBusy, writing, conflictRef, session,
+  restored, beginHold, endHold, queueSnapshot, clearQueue
 }: Deps) {
   const [cloudStats, setCloudStats] = useState<CloudStorageStats | null>(null)
 
@@ -129,6 +148,7 @@ export function useMaintenance({
     fullKeyRotation = false,
     revokeAccess = false
   ): Promise<string | undefined> {
+    await restored
     const current = sessionRef.current
     if (fullKeyRotation && current.v2?.damaged?.length) {
       throw new Error("Есть повреждённые заметки: смена ключа потеряла бы их.")
@@ -142,7 +162,14 @@ export function useMaintenance({
       )
       const { envelope: sealed, headerDigest } =
         await updateHeaderV2(current, nextEnvelope)
-      setLocalSession({ ...current, envelope: sealed, headerDigest })
+      // Пока шёл запрос, могли появиться правки: берём текущую сессию.
+      const latest = sessionRef.current
+      trustWraps(sealed)
+      setLocalSession({
+        ...latest,
+        envelope: { ...sealed, revision: latest.envelope.revision },
+        headerDigest
+      })
       // 1.0.9: снимок доверенного устройства обновляем сразу, а не
       // при следующей правке заметки: иначе перезагрузка поднимала
       // старый пароль и хэш, и вторая смена пароля упиралась в
@@ -151,101 +178,128 @@ export function useMaintenance({
         void saveFastSnapshot(current.key, {
           header: sealed,
           headerDigest,
-          vault: current.vault,
-          v2: current.v2,
+          vault: sessionRef.current.vault,
+          v2: sessionRef.current.v2 ?? current.v2,
           savedAt: Date.now()
         })
       }
       return recovery
     }
 
-    // 1.0.9: CAS заголовка проверяем до дорогой перешифровки:
-    // пароль могли сменить на другом устройстве после загрузки.
-    const expectedHeaderSha256 = await resolveHeaderDigest(current)
+    const hold = beginHold()
+    let revokeFailed = false
+    try {
+      // 1.0.9: CAS заголовка проверяем до дорогой перешифровки:
+      // пароль могли сменить на другом устройстве после загрузки.
+      const expectedHeaderSha256 = await resolveHeaderDigest(current)
 
-    // Полная ротация 256-битного ключа хранилища: загружаем все оригиналы,
-    // генерируем новый vaultKey + Argon2id-обёртку и перешифровываем все объекты.
-    const hydrated = await hydrateVault(current, current.vault, {
-      includeDeleted: true
-    })
-    const strippedVault: Vault = {
-      ...hydrated,
-      notes: hydrated.notes.map(n => ({
-        ...n,
-        images: n.images.map(img => ({
-          ...img,
-          objectId: undefined,
-          hash: undefined,
-          thumbObjectId: undefined,
-          thumbHash: undefined
-        })),
-        files: n.files?.map(f => ({
-          ...f,
-          objectId: undefined,
-          hash: undefined
+      // Полная ротация 256-битного ключа хранилища: загружаем все оригиналы,
+      // генерируем новый vaultKey + Argon2id-обёртку и перешифровываем все объекты.
+      const hydrated = await hydrateVault(current, current.vault, {
+        includeDeleted: true
+      })
+      const strippedVault: Vault = {
+        ...hydrated,
+        notes: hydrated.notes.map(n => ({
+          ...n,
+          images: n.images.map(img => ({
+            ...img,
+            objectId: undefined,
+            hash: undefined,
+            thumbObjectId: undefined,
+            thumbHash: undefined
+          })),
+          files: n.files?.map(f => ({
+            ...f,
+            objectId: undefined,
+            hash: undefined
+          }))
         }))
-      }))
-    }
-    const { session: rotated, recovery } = await rotateVaultKey(
-      current.envelope,
-      currentPass,
-      nextPass,
-      strippedVault
-    )
-    // Ключи виджета задач и sealed inbox завёрнуты в vaultKey:
-    // переоборачиваем под новый, иначе виджет и inbox молча умрут.
-    // Сами ключи не меняются, конфиг Pogodel продолжает работать.
-    const rewrappedVault = await rewrapVaultKeys(
-      current.key, rotated.key, strippedVault)
-    const persisted = await persistV2(
-      {
-        ...rotated,
-        vault: rewrappedVault,
-        v2: {
-          manifestId: current.v2?.manifestId ?? null,
-          generation: current.v2?.generation ?? 0,
-          noteObjects: {},
-          attachments: {},
-          history: await reencryptHistory(current, rotated.key)
-        }
-      },
-      rewrappedVault,
-      deviceRef.current.id,
-      // Заголовок и манифест переключаются одной операцией.
-      (expected, manifestId, generation) =>
-        publishRekey(expected, manifestId, generation,
-          rotated.envelope, revokeAccess, expectedHeaderSha256)
-    )
-    persisted.headerDigest =
-      await headerDigestOfEnvelope(rotated.envelope)
-    setLocalSession(persisted)
-    // Очередь под старым ключом новым не читается, а все правки
-    // только что опубликованы под новым: удаляем её целиком,
-    // чтобы зашифрованные заметки не остались на устройстве.
-    await clearPending(persisted.vault.id).catch(() => {})
-    pendingRef.current = false
-    await clearFastSnapshot()
-    if (revokeAccess) {
-      // Токен этого устройства тоже отозван: доверие сбрасываем,
-      // следующий вход — с ключом сервера и мастер-паролем.
-      // disconnectCloud: иначе первый же опрос получит 401 и
-      // приложение закроется (1.0.6) до того, как пользователь
-      // успеет сохранить новый ключ восстановления.
-      await clearTrust().catch(() => {})
-      disconnectCloud()
-    } else if (trusted) {
-      await rememberDevice(persisted)
-      if (persisted.v2) {
-        void saveFastSnapshot(persisted.key, {
-          header: persisted.envelope,
-          headerDigest: persisted.headerDigest,
-          vault: persisted.vault,
-          v2: persisted.v2,
-          savedAt: Date.now()
-        })
       }
+      const { session: rotated, recovery } = await rotateVaultKey(
+        current.envelope,
+        currentPass,
+        nextPass,
+        strippedVault
+      )
+      // Ключи виджета задач и sealed inbox завёрнуты в vaultKey:
+      // переоборачиваем под новый, иначе виджет и inbox молча умрут.
+      // Сами ключи не меняются, конфиг Pogodel продолжает работать.
+      const rewrappedVault = await rewrapVaultKeys(
+        current.key, rotated.key, strippedVault)
+      const persisted = await persistV2(
+        {
+          ...rotated,
+          vault: rewrappedVault,
+          v2: {
+            manifestId: current.v2?.manifestId ?? null,
+            generation: current.v2?.generation ?? 0,
+            noteObjects: {},
+            attachments: {},
+            history: await reencryptHistory(current, rotated.key)
+          }
+        },
+        rewrappedVault,
+        deviceRef.current.id,
+        // Заголовок и манифест переключаются одной операцией.
+        async (expected, manifestId, generation) => {
+          const reply = await publishRekey(expected, manifestId, generation,
+            rotated.envelope, revokeAccess, expectedHeaderSha256)
+          revokeFailed = Boolean(reply?.revokeFailed)
+        }
+      )
+      persisted.headerDigest =
+        await headerDigestOfEnvelope(rotated.envelope)
+      trustWraps(rotated.envelope)
+      // Правки, сделанные во время ротации, повторяем поверх результата.
+      const { vault: latestVault, replayed } = endHold(hold, persisted.vault)
+      setLocalSession({
+        ...persisted,
+        vault: replayed ? keepRefs(latestVault, persisted.vault) : latestVault
+      })
+      // Очередь под старым ключом новым не читается, а все правки
+      // только что опубликованы под новым: удаляем её целиком,
+      // чтобы зашифрованные заметки не остались на устройстве.
+      await clearQueue(persisted.vault.id).catch(() => {})
+      pendingRef.current = false
+      if (replayed) {
+        await queueSnapshot(sessionRef.current.vault).catch(() => {})
+      }
+      await clearFastSnapshot()
+      // Реестр публичных ссылок содержит ключи расшифровки.
+      if (revokeAccess && !revokeFailed) clearPublicLinks()
+      if (revokeFailed) {
+        // Не отключаемся: владельцу нужен доступ, чтобы отозвать повторно.
+        void alertDialog("Ключ сменён, но отозвать доступы не удалось: " +
+          "старые токены могут работать. Отзовите устройства вручную " +
+          "или повторите смену ключа с отзывом.", "Отзыв не выполнен")
+      }
+      if (revokeAccess && !revokeFailed) {
+        // Токен этого устройства тоже отозван: доверие сбрасываем,
+        // следующий вход — с ключом сервера и мастер-паролем.
+        // disconnectCloud: иначе первый же опрос получит 401 и
+        // приложение закроется (1.0.6) до того, как пользователь
+        // успеет сохранить новый ключ восстановления.
+        await clearTrust().catch(() => {})
+        disconnectCloud()
+      } else if (trusted) {
+        await rememberDevice(persisted)
+        if (persisted.v2) {
+          void saveFastSnapshot(persisted.key, {
+            header: persisted.envelope,
+            headerDigest: persisted.headerDigest,
+            vault: sessionRef.current.vault,
+            v2: persisted.v2,
+            savedAt: Date.now()
+          })
+        }
+      }
+      return recovery
+    } finally {
+      // Ошибка ротации: правки уже в сессии и в очереди, снимаем удержание.
+      if (hold.transforms.length) hold.transforms = []
+      endHold(hold, sessionRef.current.vault)
     }
-    return recovery
   }
 
   // Только чтение: реестр сервера против локального состояния.
@@ -417,6 +471,13 @@ export function useMaintenance({
       setError("Нет активного облачного манифеста.")
       return
     }
+    if (!(await confirmDialog({
+      title: "Сборка мусора",
+      message: "Удаление необратимо. Сначала синхронизируйте все устройства: " +
+        "их неотправленные правки и вложения могут быть удалены.",
+      confirmLabel: "Все синхронизированы, удалить",
+      danger: true
+    }))) return
 
     setBusy(true)
     setError("")
@@ -508,9 +569,14 @@ export function useMaintenance({
         setCleanupMessage(
           "Другое устройство сохранило изменения, пересчитываю план…"
         )
-        const remote = await loadRemoteState(current.key)
+        const before = sessionRef.current
+        const remote = await loadRemoteState(before.key)
+        if (sessionRef.current !== before || pendingRef.current) {
+          throw new Error("Во время чистки появились правки. " +
+            "Запустите сборку мусора ещё раз.")
+        }
         setLocalSession({
-          ...current,
+          ...before,
           vault: remote.vault,
           v2: remote.state,
           envelope: { ...current.envelope, revision: remote.generation }
@@ -578,6 +644,11 @@ export function useMaintenance({
         }
       }
       markBackupDownloaded()
+      const damaged = session.v2?.damaged?.length ?? 0
+      if (damaged) {
+        await alertDialog("Копия неполная: не вошли повреждённые заметки (" +
+          damaged + "). Не удаляйте ничего из облака.", "Резервная копия")
+      }
     } catch (e) {
       setError(
         e instanceof Error

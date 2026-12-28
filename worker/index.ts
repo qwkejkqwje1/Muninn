@@ -555,6 +555,9 @@ const HEADER_HISTORY_KEEP_OLD = 50
 const HEADER_HISTORY_MIN_AGE_MS = 30 * 24 * 60 * 60 * 1000
 const HEADER_CHANGE_LIMIT = 10
 const HEADER_CHANGE_WINDOW_MS = 24 * 60 * 60 * 1000
+// Один запрос с огромным generation навсегда запер бы публикации.
+const GENERATION_STEP_MAX = 1000
+const SCHEMA_MISSING = /no such (table|column)/i
 
 // 1.0.9: счётчик смен заголовка — отдельная таблица
 // header_change_log, а не записи истории: дедупликация истории
@@ -615,8 +618,10 @@ async function claimHeader(
   } catch {
     try {
       result = await run(false)
-    } catch {
-      return "norow"
+    } catch (error) {
+      // Только старая схема; сбой D1 не должен отключать CAS.
+      if (SCHEMA_MISSING.test(String(error))) return "norow"
+      throw error
     }
   }
   if (result.meta.changes === 1) {
@@ -1077,13 +1082,14 @@ async function publishHead(
     const runRekey = (withLimit: boolean) => env.DB.prepare(
       "UPDATE cloud_head SET manifest_id = ?, generation = ?, " +
       "saved_at = ?, header = ? WHERE id = 1 AND manifest_id = ? " +
-      "AND generation < ? AND (header IS ? OR header IS NULL)" +
+      "AND generation < ? AND ? - generation <= ? " +
+      "AND (header IS ? OR header IS NULL)" +
       (withLimit
         ? " AND (SELECT COUNT(*) FROM header_change_log " +
           "WHERE created_at > ?) < ?"
         : ""))
       .bind(manifestId, generation, now, header, expectedManifestId,
-        generation, previousHeader,
+        generation, generation, GENERATION_STEP_MAX, previousHeader,
         ...(withLimit
           ? [now - HEADER_CHANGE_WINDOW_MS, HEADER_CHANGE_LIMIT]
           : []))
@@ -1100,8 +1106,10 @@ async function publishHead(
   } else {
     result = await env.DB.prepare(`UPDATE cloud_head
       SET manifest_id = ?, generation = ?, saved_at = ?
-      WHERE id = 1 AND manifest_id = ? AND generation < ?`)
-      .bind(manifestId, generation, now, expectedManifestId, generation).run()
+      WHERE id = 1 AND manifest_id = ? AND generation < ?
+      AND ? - generation <= ?`)
+      .bind(manifestId, generation, now, expectedManifestId, generation,
+        generation, GENERATION_STEP_MAX).run()
   }
   if (result.meta.changes !== 1) {
     if (rekey) {
@@ -1123,26 +1131,34 @@ async function publishHead(
     await saveHeaderHistory(env, previousHeader, header!, "rekey")
     if (rekeyCounted) await logHeaderChange(env)
   }
+  let revokeFailed = false
   if (rekey && revokeAccess === true) {
     // Ротация из-за подозрения на взлом: старые токены устройств
     // и виджета умирают вместе со старым ключом. Главный ключ
     // сервера не трогаем — им владелец войдёт и перевыпустит.
-    await env.DB.prepare("DELETE FROM device_tokens").run()
-      .catch(() => {})
-    await revokeWidgetToken(env).catch(() => {})
+    // Ключ уже сменён, поэтому ошибку не бросаем, а сообщаем.
+    // Отсутствие таблицы (старая схема) ошибкой не считается.
+    const revoke = async (job: () => Promise<unknown>) => {
+      try { await job() } catch (error) {
+        if (!SCHEMA_MISSING.test(String(error))) revokeFailed = true
+      }
+    }
+    const wipe = (table: string) =>
+      revoke(() => env.DB.prepare("DELETE FROM " + table).run())
+    await wipe("device_tokens")
+    await revoke(() => revokeWidgetToken(env))
     // 1.0.6: внешний контур отзывается целиком — публичные снимки
     // и AI-доступы не должны переживать ротацию из-за взлома.
-    // catch: старая схема без таблиц ротацию не ломает.
-    await env.DB.prepare("DELETE FROM external_payload_chunks").run()
-      .catch(() => {})
-    await env.DB.prepare("DELETE FROM public_snapshots").run()
-      .catch(() => {})
-    await env.DB.prepare("DELETE FROM ai_grants").run()
-      .catch(() => {})
+    await wipe("external_payload_chunks")
+    await wipe("public_snapshots")
+    await wipe("ai_grants")
   }
   if (!rekey) await pruneManifests(env, manifestId!)
   notifySignal(env, ctx, generation!)
-  return json({ ok: true, manifestId, generation, savedAt: now })
+  return json({
+    ok: true, manifestId, generation, savedAt: now,
+    ...(revokeFailed ? { revokeFailed: true } : {})
+  })
 }
 
 async function listObjects(env: Env): Promise<Response> {

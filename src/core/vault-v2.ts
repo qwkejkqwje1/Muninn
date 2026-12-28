@@ -40,6 +40,20 @@ export {
   encryptObject, padNoteJsonBytes
 } from "./vault-v2-codec"
 
+// Битые байты в кэше не должны давать вечную ошибку: при сбое
+// расшифровки один раз перечитываем объект из облака.
+async function decryptCached(key: CryptoKey, id: string, kind: string) {
+  const bytes = await getObject(id)
+  try {
+    return await decryptObject(key, id, kind, bytes)
+  } catch (error) {
+    await deleteCachedObject(id).catch(() => {})
+    const fresh = await getObject(id).catch(() => null)
+    if (!fresh) throw error
+    return decryptObject(key, id, kind, fresh)
+  }
+}
+
 // Загрузка одного зашифрованного объекта вложения/миниатюры.
 // Если данных в памяти нет (ленивая картинка), существующая ссылка
 // сохраняется как есть: объект уже в облаке, перекачивать нечего.
@@ -270,7 +284,8 @@ async function putHeaderCas(
 
 export async function persistV2(
   session: Session, input: Vault, deviceId?: string,
-  publish: typeof publishHead = publishHead,
+  publish: (...args: Parameters<typeof publishHead>) => Promise<unknown> =
+    publishHead,
   onProgress?: (done: number, total: number) => void
 ): Promise<Session> {
   if (input.notes.length > MAX_NOTES)
@@ -636,8 +651,7 @@ export async function loadNoteVersion(
 export async function loadNoteObject(
   key: CryptoKey, objectId: string
 ): Promise<Note> {
-  const bytes = await getObject(objectId)
-  const plain = await decryptObject(key, objectId, "note", bytes)
+  const plain = await decryptCached(key, objectId, "note")
   const note = noteSchema.parse(JSON.parse(dec.decode(plain)))
   // Полные картинки старой версии здесь не нужны.
   for (const image of note.images) image.data = undefined
@@ -755,7 +769,8 @@ export async function createV2(password: string) {
   const created = await createVault(password)
   const headerBytes = enc.encode(
     JSON.stringify(created.session.envelope))
-  await putObject(HEADER_ID, "header", headerBytes)
+  // Только если заголовка ещё нет: чужое хранилище не перезаписываем.
+  await putHeaderCas(headerBytes, "none")
   const session = await persistV2(
     { ...created.session, headerDigest: await headerDigestOf(headerBytes) },
     created.session.vault)
@@ -797,7 +812,7 @@ export async function loadRemoteState(
   if (!head.exists || !head.manifestId)
     throw new Error("Облачное хранилище не найдено.")
   const read = async (id: string) => await decodeManifestBytes(
-    await decryptObject(key, id, "manifest", await getObject(id)))
+    await decryptCached(key, id, "manifest"))
   const root = await read(head.manifestId)
   let chunks: string[] | undefined
   let joined: unknown = root
