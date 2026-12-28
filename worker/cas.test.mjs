@@ -48,14 +48,18 @@ function makeEnv() {
             if (sql.includes("FROM cloud_objects WHERE object_id IN")) {
               const results = args
                 .filter(id => objects.has(id))
-                .map(id => ({ object_id: id }))
+                .map(id => ({ object_id: id, kind: objects.get(id).kind,
+                  created_at: objects.get(id).created_at }))
               return { results }
             }
             return { results: [] }
           },
           async run() {
+            // 1.0.15: claim/confirm/rollback реестра — честно, как D1.
             if (sql.includes("INSERT INTO cloud_objects")) {
               const [object_id, kind, encrypted_size, content_sha256, created_at] = args
+              if (sql.includes("DO NOTHING") && objects.has(object_id))
+                return { meta: { changes: 0 } }
               objects.set(object_id, {
                 object_id,
                 kind,
@@ -63,6 +67,43 @@ function makeEnv() {
                 content_sha256,
                 created_at
               })
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("UPDATE cloud_objects SET encrypted_size")) {
+              const [encrypted_size, content_sha256, created_at,
+                object_id, oldSha, oldCreated] = args
+              const row = objects.get(object_id)
+              if (!row || row.content_sha256 !== oldSha ||
+                  row.created_at !== oldCreated)
+                return { meta: { changes: 0 } }
+              Object.assign(row, { encrypted_size, content_sha256, created_at })
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("UPDATE cloud_objects SET created_at = ? WHERE object_id = ? AND content_sha256")) {
+              const [created_at, object_id, sha, lease] = args
+              const row = objects.get(object_id)
+              if (!row || row.content_sha256 !== sha ||
+                  row.created_at !== lease)
+                return { meta: { changes: 0 } }
+              row.created_at = created_at
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("UPDATE cloud_objects SET created_at")) {
+              const [created_at, object_id, before] = args
+              const row = objects.get(object_id)
+              if (!row || !(row.created_at < before))
+                return { meta: { changes: 0 } }
+              row.created_at = created_at
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("DELETE FROM cloud_objects")) {
+              const [object_id, sha, lease] = args
+              const row = objects.get(object_id)
+              if (!row || row.content_sha256 !== sha ||
+                  row.created_at !== lease)
+                return { meta: { changes: 0 } }
+              objects.delete(object_id)
+              return { meta: { changes: 1 } }
             }
             return { meta: { changes: 1 } }
           }

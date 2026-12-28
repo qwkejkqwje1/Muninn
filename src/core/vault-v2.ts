@@ -1,7 +1,8 @@
 import { metaOf } from "./merge-meta"
 import { chunking, joinManifest, splitManifest } from "./manifest-chunks"
 import {
-  base64, bytes64, createVault, sealHeader, unlockVault, unwrapVaultKey,
+  base64, bytes64, createVault, envelopeSchema, sealHeader, unlockVault,
+  unwrapVaultKey,
   type Envelope, type Session, type V2State
 } from "./crypto"
 import {
@@ -9,16 +10,17 @@ import {
   type ImageData, type Note, type Vault
 } from "./models"
 import {
-  CloudError, checkObjectsExist, getHead2, getObject, putObject, publishHead, publishRekey
+  CloudError, checkObjectsExist, checkObjectsExistStrict, getHead2,
+  getObject, putObject, publishHead, publishRekey
 } from "./cloud-client"
 import {
   deleteCachedObject, getCachedObjects, putCachedObject
 } from "./object-cache"
 import {
-  assertNoRollback, hydrateRollbackWatermark, recordGeneration
+  checkNoRollback, clearRollbackWatermark, hydrateRollbackWatermark,
+  recordWatermark
 } from "./rollback-guard"
 import { logDiag } from "./diag-log"
-import { clearRollbackWatermark } from "./rollback-guard"
 import {
   checkManifest, chunkedRootSchema, manifestPartSchema, manifestSchema
 } from "./manifest-schema"
@@ -210,6 +212,34 @@ export async function headerDigestOfEnvelope(
   return headerDigestOf(enc.encode(JSON.stringify(envelope)))
 }
 
+// 1.0.15: заголовок с сервера валидируется схемой при загрузке, а
+// не голым JSON.parse: битый или подменённый header (слабые
+// параметры KDF, чужие обёртки, мусор вместо полей) отклоняется
+// понятной ошибкой до попытки входа, а не падает где-то внутри
+// unwrap или, хуже, принимается как есть.
+function parseHeaderBytes(bytes: Uint8Array): Envelope {
+  let raw: unknown
+  try {
+    raw = JSON.parse(dec.decode(bytes))
+  } catch {
+    throw new Error(
+      "Некорректный заголовок хранилища на сервере: не читается как " +
+      "JSON. Хранилище не открыто, данные не тронуты; проверьте " +
+      "целостность облака или восстановите копию.")
+  }
+  const parsed = envelopeSchema.safeParse(raw)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    throw new Error(
+      "Некорректный заголовок хранилища на сервере (поле " +
+      (issue?.path.join(".") || "корень") +
+      (issue?.message ? ": " + issue.message : "") +
+      "). Хранилище не открыто, данные не тронуты; проверьте " +
+      "целостность облака или восстановите копию.")
+  }
+  return parsed.data
+}
+
 // 1.0.7: заголовок вместе с хэшем его серверных байтов. Хэш
 // фиксируется при загрузке и живёт в сессии: CAS перезаписи
 // отправляет именно его (см. Session.headerDigest).
@@ -220,7 +250,7 @@ export async function loadHeaderWithDigest(): Promise<
   if (!head.exists) return null
   const bytes = await getObject(HEADER_ID)
   return {
-    header: JSON.parse(dec.decode(bytes)) as Envelope,
+    header: parseHeaderBytes(bytes),
     digest: await headerDigestOf(bytes)
   }
 }
@@ -245,7 +275,7 @@ async function verifiedHeaderDigest(
       throw new Error(HEADER_CHANGED_MESSAGE)
     throw error
   }
-  const server = JSON.parse(dec.decode(bytes)) as Envelope
+  const server = parseHeaderBytes(bytes)
   const sameWrap = server.vaultId === sessionEnvelope.vaultId &&
     server.kdf === sessionEnvelope.kdf &&
     server.iterations === sessionEnvelope.iterations &&
@@ -279,6 +309,117 @@ async function putHeaderCas(
     if (error instanceof CloudError && error.status === 409)
       throw new Error(HEADER_CHANGED_MESSAGE)
     throw error
+  }
+}
+
+// 1.0.15: проверка referenced-объектов перед publish (аудит P1-2).
+// Неизменившиеся корзины манифеста и неизменённые заметки/вложения
+// не перезаливаются при сохранении; если объект за это время стёрли
+// (ручная GC другого устройства, частичное восстановление), publish
+// раньше публиковал ссылку в никуда — хранилище переставало
+// открываться везде. Теперь перед publish объекты сверяются с
+// сервером (exists пачками по 500), отсутствующие перезаливаются из
+// локальных данных, а невосстановимые останавливают публикацию
+// понятной ошибкой вместо битой ссылки.
+interface ReferencedObject {
+  id: string
+  // Человеческое имя для ошибки: что именно отсутствует.
+  label: string
+  // Перезаливка из локальных данных; нет — восстановить нечем
+  // (байтов вложения в памяти нет).
+  repair?: () => Promise<void>
+}
+
+async function verifyReferencedBeforePublish(
+  items: ReferencedObject[]
+): Promise<void> {
+  // Сборки/моки без строгой проверки: проверить нечем, публикация
+  // идёт как раньше. В проде функция всегда есть. Доступ к
+  // отсутствующему экспорту мока бросает — поэтому try.
+  try {
+    if (typeof checkObjectsExistStrict !== "function") return
+  } catch {
+    return
+  }
+  const byId = new Map(items.map(item => [item.id, item]))
+  const ids = [...byId.keys()]
+  if (!ids.length) return
+
+  const exists = async (check: string[]): Promise<Set<string> | null> => {
+    try {
+      return await checkObjectsExistStrict(check)
+    } catch (error) {
+      // Старый воркер без /objects/exists: проверки нет, но и
+      // ломать сохранение из-за этого нельзя — публикация как
+      // раньше, с записью в журнал. NO_ACCESS здесь недостижим в
+      // проде (PUT перед этим уже упал бы), он для полноты.
+      if (error instanceof CloudError &&
+          (error.status === 404 || error.status === 501 ||
+            error.code === "NO_ACCESS")) {
+        logDiag("error",
+          "Сервер не поддерживает проверку объектов перед " +
+          "публикацией; сохранение без неё.")
+        return null
+      }
+      // Сбой сети/сервера — не «объектов нет»: публикацию
+      // останавливаем, повторное сохранение всё перезальёт.
+      throw new Error(
+        "Не удалось проверить объекты хранилища на сервере перед " +
+        "публикацией, сохранение остановлено, чтобы не оставить " +
+        "битых ссылок. Повторите сохранение. (" +
+        (error instanceof Error ? error.message : String(error)) + ")")
+    }
+  }
+
+  const present = await exists(ids)
+  if (!present) return
+  const missing = ids.filter(id => !present.has(id))
+  if (!missing.length) return
+
+  const unrepairable: ReferencedObject[] = []
+  const repaired: string[] = []
+  for (const id of missing) {
+    const item = byId.get(id)!
+    if (!item.repair) {
+      unrepairable.push(item)
+      continue
+    }
+    await item.repair()
+    repaired.push(id)
+  }
+  if (unrepairable.length) {
+    throw new Error(
+      "Отсутствует в облаке и не восстанавливается с этого " +
+      "устройства: " +
+      unrepairable.slice(0, 3).map(item => item.label).join("; ") +
+      (unrepairable.length > 3
+        ? " и ещё " + (unrepairable.length - 3)
+        : "") +
+      ". Возможно, объект удалён и собран как мусор на другом " +
+      "устройстве. Публикация остановлена, чтобы не оставить битую " +
+      "ссылку: уберите это вложение из заметки или восстановите " +
+      "хранилище из копии, затем сохраните снова. Остальные " +
+      "заметки и вложения не пострадали.")
+  }
+  if (repaired.length) {
+    logDiag("info",
+      "Перед публикацией перезалито отсутствовавших объектов: " +
+      repaired.length)
+    // Перезаливка могла не лечь (гонка реестра/blob): без повторной
+    // проверки publish снова сослался бы в никуда.
+    const confirmed = await exists(repaired)
+    if (confirmed) {
+      const still = repaired.filter(id => !confirmed.has(id))
+      if (still.length) {
+        throw new Error(
+          "Объекты хранилища не появились на сервере после " +
+          "перезаливки (" +
+          still.slice(0, 3)
+            .map(id => byId.get(id)!.label).join("; ") +
+          "). Публикация остановлена, чтобы не оставить битых " +
+          "ссылок; повторите сохранение.")
+      }
+    }
   }
 }
 
@@ -337,6 +478,11 @@ export async function persistV2(
   const attachments: Record<string, string> = {}
   const thumbs: Record<string, string> = {}
   const noteObjects: V2State["noteObjects"] = {}
+  // Байты вложений, которые есть в памяти в этом сохранении: если
+  // проверка перед publish найдёт объект отсутствующим, его можно
+  // перезалить, а не останавливать публикацию. Файлы ниже теряют
+  // data после заливки, поэтому карта собирается по ходу.
+  const repairBytes = new Map<string, string>()
 
   const history: Record<string, VersionEntry[]> = {}
   const historyNow = Date.now()
@@ -441,6 +587,7 @@ export async function persistV2(
 
       attachments[image.id] = attachment.ref
       image.objectId = attachment.objectId
+      if (image.data) repairBytes.set(attachment.objectId, image.data)
       if (attachment.hash !== "unknown") image.hash = attachment.hash
       if (image.data) {
         image.size = base64PayloadBytes(image.data)
@@ -484,6 +631,7 @@ export async function persistV2(
         )
         thumbs[image.id] = thumb.ref
         image.thumbObjectId = thumb.objectId
+        if (image.thumb) repairBytes.set(thumb.objectId, image.thumb)
         if (thumb.hash !== "unknown") image.thumbHash = thumb.hash
         image.thumbType = "image/webp"
       }
@@ -503,6 +651,7 @@ export async function persistV2(
       )
       attachments[file.id] = attachment.ref
       file.objectId = attachment.objectId
+      if (file.data) repairBytes.set(attachment.objectId, file.data)
       if (attachment.hash !== "unknown") file.hash = attachment.hash
       file.data = undefined
       step()
@@ -538,6 +687,7 @@ export async function persistV2(
         objectId: existing.objectId,
         hash: existing.hash,
         at: existing.at ?? historyNow - SETTLE_MS,
+        persistedAt: existing.persistedAt,
         refs: existing.refs ?? []
       }, historyNow, force)
       if (list.length) history[note.id] = list
@@ -565,7 +715,7 @@ export async function persistV2(
         void putCachedObject(objectId, cipher)
       }
       noteObjects[note.id] = {
-        objectId, hash, at: note.updated,
+        objectId, hash, at: note.updated, persistedAt: historyNow,
         refs: [
           ...note.images.flatMap(image =>
             [image.objectId, image.thumbObjectId]
@@ -596,6 +746,7 @@ export async function persistV2(
       id: n.id, objectId: noteObjects[n.id].objectId,
       hash: noteObjects[n.id].hash,
       at: noteObjects[n.id].at,
+      persistedAt: noteObjects[n.id].persistedAt,
       refs: noteObjects[n.id].refs
     })).concat(damaged.map(d => d.entry as never)),
     attachments,
@@ -613,26 +764,124 @@ export async function persistV2(
   const manifestId = crypto.randomUUID()
   let stored: unknown = manifest
   let chunks: string[] | undefined
+  const chunkParts: { id: string; part: unknown }[] = []
+  // Тип "note": объекты типа "manifest" воркер вычищает как старые.
+  const putChunk = async (id: string, part: unknown) =>
+    putObject(id, "note", await encryptObject(
+      session.key, id, "manifest", await encodeManifestBytes(part)), true)
   if (state.chunks?.length || vault.notes.length >= chunking.minNotes) {
     const { root, parts } = splitManifest(manifest)
     chunks = []
     for (const part of parts) {
       const id = await deriveObjectId(
         session.key, "note", enc.encode("chunk:" + JSON.stringify(part)))
-      if (!state.chunks?.includes(id)) {
-        // Тип "note": объекты типа "manifest" воркер вычищает как старые.
-        await putObject(id, "note", await encryptObject(
-          session.key, id, "manifest", await encodeManifestBytes(part)), true)
-      }
+      chunkParts.push({ id, part })
+      if (!state.chunks?.includes(id)) await putChunk(id, part)
       chunks.push(id)
     }
     stored = { ...root, chunks }
   }
-  await putObject(manifestId, "manifest", await encryptObject(
+  const manifestCipher = await encryptObject(
     session.key, manifestId, "manifest",
-    await encodeManifestBytes(stored)))
+    await encodeManifestBytes(stored))
+  await putObject(manifestId, "manifest", manifestCipher)
+
+  // 1.0.15: перед publish сверяем с сервером объекты, на которые
+  // сошлётся новый манифест. Корзины и сам манифест — всегда: их
+  // потеря означает «хранилище не открывается нигде». Заметки и
+  // вложения добавляем, пока всё влезает в одну пачку exists
+  // (500 id, один запрос): на большом хранилище проверять тысячи
+  // объектов при каждом автосейве — лишние запросы и D1-квота, а
+  // потеря одной заметки и так деградирует в damaged при открытии,
+  // а не роняет всё. Повреждённые записи (damaged) не проверяем:
+  // их объектов уже нет, ссылки сохраняются намеренно.
+  const referenced: ReferencedObject[] = [
+    {
+      id: manifestId,
+      label: "манифест хранилища",
+      repair: async () =>
+        putObject(manifestId, "manifest", manifestCipher)
+    },
+    ...chunkParts.map(({ id, part }) => ({
+      id,
+      label: "корзина манифеста",
+      repair: () => putChunk(id, part)
+    }))
+  ]
+  const dataByObjectId = new Map(repairBytes)
+  for (const note of vault.notes) {
+    for (const image of note.images) {
+      if (image.data && image.objectId)
+        dataByObjectId.set(image.objectId, image.data)
+      if (image.thumb && image.thumbObjectId)
+        dataByObjectId.set(image.thumbObjectId, image.thumb)
+    }
+    for (const file of note.files ?? []) {
+      if (file.data && file.objectId)
+        dataByObjectId.set(file.objectId, file.data)
+    }
+  }
+  const attachmentRepair = (objectId: string) => {
+    const data = dataByObjectId.get(objectId)
+    if (!data) return undefined
+    return async () => {
+      const cipher = await encryptObject(
+        session.key, objectId, "attachment", bytes64(data))
+      await putObject(objectId, "attachment", cipher, true)
+      void putCachedObject(objectId, cipher)
+    }
+  }
+  const extra: ReferencedObject[] = []
+  for (const note of vault.notes) {
+    const entry = noteObjects[note.id]
+    extra.push({
+      id: entry.objectId,
+      label: "заметка «" + noteTitle(note) + "»",
+      repair: async () => {
+        const cipher = await encryptObject(
+          session.key, entry.objectId, "note",
+          padNoteJsonBytes(
+            enc.encode(JSON.stringify(notePayload(note)))))
+        await putObject(entry.objectId, "note", cipher, true)
+        void putCachedObject(entry.objectId, cipher)
+      }
+    })
+    for (const image of note.images) {
+      if (image.objectId) {
+        extra.push({
+          id: image.objectId,
+          label: "картинка «" + image.name + "» заметки «" +
+            noteTitle(note) + "»",
+          repair: attachmentRepair(image.objectId)
+        })
+      }
+      if (image.thumbObjectId) {
+        extra.push({
+          id: image.thumbObjectId,
+          label: "миниатюра «" + image.name + "» заметки «" +
+            noteTitle(note) + "»",
+          repair: attachmentRepair(image.thumbObjectId)
+        })
+      }
+    }
+    for (const file of note.files ?? []) {
+      if (file.objectId) {
+        extra.push({
+          id: file.objectId,
+          label: "файл «" + file.name + "» заметки «" +
+            noteTitle(note) + "»",
+          repair: attachmentRepair(file.objectId)
+        })
+      }
+    }
+  }
+  if (referenced.length + extra.length <= 500) {
+    referenced.push(...extra)
+  }
+  await verifyReferencedBeforePublish(referenced)
+
   await publish(state.manifestId, manifestId, generation)
-  recordGeneration(vault.id, generation)
+  recordWatermark(vault.id, generation, manifestId)
   return {
     key: session.key, vault,
     headerDigest: session.headerDigest,
@@ -732,6 +981,9 @@ export async function reencryptHistory(
 const decrypted = new WeakMap<CryptoKey, Map<string, string>>()
 const parsedNotes = new WeakMap<CryptoKey, Map<string, Note>>()
 const reportedManifest = new WeakMap<CryptoKey, string>()
+// Деградировавшие мета-поля манифеста: один раз на манифест, как
+// повреждённые версии истории выше по смыслу.
+const reportedDegraded = new WeakMap<CryptoKey, string>()
 
 // Можно ли переиспользовать распарсенную заметку при текущем
 // манифесте: ссылки на вложения в манифесте не должны противоречить
@@ -806,7 +1058,12 @@ export async function updateHeaderV2(
 }
 
 export async function loadRemoteState(
-  key: CryptoKey
+  key: CryptoKey,
+  // vaultId заголовка, с которым открывают хранилище (openV2/
+  // openV2WithKey). Без него сверка с header невозможна — вызывающие
+  // без заголовка (pull/слияние) должны передавать vaultId своей
+  // сессии.
+  headerVaultId?: string
 ): Promise<RemoteState> {
   const head = await getHead2()
   if (!head.exists || !head.manifestId)
@@ -833,8 +1090,33 @@ export async function loadRemoteState(
     throw new Error(
       "В манифесте слишком много заметок: " + manifest.notes.length +
       " при пределе " + MAX_NOTES + ".")
+  // 1.0.15: сверка головы, манифеста и заголовка. Частичное
+  // восстановление (заголовок/голова/манифест из разных копий)
+  // раньше давало вечный 409 при каждой публикации без диагностики,
+  // а прыжок generation отравлял rollback-guard. Теперь — понятный
+  // отказ до скачивания заметок и до записи watermark.
+  if (headerVaultId && manifest.vaultId !== headerVaultId) {
+    throw new Error(
+      "Манифест на сервере принадлежит другому хранилищу: vaultId " +
+      "манифеста не совпадает с vaultId заголовка. Похоже на " +
+      "частичное восстановление из разных копий. Открытие " +
+      "остановлено, чтобы не смешать данные; восстановите " +
+      "заголовок и манифест из одной копии.")
+  }
+  if (Number.isSafeInteger(head.generation) &&
+      manifest.generation !== head.generation) {
+    throw new Error(
+      "Поколение манифеста (" + manifest.generation + ") не " +
+      "совпадает с поколением головы сервера (" + head.generation +
+      "). Похоже на частичное восстановление или рассинхронизацию " +
+      "копии: публикация поверх давала бы вечный конфликт 409. " +
+      "Открытие остановлено; восстановите голову и манифест из " +
+      "одной копии.")
+  }
   await hydrateRollbackWatermark(manifest.vaultId)
-  assertNoRollback(manifest.vaultId, manifest.generation)
+  // Только проверка: watermark пишется в конце, после успешной
+  // загрузки, вместе с manifestId.
+  checkNoRollback(manifest.vaultId, manifest.generation)
 
   const damaged: NonNullable<V2State["damaged"]> = []
   let known = decrypted.get(key)
@@ -941,16 +1223,68 @@ export async function loadRemoteState(
   // Метаданные валидируются схемой, заметки подставляются объектами
   // как есть: vaultSchema.parse по всему хранилищу клонировал бы
   // каждую и сносил переиспользование из parsedNotes.
+  //
+  // 1.0.15: битое мета-поле (folders/inboxKey/searches и соседние)
+  // деградирует по полю в пустое/дефолт с записью в журнал, а не
+  // роняет открытие всего хранилища: заметки важнее реестра папок.
+  // Деградация видна в журнале; следующее сохранение запишет
+  // манифест уже без битого поля.
+  const degraded: string[] = []
+  const metaField = <T>(
+    field: string,
+    schema: {
+      safeParse(value: unknown):
+        { success: true; data: T } | { success: false }
+    },
+    value: unknown,
+    fallback: T
+  ): T => {
+    if (value === undefined) return fallback
+    const parsed = schema.safeParse(value)
+    if (parsed.success) return parsed.data
+    degraded.push(field)
+    return fallback
+  }
+  const shape = vaultSchema.shape
+  const folders = metaField(
+    "folders", shape.folders, manifest.folders ?? [], [])
+  const inboxKey = metaField(
+    "inboxKey", shape.inboxKey, manifest.inboxKey, undefined)
+  const widgetKey = metaField(
+    "widgetKey", shape.widgetKey, manifest.widgetKey, undefined)
+  const widgetCommands = metaField(
+    "widgetCommands", shape.widgetCommands,
+    Array.isArray(manifest.widgetCommands)
+      ? manifest.widgetCommands.slice(-200)
+      : manifest.widgetCommands,
+    undefined)
+  const searches = metaField(
+    "searches", shape.searches, manifest.searches, undefined)
+  const sectionPrefs = metaField(
+    "sectionPrefs", shape.sectionPrefs, manifest.sectionPrefs, undefined)
+  if (degraded.length &&
+      reportedDegraded.get(key) !== head.manifestId) {
+    reportedDegraded.set(key, head.manifestId)
+    logDiag("error",
+      "Повреждённые поля манифеста пропущены при открытии: " +
+      degraded.join(", ") +
+      ". Заметки открыты; поле восстановится при следующем " +
+      "сохранении в пустом/дефолтном виде.")
+  }
   const meta = vaultSchema.parse({
     schemaVersion: 1, id: manifest.vaultId, notes: [],
-    folders: manifest.folders ?? [],
-    ...(manifest.inboxKey ? { inboxKey: manifest.inboxKey } : {}),
-    ...(manifest.widgetKey ? { widgetKey: manifest.widgetKey } : {}),
-    ...(manifest.widgetCommands?.length
-      ? { widgetCommands: manifest.widgetCommands.slice(-200) } : {}),
-    ...(manifest.searches ? { searches: manifest.searches } : {}),
-    ...(manifest.sectionPrefs ? { sectionPrefs: manifest.sectionPrefs } : {})
+    folders,
+    ...(inboxKey ? { inboxKey } : {}),
+    ...(widgetKey ? { widgetKey } : {}),
+    ...(widgetCommands?.length ? { widgetCommands } : {}),
+    ...(searches ? { searches } : {}),
+    ...(sectionPrefs ? { sectionPrefs } : {})
   })
+
+  // 1.0.15: watermark отката — только теперь, после успешной
+  // загрузки состояния, и вместе с manifestId. Битый/чужой манифест
+  // с прыгнувшим generation guard больше не отравляет.
+  recordWatermark(manifest.vaultId, manifest.generation, head.manifestId)
 
   return {
     manifestId: head.manifestId,
@@ -963,7 +1297,8 @@ export async function loadRemoteState(
       noteObjects: Object.fromEntries(manifest.notes
         .filter(n => !damaged.some(d => d.entry.id === n.id)).map(n =>
         [n.id, {
-          objectId: n.objectId, hash: n.hash, at: n.at, refs: n.refs
+          objectId: n.objectId, hash: n.hash, at: n.at,
+          persistedAt: n.persistedAt, refs: n.refs
         }])),
       attachments: manifest.attachments,
       damaged,
@@ -989,7 +1324,7 @@ export async function openV2(
   onStage?.("Проверяем пароль…")
   const unlocked = await unwrapVaultKey(header, secret, recoveryMode, newPassword)
   onStage?.("Загружаем и расшифровываем заметки…")
-  const remote = await loadRemoteState(unlocked.key)
+  const remote = await loadRemoteState(unlocked.key, header.vaultId)
 
   const session: Session = {
     key: unlocked.key, vault: remote.vault,
@@ -1018,7 +1353,7 @@ export async function openV2(
 export async function openV2WithKey(
   header: Envelope, key: CryptoKey, headerDigest?: string
 ): Promise<Session> {
-  const remote = await loadRemoteState(key)
+  const remote = await loadRemoteState(key, header.vaultId)
   return {
     key,
     vault: remote.vault,
@@ -1099,7 +1434,8 @@ export async function replaceVault(
     await headerDigestOfEnvelope(session.envelope)
   clearRollbackWatermark(source.vault.id)
   if (result.v2?.generation) {
-    recordGeneration(source.vault.id, result.v2.generation)
+    recordWatermark(
+      source.vault.id, result.v2.generation, result.v2.manifestId)
   }
   return result
 }

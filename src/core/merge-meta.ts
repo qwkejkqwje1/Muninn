@@ -1,8 +1,12 @@
 // Трёхстороннее слияние настроек хранилища: что здесь не меняли,
 // берётся с другого устройства.
 import type { Vault } from "./models"
+import { mergeFolderMeta } from "./organization/folder-ops"
 
-type Meta = Pick<Vault, "searches" | "sectionPrefs" | "widgetKey" | "inboxKey">
+type Meta = Pick<Vault,
+  "searches" | "sectionPrefs" | "widgetKey" | "inboxKey"> & {
+  folders?: Vault["folders"]
+}
 
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
@@ -12,7 +16,7 @@ const pick = <T>(base: T, local: T, remote: T): T =>
 
 export const metaOf = (v: Meta): Meta => structuredClone({
   searches: v.searches, sectionPrefs: v.sectionPrefs, widgetKey: v.widgetKey,
-  inboxKey: v.inboxKey
+  inboxKey: v.inboxKey, folders: v.folders ?? []
 })
 
 // Запись словаря (значки, ярлыки разделов, цвета): по ключам,
@@ -62,6 +66,8 @@ export function mergeMeta(base: Meta | undefined, local: Meta, remote: Meta): Me
   const sort = pick(prefs(base).sort, prefs(local).sort, prefs(remote).sort)
 
   return {
+    folders: mergeFolderMeta(
+      base?.folders, local.folders ?? [], remote.folders ?? []),
     searches: searches.length ? searches : undefined,
     sectionPrefs: local.sectionPrefs || remote.sectionPrefs
       ? {

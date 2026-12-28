@@ -3,7 +3,7 @@
 // index.ts в 1.0.3 механически, поведение не менялось.
 import { createBlobStore } from "./blobstore.js"
 import type { BlobStoreSet } from "./blobstore.js"
-import type { Bytes, Env } from "./env.js"
+import type { Access, Bytes, Env } from "./env.js"
 
 export const MAX_BYTES = 24 * 1024 * 1024
 
@@ -42,6 +42,16 @@ export function failure(status: number, code: string, message: string): Response
     code,
     message
   }, status)
+}
+
+// 1.0.15 (H3): админ-операции — только главный ключ. Full-токен
+// доверенного устройства получает понятный отказ, а не тихий 403:
+// клиент показывает message пользователю как есть.
+export function adminOnly(access: Access): Response | null {
+  return access.admin ? null : failure(
+    403, "ADMIN_ONLY",
+    "Действие доступно только с главным ключом доступа. " +
+    "Войдите главным ключом и повторите.")
 }
 
 export async function digest(bytes: BufferSource): Promise<Uint8Array> {

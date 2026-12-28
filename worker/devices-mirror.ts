@@ -4,13 +4,15 @@ import { issueDeviceToken, revokeDeviceTokens } from "./access.js"
 import { createBlobStore } from "./blobstore.js"
 import type { Access, Bytes, Env } from "./env.js"
 import {
-  OBJECT_ID, UUID_PATTERN, failure, json, sha256, store
+  OBJECT_ID, UUID_PATTERN, adminOnly, failure, json, sha256, store
 } from "./shared.js"
 
 // Устройства (0.3.0, Huginn): только реестр имён и last_seen.
 // Доступ по-прежнему даёт общий серверный ключ; удаление записи
 // доступ не отзывает, о чём честно сказано в интерфейсе.
-export async function registerDevice(request: Request, env: Env): Promise<Response> {
+export async function registerDevice(
+  request: Request, env: Env, access: Access
+): Promise<Response> {
   let body: { id?: unknown; name?: unknown } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
@@ -25,6 +27,10 @@ export async function registerDevice(request: Request, env: Env): Promise<Respon
   ) {
     return failure(400, "INVALID_DEVICE", "Проверьте имя и ID устройства.")
   }
+  // 1.0.15 (H3): доверенное устройство регистрирует только само
+  // себя (имя/last_seen, клиент делает это автоматически); чужие
+  // записи реестра устройств правит только главный ключ.
+  if (!access.admin && id !== access.deviceId) return adminOnly(access)!
 
   const now = Date.now()
   await env.DB.prepare(
@@ -66,9 +72,15 @@ export async function listDevices(env: Env): Promise<Response> {
   })
 }
 
-export async function deleteDevice(env: Env, id: string): Promise<Response> {
+export async function deleteDevice(
+  env: Env, id: string, access: Access
+): Promise<Response> {
   if (!UUID_PATTERN.test(id || ""))
     return failure(400, "INVALID_DEVICE", "Некорректный ID устройства.")
+  // 1.0.15 (H3): отзыв чужого устройства — только главный ключ.
+  // Само себя устройство удаляет как раньше: «выйти/забыть это
+  // устройство» на доверенном устройстве отзывает его токен.
+  if (!access.admin && id !== access.deviceId) return adminOnly(access)!
 
   // Сначала токены: устройство теряет доступ немедленно.
   await revokeDeviceTokens(env, id)
@@ -83,9 +95,11 @@ export async function deleteDevice(env: Env, id: string): Promise<Response> {
 // только с полным доступом: токен нельзя получить из другого токена
 // ограниченной области. 1.0.6: устройство с full-токеном не выпускает
 // full-токен другому устройству — иначе отзыв первого обходится
-// заранее выпущенным вторым. Новое доверенное устройство подключает
-// только главный ключ (access.deviceId === null); самообновление и
-// выпуск inbox-токенов (API-ключи из настроек) сохранены.
+// заранее выпущенным вторым. 1.0.15 (H3): то же для inbox-токенов —
+// любой токен другому устройству выпускает только главный ключ,
+// иначе созданный доступ переживает отзыв выпустившего устройства.
+// Самообновление сохранено: «запомнить устройство» после полного
+// входа и перевыпуск себе после ротации на доверенном устройстве.
 export async function trustDevice(
   request: Request, env: Env, access: Access
 ): Promise<Response> {
@@ -103,10 +117,7 @@ export async function trustDevice(
   ) {
     return failure(400, "INVALID_DEVICE", "Проверьте имя, ID и область доступа.")
   }
-  if (access.deviceId && scope === "full" && id !== access.deviceId) {
-    return failure(403, "SCOPE_DENIED",
-      "Новое доверенное устройство подключается главным ключом.")
-  }
+  if (!access.admin && id !== access.deviceId) return adminOnly(access)!
   const issued = await issueDeviceToken(
     env, { deviceId: id!, name: name.trim(), scope })
   return json({ ok: true, token: issued.token, expiresAt: issued.expiresAt })

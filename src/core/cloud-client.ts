@@ -408,38 +408,62 @@ export async function putObject(
   })
 }
 
+async function existsBatch(
+  unique: string[], present: Set<string>
+): Promise<void> {
+  const BATCH = 500
+  for (let i = 0; i < unique.length; i += BATCH) {
+    // Воркер проверяет хранилище порциями: что не успел, отдаёт в
+    // remaining. Старый воркер этого поля не присылает.
+    let pending = unique.slice(i, i + BATCH)
+    while (pending.length) {
+      const res = await request<{ present: string[]; remaining?: string[] }>(
+        "/api/v1/objects/exists",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: pending })
+        }
+      )
+      for (const id of res.present ?? []) present.add(id)
+      const rest = res.remaining ?? []
+      // Без продвижения не зацикливаемся: остаток вызывающий считает
+      // отсутствующим и перезаливает (или останавливает публикацию).
+      if (rest.length >= pending.length) break
+      pending = rest
+    }
+  }
+}
+
+// Предпроверка перед заливкой: сбой проверки не страшен, лишнее
+// просто перезальётся. Поэтому ошибка глотается и возвращается то,
+// что успело подтвердиться.
 export async function checkObjectsExist(
   ids: readonly string[]
 ): Promise<Set<string>> {
   const unique = [...new Set(ids.filter(Boolean))]
   const present = new Set<string>()
   if (!unique.length) return present
-  const BATCH = 500
-  for (let i = 0; i < unique.length; i += BATCH) {
-    // Воркер проверяет хранилище порциями: что не успел, отдаёт в
-    // remaining. Старый воркер этого поля не присылает.
-    let pending = unique.slice(i, i + BATCH)
-    try {
-      while (pending.length) {
-        const res = await request<{ present: string[]; remaining?: string[] }>(
-          "/api/v1/objects/exists",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ids: pending })
-          }
-        )
-        for (const id of res.present ?? []) present.add(id)
-        const rest = res.remaining ?? []
-        // Без продвижения не зацикливаемся: остаток просто перезальётся.
-        if (rest.length >= pending.length) break
-        pending = rest
-      }
-    } catch {
-      // Старый воркер без /exists — безопасно продолжаем без предпроверки.
-      break
-    }
+  try {
+    await existsBatch(unique, present)
+  } catch {
+    // Старый воркер без /exists — безопасно продолжаем без предпроверки.
   }
+  return present
+}
+
+// 1.0.15: проверка referenced-объектов перед publish. Здесь ошибка
+// проверки НЕ равна «объектов нет»: она пробрасывается, и вызывающий
+// сам решает — старый воркер без /exists (404) пропускает публикацию
+// без проверки, а сбой сети/сервера публикацию останавливает, а не
+// публикует ссылки в никуда. Id, не попавшие в present, отсутствуют
+// или не дождались проверки (remaining без продвижения).
+export async function checkObjectsExistStrict(
+  ids: readonly string[]
+): Promise<Set<string>> {
+  const unique = [...new Set(ids.filter(Boolean))]
+  const present = new Set<string>()
+  if (unique.length) await existsBatch(unique, present)
   return present
 }
 

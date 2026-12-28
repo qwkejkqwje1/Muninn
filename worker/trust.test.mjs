@@ -131,15 +131,25 @@ describe("доверенные устройства", () => {
     expect(r.status).toBe(403)
   })
 
-  it("доверенное устройство может выдать токен расширению", async () => {
+  it("1.0.15 H3: токен расширению выпускает только главный ключ", async () => {
     const device = await trust()
-    const r = await call("/api/v1/devices/trust", {
+    // Раньше доверенное устройство выпускало inbox-токены само;
+    // такой доступ пережил бы отзыв выпустившего устройства.
+    const denied = await call("/api/v1/devices/trust", {
       method: "POST",
       body: JSON.stringify({
         id: "33333333-3333-4333-8333-333333333333", name: "Расширение", scope: "inbox"
       })
     }, device.body.token)
-    expect(r.status).toBe(200)
+    expect(denied.status).toBe(403)
+    expect((await denied.json()).code).toBe("ADMIN_ONLY")
+    const byMaster = await call("/api/v1/devices/trust", {
+      method: "POST",
+      body: JSON.stringify({
+        id: "33333333-3333-4333-8333-333333333333", name: "Расширение", scope: "inbox"
+      })
+    })
+    expect(byMaster.status).toBe(200)
   })
 
   it("1.0.6: full-токен не выпускает full-токен другому устройству", async () => {
@@ -151,7 +161,8 @@ describe("доверенные устройства", () => {
       body: JSON.stringify({ id: other, name: "Второе", scope: "full" })
     }, device.body.token)
     expect(denied.status).toBe(403)
-    expect((await denied.json()).code).toBe("SCOPE_DENIED")
+    // 1.0.15: код уточнён до ADMIN_ONLY (был SCOPE_DENIED).
+    expect((await denied.json()).code).toBe("ADMIN_ONLY")
     // Самообновление тем же устройством разрешено.
     const self = await call("/api/v1/devices/trust", {
       method: "POST",

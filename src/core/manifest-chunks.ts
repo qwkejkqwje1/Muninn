@@ -4,6 +4,12 @@ const MAPS = ["history", "attachments", "thumbs"] as const
 
 export const chunking = { minNotes: 500 }
 
+// Число корзин — инвариант формата v3: корень с другим числом или
+// с дублями тихо потерял бы часть заметок при join, поэтому схема
+// корня (manifest-schema) и joinManifest требуют ровно столько
+// уникальных корзин.
+export const MANIFEST_CHUNKS = 16
+
 type Part = {
   notes: { id: string }[]
   history: Record<string, unknown>
@@ -17,7 +23,7 @@ const sorted = <T>(list: [string, T][]) =>
 
 export function splitManifest(manifest: any): { root: any; parts: Part[] } {
   const { notes, history, attachments, thumbs, ...root } = manifest
-  const parts: Part[] = Array.from({ length: 16 },
+  const parts: Part[] = Array.from({ length: MANIFEST_CHUNKS },
     () => ({ notes: [], history: {}, attachments: {}, thumbs: {} }))
   for (const note of [...notes].sort((a, b) => a.id.localeCompare(b.id))) {
     parts[bucket(note.id)].notes.push(note)
@@ -33,6 +39,14 @@ export function splitManifest(manifest: any): { root: any; parts: Part[] } {
 }
 
 export function joinManifest(root: any, parts: Part[]): any {
+  // Страховка поверх схемы корня: join по неполному набору корзин
+  // дал бы манифест с молча потерянными заметками.
+  if (parts.length !== MANIFEST_CHUNKS) {
+    throw new Error(
+      "Некорректный манифест облачного хранилища (корень, поле chunks: " +
+      "ожидается ровно " + MANIFEST_CHUNKS + " корзин, получено " +
+      parts.length + ").")
+  }
   const { chunks: _chunks, ...rest } = root
   return {
     ...rest,

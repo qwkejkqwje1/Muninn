@@ -52,4 +52,8 @@ export type AccessScope = "full" | "inbox" | "widget"
 export interface Access {
   scope: AccessScope
   deviceId: string | null
+  // 1.0.15 (H3): true только у главного ключа доступа. Full-токен
+  // доверенного устройства — scope "full" без admin: синхронизация
+  // ему разрешена, админ-операции и cleanup зеркала — нет.
+  admin?: boolean
 }

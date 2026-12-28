@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest"
 
 const store = new Map<string, Uint8Array>()
 let head: string | null = null
+let headGeneration = 1
 vi.mock("./cloud-client", async original => ({
   ...(await original<typeof import("./cloud-client")>()),
-  getHead2: async () => ({ exists: !!head, manifestId: head, generation: 1, savedAt: 0 }),
+  getHead2: async () => ({ exists: !!head, manifestId: head, generation: headGeneration, savedAt: 0 }),
   putObject: async (id: string, _k: string, b: Uint8Array) => void store.set(id, b),
   getObject: async (id: string) => {
     const b = store.get(id)
@@ -13,7 +14,8 @@ vi.mock("./cloud-client", async original => ({
     throw new CloudError("нет", "NOT_FOUND", 404)
   },
   checkObjectsExist: async () => new Set<string>(),
-  publishHead: async (_e: unknown, id: string) => void (head = id)
+  publishHead: async (_e: unknown, id: string, generation: number) =>
+    void (head = id, headGeneration = generation)
 }))
 
 const { createVault } = await import("./crypto")

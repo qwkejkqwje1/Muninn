@@ -42,17 +42,58 @@ function makeEnv(extra = {}) {
           async all() {
             if (sql.includes("FROM cloud_objects WHERE object_id IN"))
               return { results: args.filter(a => registry.has(a))
-                .map(a => ({ object_id: a, kind: registry.get(a).kind })) }
+                .map(a => ({ object_id: a, kind: registry.get(a).kind,
+                  created_at: registry.get(a).created_at })) }
             if (sql.includes("FROM blobs WHERE key IN"))
               return { results: args.filter(a => blobs.has(a))
                 .map(key => ({ key })) }
             return { results: [] }
           },
           async run() {
+            // 1.0.15: claim/confirm/rollback реестра — честно, как D1.
             if (sql.includes("INSERT INTO cloud_objects")) {
               const [object_id, kind, encrypted_size, content_sha256, created_at] = args
+              if (sql.includes("DO NOTHING") && registry.has(object_id))
+                return { meta: { changes: 0 } }
               registry.set(object_id, {
                 object_id, kind, encrypted_size, content_sha256, created_at })
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("UPDATE cloud_objects SET encrypted_size")) {
+              const [encrypted_size, content_sha256, created_at,
+                object_id, oldSha, oldCreated] = args
+              const row = registry.get(object_id)
+              if (!row || row.content_sha256 !== oldSha ||
+                  row.created_at !== oldCreated)
+                return { meta: { changes: 0 } }
+              Object.assign(row, { encrypted_size, content_sha256, created_at })
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("UPDATE cloud_objects SET created_at = ? WHERE object_id = ? AND content_sha256")) {
+              const [created_at, object_id, sha, lease] = args
+              const row = registry.get(object_id)
+              if (!row || row.content_sha256 !== sha ||
+                  row.created_at !== lease)
+                return { meta: { changes: 0 } }
+              row.created_at = created_at
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("UPDATE cloud_objects SET created_at")) {
+              const [created_at, object_id, before] = args
+              const row = registry.get(object_id)
+              if (!row || !(row.created_at < before))
+                return { meta: { changes: 0 } }
+              row.created_at = created_at
+              return { meta: { changes: 1 } }
+            }
+            if (sql.startsWith("DELETE FROM cloud_objects")) {
+              const [object_id, sha, lease] = args
+              const row = registry.get(object_id)
+              if (!row || row.content_sha256 !== sha ||
+                  row.created_at !== lease)
+                return { meta: { changes: 0 } }
+              registry.delete(object_id)
+              return { meta: { changes: 1 } }
             }
             if (sql.includes("INSERT OR REPLACE INTO blobs"))
               blobs.set(args[0], args[1])

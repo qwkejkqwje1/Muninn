@@ -559,7 +559,10 @@ export interface BlobStoreSet {
   put(
     key: string, bytes: Bytes, kind?: string
   ): Promise<{ mirrorOk: boolean; wrote: string; spilled: boolean }>
-  deleteDetailed(key: string): Promise<{
+  // keepMirror (1.0.15, H3): cleanup full-токеном не удаляет копию
+  // из зеркала — зеркало остаётся точкой восстановления, которую
+  // обычный GC доверенного устройства уничтожить не может.
+  deleteDetailed(key: string, options?: { keepMirror?: boolean }): Promise<{
     ok: boolean
     failed: { store: string; message: string }[]
   }>
@@ -746,13 +749,20 @@ export function createBlobStore(
     // Удаление с отчётом: сборка мусора должна знать, какое
     // хранилище отказало, чтобы вернуть объект в реестр и
     // повторить позже, а не потерять сироту навсегда.
-    async deleteDetailed(key: string) {
+    async deleteDetailed(key: string, options?: { keepMirror?: boolean }) {
       // bulk/mirror/primary могут быть одним провайдером (Koofr):
       // удаляем по одному разу на провайдера и параллельно, иначе
       // сборка мусора тысяч объектов идёт по два DELETE в Koofr
       // на каждый объект строго последовательно.
+      // keepMirror: зеркало из списка исключается. Если провайдер
+      // зеркала совпадает с основным/bulk, файл физически один на
+      // обе роли и удалится как основной — независимой копии в
+      // такой конфигурации нет в принципе.
+      const roles = options?.keepMirror
+        ? [d1, primary, bulk, externalPrimary]
+        : [d1, primary, bulk, mirror, externalPrimary]
       const stores = [...new Map(
-        [d1, primary, bulk, mirror, externalPrimary]
+        roles
           .filter((s): s is BlobStore => Boolean(s))
           .map(store => [store.name, store] as const)
       ).values()]

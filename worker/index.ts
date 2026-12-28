@@ -11,8 +11,8 @@ import {
   readAiPackage, readPublicSnapshot
 } from "./external.js"
 import {
-  MAX_BYTES, OBJECT_ID, encoder, ROOT_SNAPSHOT, UUID_PATTERN, authorized,
-  failure, json, sha256, store, validEnvelope
+  MAX_BYTES, OBJECT_ID, adminOnly, encoder, ROOT_SNAPSHOT, UUID_PATTERN,
+  authorized, failure, json, sha256, store, validEnvelope
 } from "./shared.js"
 import { notifySignal, signalSocket, signalTicket } from "./signal.js"
 import {
@@ -56,8 +56,12 @@ async function getUsage(env: Env): Promise<Response> {
   return json({ ok: true, usage: results ?? [] })
 }
 
-async function vaultDelete(env: Env, key: string): Promise<void> {
-  await store(env).delete(key)
+async function vaultDelete(
+  env: Env, key: string, keepMirror: boolean = false
+): Promise<void> {
+  // 1.0.15 (H3): автоматическая уборка по full-токену зеркало не
+  // трогает так же, как ручной cleanup.
+  await store(env).deleteDetailed(key, { keepMirror })
 }
 
 interface SnapshotRow {
@@ -207,7 +211,9 @@ async function readLimitedBody(request: Request): Promise<Uint8Array> {
   return result
 }
 
-async function saveVault(request: Request, env: Env): Promise<Response> {
+async function saveVault(
+  request: Request, env: Env, access: Access
+): Promise<Response> {
   const contentType =
     request.headers.get("Content-Type") || ""
 
@@ -375,7 +381,7 @@ async function saveVault(request: Request, env: Env): Promise<Response> {
     )
   }
 
-  await pruneHistory(env).catch(() => {})
+  await pruneHistory(env, 3, !access.admin).catch(() => {})
 
   return json({
     ok: true,
@@ -452,13 +458,15 @@ async function getStorageStats(env: Env): Promise<Response> {
 
 // История v1: текущий снимок + два предыдущих. Старые объекты
 // удаляются только после подтверждённой записи нового снимка.
-async function pruneHistory(env: Env, keep: number = 3): Promise<void> {
+async function pruneHistory(
+  env: Env, keep: number = 3, keepMirror: boolean = false
+): Promise<void> {
   const { results } = await env.DB.prepare(`
     SELECT snapshot_id, object_key FROM cloud_snapshots
     ORDER BY sequence DESC LIMIT -1 OFFSET ?`).bind(keep)
     .all<{ snapshot_id: string; object_key: string }>()
   for (const row of results ?? []) {
-    await vaultDelete(env, row.object_key).catch(() => {})
+    await vaultDelete(env, row.object_key, keepMirror).catch(() => {})
     await env.DB.prepare(
       "DELETE FROM cloud_snapshots WHERE snapshot_id = ?"
     ).bind(row.snapshot_id).run().catch(() => {})
@@ -706,6 +714,106 @@ async function saveHeaderHistory(
   } catch { /* нет таблицы 0012 — перезапись не ломаем */ }
 }
 
+// 1.0.15 (аудит P1-1): запись объекта заявляется в реестре ДО
+// blob. Раньше два параллельных dedup-PUT одного objectId с разным
+// IV оба видели пустой реестр, оба писали blob (Koofr — секунды,
+// зеркало могло отказать одному) и unconditional upsert ставил в
+// реестр sha того, кто финишировал последним, при blob другого:
+// GET — INTEGRITY_ERROR навсегда, dedup-повтор подтверждал битое.
+//
+// Claim: INSERT ... ON CONFLICT DO NOTHING (или условный UPDATE при
+// ремонте) с created_at = now + lease. Будущий created_at — маркер
+// «запись в полёте» без смены схемы: cleanup/prune такие строки не
+// трогают (cutoff в прошлом), exists/dedup touch их не освежает.
+// После записи blob claim подтверждается created_at = now условным
+// UPDATE по (sha, lease); сбой blob откатывает claim (свежую строку
+// удаляет, ремонтную возвращает к прежним значениям).
+// Проигравший гонку dedup-PUT ждёт подтверждения и проверяет blob
+// по sha реестра, а не подтверждает вслепую; подтверждённая строка
+// с отсутствующим/чужим blob чинится ремонтной перезаписью — в том
+// числе не-dedup PUT с совпавшим sha больше не отвечает 201,
+// ничего не записав.
+const OBJECT_CLAIM_LEASE_MS = 180_000
+const OBJECT_CLAIM_WAIT_MS = 20_000
+
+interface ObjectRow {
+  content_sha256: string
+  kind: string
+  encrypted_size: number
+  created_at: number
+}
+
+async function objectRow(env: Env, id: string): Promise<ObjectRow | null> {
+  return env.DB.prepare(
+    "SELECT content_sha256, kind, encrypted_size, created_at " +
+    "FROM cloud_objects WHERE object_id = ?"
+  ).bind(id).first<ObjectRow>()
+}
+
+// Ждём, пока параллельная запись подтвердит или откатит claim.
+// false — lease ещё действует дольше ожидания: клиент повторит
+// сохранение позже, а не получит подтверждение несуществующего.
+async function waitObjectClaim(env: Env, id: string): Promise<boolean> {
+  const deadline = Date.now() + OBJECT_CLAIM_WAIT_MS
+  let delay = 250
+  for (;;) {
+    const row = await objectRow(env, id)
+    if (!row || Number(row.created_at) <= Date.now()) return true
+    const left = deadline - Date.now()
+    if (left <= 0) return false
+    await new Promise(resolve =>
+      setTimeout(resolve, Math.min(delay, left)))
+    delay = Math.min(delay * 2, 2000)
+  }
+}
+
+async function writeClaimedObject(
+  env: Env, id: string, kind: string, bytes: Uint8Array,
+  checksum: string, lease: number, previous: ObjectRow | null,
+  ctx?: ExecutionContext | null
+): Promise<Response> {
+  try {
+    await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
+  } catch (error) {
+    // Откат claim: свежая строка удаляется, ремонтная возвращается
+    // к прежним sha/размеру/created_at, чтобы реестр не терял
+    // объект из-за транзиентного отказа хранилища.
+    try {
+      if (previous) {
+        await env.DB.prepare(
+          "UPDATE cloud_objects SET encrypted_size = ?, " +
+          "content_sha256 = ?, created_at = ? WHERE object_id = ? " +
+          "AND content_sha256 = ? AND created_at = ?"
+        ).bind(previous.encrypted_size, previous.content_sha256,
+          previous.created_at, id, checksum, lease).run()
+      } else {
+        await env.DB.prepare(
+          "DELETE FROM cloud_objects WHERE object_id = ? " +
+          "AND content_sha256 = ? AND created_at = ?"
+        ).bind(id, checksum, lease).run()
+      }
+    } catch { /* lease истечёт, повторная запись починит */ }
+    // Не глотаем причину: клиент покажет её пользователю вместо
+    // голого 500 (например, дневной лимит записей KV).
+    return failure(503, "STORAGE_WRITE_FAILED",
+      "Хранилище отказало в записи: " +
+      String((error as Error)?.message || error).slice(0, 160))
+  }
+  const confirmed = await env.DB.prepare(
+    "UPDATE cloud_objects SET created_at = ? WHERE object_id = ? " +
+    "AND content_sha256 = ? AND created_at = ?"
+  ).bind(Date.now(), id, checksum, lease).run()
+  if (confirmed.meta.changes !== 1) {
+    // Lease истёк за время записи blob и строку успел заявить
+    // другой PUT: наш blob мог перезаписать его. Честный отказ —
+    // повторное сохранение проверит sha и починит расхождение.
+    return failure(409, "OBJECT_CONFLICT",
+      "Объект изменён параллельной записью. Повторите сохранение.")
+  }
+  edgeCachePut(ctx, id, checksum, bytes)
+  return json({ ok: true, objectId: id, size: bytes.byteLength }, 201)
+}
+
 async function putObject(
   request: Request, env: Env, id: string,
   ctx?: ExecutionContext | null
@@ -722,16 +830,99 @@ async function putObject(
   try { bytes = await readLimitedBody(request) }
   catch { return failure(413, "TOO_LARGE", "Объект слишком большой.") }
   const checksum = await sha256(bytes)
+  if (kind === "header")
+    return putHeaderObject(request, env, bytes, checksum)
   const dedup = request.headers.get("X-Muninn-Dedup") === "1"
-  const existing = await env.DB.prepare(
-    "SELECT content_sha256, kind, encrypted_size " +
-    "FROM cloud_objects WHERE object_id = ?"
-  ).bind(id).first<{
-    content_sha256: string; kind: string; encrypted_size: number
-  }>()
-  // 1.0.6: тип существующего объекта не меняется перезаписью,
-  // независимо от dedup.
-  if (existing && existing.kind !== kind) {
+
+  for (let round = 0; round < 4; round++) {
+    const existing = await objectRow(env, id)
+    // 1.0.6: тип существующего объекта не меняется перезаписью,
+    // независимо от dedup.
+    if (existing && existing.kind !== kind) {
+      return failure(409, "OBJECT_CONFLICT",
+        "Объект уже существует с другим типом.")
+    }
+    if (!existing) {
+      const lease = Date.now() + OBJECT_CLAIM_LEASE_MS
+      const claim = await env.DB.prepare(
+        "INSERT INTO cloud_objects " +
+        "(object_id, kind, encrypted_size, content_sha256, created_at) " +
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(object_id) DO NOTHING"
+      ).bind(id, kind, bytes.byteLength, checksum, lease).run()
+      if (claim.meta.changes === 1) {
+        return writeClaimedObject(
+          env, id, kind, bytes, checksum, lease, null, ctx)
+      }
+      continue // гонку выиграл другой PUT — перечитываем строку
+    }
+    if (!dedup && existing.content_sha256 !== checksum) {
+      return failure(409, "OBJECT_CONFLICT",
+        "Объект уже существует с другим содержимым.")
+    }
+    if (Number(existing.created_at) > Date.now()) {
+      // Параллельная запись ещё не подтвердила blob. Dedup с другим
+      // IV подтверждает только после подтверждения и проверки sha.
+      if (!await waitObjectClaim(env, id)) {
+        return failure(503, "OBJECT_IN_FLIGHT",
+          "Объект сейчас записывается с другого устройства. " +
+          "Повторите сохранение позже.")
+      }
+      continue
+    }
+    // Подтверждённая строка: blob обязан совпадать с sha реестра.
+    // Проверка чтением, а не HEAD: blob того же размера с чужими
+    // байтами (расхождение после гонки 1.0.14) HEAD не отличает.
+    // Dedup другого размера, как и раньше, считается устаревшей
+    // записью прежнего клиента и перезаписывается без проверки.
+    const sizeMismatch = dedup &&
+      Number(existing.encrypted_size) !== bytes.byteLength
+    const found = sizeMismatch ? { bytes: null } : await store(env).get(
+      "objects/" + id, kind,
+      async candidate => await sha256(candidate) ===
+        existing.content_sha256)
+    if (found.bytes) {
+      if (dedup) {
+        await env.DB.prepare(
+          "UPDATE cloud_objects SET created_at = ? " +
+          "WHERE object_id = ? AND created_at < ?"
+        ).bind(Date.now(), id, Date.now() - 300000).run()
+        // Keyed-CAS: objectId детерминированно выведен из
+        // HMAC(dedupKey, plaintext). Повторная заливка того же
+        // контента с новым случайным IV идемпотентна — не
+        // перезаписываем Koofr и не отдаём ложный 409.
+        return json({
+          ok: true,
+          objectId: id,
+          size: bytes.byteLength,
+          deduplicated: true
+        }, 200)
+      }
+      return json({ ok: true, objectId: id, size: bytes.byteLength }, 201)
+    }
+    // Blob отсутствует или не совпадает с реестром: ремонт условным
+    // claim по прежним (sha, created_at). Проигравший ремонтную
+    // гонку перечитает строку и дождётся подтверждения выше.
+    const lease = Date.now() + OBJECT_CLAIM_LEASE_MS
+    const claim = await env.DB.prepare(
+      "UPDATE cloud_objects SET encrypted_size = ?, " +
+      "content_sha256 = ?, created_at = ? WHERE object_id = ? " +
+      "AND content_sha256 = ? AND created_at = ?"
+    ).bind(bytes.byteLength, checksum, lease, id,
+      existing.content_sha256, existing.created_at).run()
+    if (claim.meta.changes !== 1) continue
+    return writeClaimedObject(
+      env, id, kind, bytes, checksum, lease, existing, ctx)
+  }
+  return failure(503, "OBJECT_IN_FLIGHT",
+    "Объект сейчас записывается с другого устройства. " +
+    "Повторите сохранение позже.")
+}
+
+async function putHeaderObject(
+  request: Request, env: Env, bytes: Uint8Array, checksum: string
+): Promise<Response> {
+  const existing = await objectRow(env, "header")
+  if (existing && existing.kind !== "header") {
     return failure(409, "OBJECT_CONFLICT",
       "Объект уже существует с другим типом.")
   }
@@ -740,124 +931,73 @@ async function putObject(
   // расхождение — кто-то успел сменить заголовок, перезапись
   // отклоняется. Без заголовка запроса поведение прежнее (старые
   // клиенты), но предыдущая версия всё равно уйдёт в историю ниже.
-  let previousHeader: string | null = null
-  if (kind === "header") {
-    previousHeader = await currentHeaderText(env)
-    const expected = request.headers.get(
-      "X-Muninn-Expected-Header-Sha256")
-    if (expected !== null) {
-      if (expected !== "none" && !/^[0-9a-f]{64}$/.test(expected)) {
-        return failure(400, "INVALID_OBJECT", "Некорректный объект.")
-      }
-      const currentDigest = previousHeader
-        ? await sha256(new TextEncoder().encode(previousHeader))
-        : "none"
-      if (expected !== currentDigest) {
-        return failure(409, "OBJECT_CONFLICT",
-          "Заголовок хранилища изменён на другом устройстве.")
-      }
+  const previousHeader = await currentHeaderText(env)
+  const expected = request.headers.get(
+    "X-Muninn-Expected-Header-Sha256")
+  if (expected !== null) {
+    if (expected !== "none" && !/^[0-9a-f]{64}$/.test(expected)) {
+      return failure(400, "INVALID_OBJECT", "Некорректный объект.")
+    }
+    const currentDigest = previousHeader
+      ? await sha256(new TextEncoder().encode(previousHeader))
+      : "none"
+    if (expected !== currentDigest) {
+      return failure(409, "OBJECT_CONFLICT",
+        "Заголовок хранилища изменён на другом устройстве.")
     }
   }
   // 1.0.9: смена заголовка заявляется атомарно в cloud_head до
   // записи в KV: параллельные перезаписи и обход лимита частоты
   // закрыты одним UPDATE (см. claimHeader). Первая запись при
   // создании и повтор тех же байтов не считаются.
-  let headerClaimed = false
-  if (kind === "header") {
-    const nextHeader = new TextDecoder().decode(bytes)
-    const claim = await claimHeader(env, previousHeader, nextHeader, true)
-    if (claim === "conflict") {
-      return failure(409, "OBJECT_CONFLICT",
-        "Заголовок хранилища изменён на другом устройстве.")
-    }
-    if (claim === "rate") return headerRateLimited()
-    headerClaimed = claim === "ok" && previousHeader !== nextHeader
-    if (claim === "ok") {
-      // Архивируем предыдущий: сбой дальше не должен его терять.
-      // Пишет только выигравший claim, а не все параллельные.
-      await saveHeaderHistory(env, previousHeader, nextHeader, "put")
-    }
+  const nextHeader = new TextDecoder().decode(bytes)
+  const claim = await claimHeader(env, previousHeader, nextHeader, true)
+  if (claim === "conflict") {
+    return failure(409, "OBJECT_CONFLICT",
+      "Заголовок хранилища изменён на другом устройстве.")
   }
-  // Запись в реестре есть, а объекта нет или он другого размера
-  // (записан прежним клиентом): принимаем заново.
-  let stale = false
-  if (existing && kind !== "header") {
-    if (dedup) {
-      if (existing.kind !== kind) {
-        return failure(409, "OBJECT_CONFLICT",
-          "Объект уже существует с другим типом.")
-      }
-      let present: boolean
-      try {
-        present = await store(env).has("objects/" + id, kind)
-      } catch {
-        return failure(503, "STORAGE_READ_FAILED",
-          "Хранилище не подтвердило наличие объекта.")
-      }
-      stale = !present ||
-        Number(existing.encrypted_size) !== bytes.byteLength
-    }
-    if (dedup && !stale) {
+  if (claim === "rate") return headerRateLimited()
+  const headerClaimed = claim === "ok" && previousHeader !== nextHeader
+  if (claim === "ok") {
+    // Архивируем предыдущий: сбой дальше не должен его терять.
+    // Пишет только выигравший claim, а не все параллельные.
+    await saveHeaderHistory(env, previousHeader, nextHeader, "put")
+  }
+  try {
+    await vaultPut(env, "objects/header", new Uint8Array(bytes), "header")
+  } catch (error) {
+    // Заявленный в cloud_head заголовок откатываем, если KV не
+    // принял запись: иначе голова указывала бы на заголовок,
+    // которого нет в хранилище объектов.
+    if (headerClaimed) {
       await env.DB.prepare(
-        "UPDATE cloud_objects SET created_at = ? " +
-        "WHERE object_id = ? AND created_at < ?"
-      ).bind(Date.now(), id, Date.now() - 300000).run()
-      // Keyed-CAS: objectId детерминированно выведен из HMAC(dedupKey, plaintext).
-      // Повторная заливка того же контента с новым случайным IV идемпотентна —
-      // не перезаписываем Koofr и не отдаём ложный 409.
-      return json({
-        ok: true,
-        objectId: id,
-        size: bytes.byteLength,
-        deduplicated: true
-      }, 200)
+        "UPDATE cloud_head SET header = ? WHERE id = 1 AND header IS ?")
+        .bind(previousHeader, nextHeader)
+        .run().catch(() => {})
     }
-    if (!stale && existing.content_sha256 !== checksum) {
-      return failure(409, "OBJECT_CONFLICT", "Объект уже существует с другим содержимым.")
-    }
+    return failure(503, "STORAGE_WRITE_FAILED",
+      "Хранилище отказало в записи: " +
+      String((error as Error)?.message || error).slice(0, 160))
   }
-  if (!existing || stale || kind === "header") {
+  await env.DB.prepare(`INSERT INTO cloud_objects
+    (object_id, kind, encrypted_size, content_sha256, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(object_id) DO UPDATE SET
+      encrypted_size = excluded.encrypted_size,
+      content_sha256 = excluded.content_sha256,
+      created_at = excluded.created_at`)
+    .bind("header", "header", bytes.byteLength, checksum, Date.now()).run()
+  if (!headerClaimed) {
+    // Создание хранилища: строки cloud_head ещё не было, claim
+    // не сработал. Если строка появилась пустой — заполняем,
+    // но чужой заголовок не перезаписываем.
     try {
-      await vaultPut(env, "objects/" + id, new Uint8Array(bytes), kind)
-    } catch (error) {
-      // Заявленный в cloud_head заголовок откатываем, если KV не
-      // принял запись: иначе голова указывала бы на заголовок,
-      // которого нет в хранилище объектов.
-      if (headerClaimed) {
-        await env.DB.prepare(
-          "UPDATE cloud_head SET header = ? WHERE id = 1 AND header IS ?")
-          .bind(previousHeader, new TextDecoder().decode(bytes))
-          .run().catch(() => {})
-      }
-      // Не глотаем причину: клиент покажет её пользователю вместо
-      // голого 500 (например, дневной лимит записей KV).
-      return failure(503, "STORAGE_WRITE_FAILED",
-        "Хранилище отказало в записи: " +
-        String((error as Error)?.message || error).slice(0, 160))
-    }
-    await env.DB.prepare(`INSERT INTO cloud_objects
-      (object_id, kind, encrypted_size, content_sha256, created_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(object_id) DO UPDATE SET
-        encrypted_size = excluded.encrypted_size,
-        content_sha256 = excluded.content_sha256,
-        created_at = excluded.created_at`)
-      .bind(id, kind, bytes.byteLength, checksum, Date.now()).run()
-    if (kind === "header" && !headerClaimed) {
-      // Создание хранилища: строки cloud_head ещё не было, claim
-      // не сработал. Если строка появилась пустой — заполняем,
-      // но чужой заголовок не перезаписываем.
-      try {
-        await env.DB.prepare(
-          "UPDATE cloud_head SET header = ? WHERE id = 1 AND header IS NULL")
-          .bind(new TextDecoder().decode(bytes)).run()
-      } catch {}
-    }
-    if (kind !== "header") {
-      edgeCachePut(ctx, id, checksum, bytes)
-    }
+      await env.DB.prepare(
+        "UPDATE cloud_head SET header = ? WHERE id = 1 AND header IS NULL")
+        .bind(nextHeader).run()
+    } catch {}
   }
-  return json({ ok: true, objectId: id, size: bytes.byteLength }, 201)
+  return json({ ok: true, objectId: "header", size: bytes.byteLength }, 201)
 }
 
 async function getObject(
@@ -953,13 +1093,19 @@ async function checkObjectsExist(request: Request, env: Env): Promise<Response> 
     const slice = valid.slice(i, i + CHUNK)
     const placeholders = slice.map(() => "?").join(",")
     const { results } = await env.DB.prepare(
-      `SELECT object_id, kind FROM cloud_objects WHERE object_id IN (${placeholders})`
-    ).bind(...slice).all<{ object_id: string; kind: string }>()
+      `SELECT object_id, kind, created_at FROM cloud_objects WHERE object_id IN (${placeholders})`
+    ).bind(...slice).all<{
+      object_id: string; kind: string; created_at: number
+    }>()
     await env.DB.prepare(
       `UPDATE cloud_objects SET created_at = ? WHERE object_id IN (${placeholders}) AND created_at < ?`
     ).bind(Date.now(), ...slice, Date.now() - 300000).run()
     for (const row of results ?? []) {
-      if (row?.object_id) {
+      // 1.0.15: строка с будущим created_at — claim записи в
+      // полёте, blob ещё не подтверждён. Клиент получит «нет» и
+      // dedup-PUT дождётся подтверждения, а не опубликует ссылку
+      // на объект, чья запись может откатиться.
+      if (row?.object_id && Number(row.created_at) <= Date.now()) {
         registered.push({ key: "objects/" + row.object_id, kind: row.kind })
       }
     }
@@ -1002,7 +1148,9 @@ async function testBackendConnection(env: Env): Promise<Response> {
 
 // Старые манифесты быстро заполнили бы 500 МБ D1: оставляем
 // несколько последних. По 3 за раз из-за лимита подзапросов.
-async function pruneManifests(env: Env, currentId: string): Promise<void> {
+async function pruneManifests(
+  env: Env, currentId: string, keepMirror: boolean = false
+): Promise<void> {
   if (env.NOTES_DB !== "d1") return
   try {
     const { results } = await env.DB.prepare(
@@ -1011,7 +1159,7 @@ async function pruneManifests(env: Env, currentId: string): Promise<void> {
       "ORDER BY created_at DESC LIMIT 3 OFFSET 5"
     ).bind(currentId, Date.now() - 600000).all<{ object_id: string }>()
     for (const { object_id } of results ?? []) {
-      await vaultDelete(env, "objects/" + object_id)
+      await vaultDelete(env, "objects/" + object_id, keepMirror)
       await env.DB.prepare("DELETE FROM cloud_objects WHERE object_id = ?")
         .bind(object_id).run()
     }
@@ -1019,7 +1167,7 @@ async function pruneManifests(env: Env, currentId: string): Promise<void> {
 }
 
 async function publishHead(
-  request: Request, env: Env, rekey: boolean = false,
+  request: Request, env: Env, access: Access, rekey: boolean = false,
   ctx: ExecutionContext | null = null
 ): Promise<Response> {
   let body: {
@@ -1044,9 +1192,12 @@ async function publishHead(
       !(expectedManifestId === null || OBJECT_ID.test(expectedManifestId || "")) ||
       !Number.isSafeInteger(generation) || (generation as number) < 1)
     return failure(400, "INVALID_PUBLISH", "Некорректная публикация.")
+  // 1.0.15: манифест с будущим created_at — claim записи в полёте,
+  // blob ещё не подтверждён: публиковать ссылку на него нельзя.
   const manifest = await env.DB.prepare(
-    "SELECT object_id FROM cloud_objects WHERE object_id = ? AND kind = 'manifest'"
-  ).bind(manifestId).first()
+    "SELECT object_id FROM cloud_objects WHERE object_id = ? " +
+    "AND kind = 'manifest' AND created_at <= ?"
+  ).bind(manifestId, Date.now()).first()
   if (!manifest) return failure(400, "MANIFEST_MISSING", "Манифест не загружен.")
   const now = Date.now()
   // 1.0.6: предыдущий заголовок — в историю после успешной ротации.
@@ -1153,7 +1304,7 @@ async function publishHead(
     await wipe("public_snapshots")
     await wipe("ai_grants")
   }
-  if (!rekey) await pruneManifests(env, manifestId!)
+  if (!rekey) await pruneManifests(env, manifestId!, !access.admin)
   notifySignal(env, ctx, generation!)
   return json({
     ok: true, manifestId, generation, savedAt: now,
@@ -1187,7 +1338,9 @@ async function listObjects(env: Env): Promise<Response> {
 // generation манифеста, от которого считал. Header и текущий
 // манифест не удаляются никогда, отсутствующие id пропускаются,
 // повторный запрос идемпотентен.
-async function cleanupObjects(request: Request, env: Env): Promise<Response> {
+async function cleanupObjects(
+  request: Request, env: Env, access: Access
+): Promise<Response> {
   let body: { deleteIds?: unknown; generation?: unknown } | null
   try { body = await request.json() } catch {
     return failure(400, "INVALID_JSON", "Некорректные данные.")
@@ -1279,6 +1432,12 @@ async function cleanupObjects(request: Request, env: Env): Promise<Response> {
   // раньше vaultDelete создавал хранилище на каждый объект и
   // d1Store каждый раз гонял CREATE TABLE — лишний подзапрос.
   const blob = store(env)
+  // 1.0.15 (H3): обычная GC по реестру доверенному устройству
+  // разрешена, но копию в зеркале удаляет только главный ключ:
+  // зеркало — точка восстановления, full-токен её не уничтожает.
+  // Копии остаются в зеркале лишними файлами (видны в панели
+  // зеркала) до ручной чистки владельцем.
+  const keepMirror = !access.admin
   const failedRows: typeof rows = []
   let deleted = 0
   let freedBytes = 0
@@ -1286,7 +1445,8 @@ async function cleanupObjects(request: Request, env: Env): Promise<Response> {
   const worker = async () => {
     while (next < rows.length) {
       const row = rows[next++]
-      const result = await blob.deleteDetailed("objects/" + row.object_id)
+      const result = await blob.deleteDetailed(
+        "objects/" + row.object_id, { keepMirror })
       if (result.ok) {
         deleted++
         freedBytes += Number(row.encrypted_size)
@@ -1319,7 +1479,10 @@ async function cleanupObjects(request: Request, env: Env): Promise<Response> {
     deleted,
     skipped: deleteIds.length - deleted - failedRows.length,
     failed: failedRows.length,
-    freedBytes
+    freedBytes,
+    // Клиент может честно показать, что зеркало не трогали.
+    ...(keepMirror && blob.describe().mirror
+      ? { mirrorKept: deleted } : {})
   })
 }
 
@@ -1380,8 +1543,10 @@ async function api(
   // Главный ключ или токен доверенного устройства. Токен области
   // inbox пускает только в приём вырезок, токен виджета — в приём
   // команд через inbox и чтение своего фида, больше никуда.
+  // 1.0.15 (H3): admin — только главный ключ; full-токен устройства
+  // синхронизируется как раньше, но админ-операции ему закрыты.
   const access: Access | null = await authorized(request, env)
-    ? { scope: "full", deviceId: null }
+    ? { scope: "full", deviceId: null, admin: true }
     : await authenticateDevice(request, env) ??
       await authenticateWidget(request, env)
 
@@ -1406,7 +1571,9 @@ async function api(
     url.pathname === "/api/v1/widget/token" &&
     (request.method === "POST" || request.method === "DELETE")
   ) {
-    return widgetToken(request, env)
+    // Перевыпуск/отзыв токена виджета — только главный ключ:
+    // созданный доступ не должен переживать отзыв устройства.
+    return adminOnly(access) ?? widgetToken(request, env)
   }
   if (
     url.pathname === "/api/v1/widget/tasks" &&
@@ -1422,22 +1589,24 @@ async function api(
     const href = typeof body?.url === "string" ? body.url.slice(0, 2000) : ""
     return json({ ok: true, preview: await linkPreview(href) })
   }
-  // 1.0 внешний контур: управление только полным доступом.
+  // 1.0 внешний контур. 1.0.15 (H3): выпуск и отзыв — только
+  // главный ключ (доступы пережили бы отзыв выпустившего
+  // устройства); список full-токену виден как раньше.
   if (url.pathname === "/api/v1/public" && request.method === "POST")
-    return createPublicSnapshot(request, env)
+    return adminOnly(access) ?? createPublicSnapshot(request, env)
   if (url.pathname === "/api/v1/public" && request.method === "GET")
     return listPublicSnapshots(env)
   if (url.pathname.startsWith("/api/v1/public/") &&
       request.method === "DELETE")
-    return deletePublicSnapshot(
+    return adminOnly(access) ?? deletePublicSnapshot(
       env, decodeURIComponent(url.pathname.slice(15)))
   if (url.pathname === "/api/v1/ai/grants" && request.method === "POST")
-    return createAiGrant(request, env)
+    return adminOnly(access) ?? createAiGrant(request, env)
   if (url.pathname === "/api/v1/ai/grants" && request.method === "GET")
     return listAiGrants(env)
   if (url.pathname.startsWith("/api/v1/ai/grants/") &&
       request.method === "DELETE")
-    return deleteAiGrant(
+    return adminOnly(access) ?? deleteAiGrant(
       env, decodeURIComponent(url.pathname.slice(18)))
   if (url.pathname === "/api/v1/inbox" && request.method === "POST")
     return addInboxItem(request, env, access)
@@ -1479,21 +1648,21 @@ async function api(
       request.method === "POST")
     return signalTicket(env)
   if (url.pathname === "/api/v1/publish" && request.method === "POST")
-    return publishHead(request, env, false, ctx)
+    return publishHead(request, env, access, false, ctx)
   if (url.pathname === "/api/v1/rekey" && request.method === "POST")
-    return publishHead(request, env, true, ctx)
+    return publishHead(request, env, access, true, ctx)
   if (url.pathname === "/api/v1/objects" && request.method === "GET")
     return listObjects(env)
   if (url.pathname === "/api/v1/cleanup" && request.method === "POST")
-    return cleanupObjects(request, env)
+    return cleanupObjects(request, env, access)
   if (url.pathname === "/api/v1/devices" && request.method === "POST")
-    return registerDevice(request, env)
+    return registerDevice(request, env, access)
   if (url.pathname === "/api/v1/devices" && request.method === "GET")
     return listDevices(env)
   if (url.pathname.startsWith("/api/v1/devices/") &&
       request.method === "DELETE")
     return deleteDevice(
-      env, decodeURIComponent(url.pathname.slice(16)))
+      env, decodeURIComponent(url.pathname.slice(16)), access)
   if (url.pathname === "/api/v1/objects/exists" && request.method === "POST")
     return checkObjectsExist(request, env)
   if (url.pathname === "/api/v1/backends/test" && request.method === "POST")
@@ -1514,7 +1683,7 @@ async function api(
     url.pathname === "/api/v1/vault" &&
     request.method === "PUT"
   ) {
-    return saveVault(request, env)
+    return saveVault(request, env, access)
   }
 
   return failure(

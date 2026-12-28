@@ -121,10 +121,20 @@ describe("папки: порядок, цвет, слияние реестров"
   })
 
   it("mergeFolderMeta: объединение, локальная сторона главнее", () => {
-    const merged = mergeFolderMeta(
+    const merged = mergeFolderMeta(undefined,
       [{ path: "А", color: "blue" }], [{ path: "А", color: "rose" }, { path: "Б" }])
     expect(merged.find(m => m.path === "А")!.color).toBe("blue")
     expect(merged).toHaveLength(2)
+  })
+
+  it("mergeFolderMeta с предком: удаление и чужая смена цвета (1.0.15)", () => {
+    const base = [{ path: "А", color: "blue" as const }, { path: "Б" }]
+    // Локально А не трогали, удалённо перекрасили; Б локально
+    // удалили, удалённо не трогали — Б не воскресает.
+    const merged = mergeFolderMeta(base,
+      [{ path: "А", color: "blue" }],
+      [{ path: "А", color: "rose" }, { path: "Б" }])
+    expect(merged).toEqual([{ path: "А", color: "rose" }])
   })
 
   it("folderOptions делает отступы по уровню", () => {

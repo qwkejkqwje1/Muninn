@@ -26,7 +26,7 @@ import {
   updateHeaderV2, persistV2, reencryptHistory, loadRemoteState,
   headerDigestOfEnvelope, resolveHeaderDigest
 } from "../core/vault-v2"
-import { rewrapVaultKeys } from "../core/rotation-keys"
+import { rotateVaultKeys } from "../core/rotation-keys"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
 
@@ -224,9 +224,10 @@ export function useMaintenance({
       )
       // Ключи виджета задач и sealed inbox завёрнуты в vaultKey:
       // переоборачиваем под новый, иначе виджет и inbox молча умрут.
-      // Сами ключи не меняются, конфиг Pogodel продолжает работать.
-      const rewrappedVault = await rewrapVaultKeys(
-        current.key, rotated.key, strippedVault)
+      // При отзыве сами ключи меняются (1.0.15): виджет отключается,
+      // пара inbox новая, подключённые клиенты настраиваются заново.
+      const rewrappedVault = await rotateVaultKeys(
+        current.key, rotated.key, strippedVault, revokeAccess)
       const persisted = await persistV2(
         {
           ...rotated,
@@ -570,7 +571,7 @@ export function useMaintenance({
           "Другое устройство сохранило изменения, пересчитываю план…"
         )
         const before = sessionRef.current
-        const remote = await loadRemoteState(before.key)
+        const remote = await loadRemoteState(before.key, before.envelope.vaultId)
         if (sessionRef.current !== before || pendingRef.current) {
           throw new Error("Во время чистки появились правки. " +
             "Запустите сборку мусора ещё раз.")

@@ -8,12 +8,13 @@ import { deviceIdentity, shouldRegisterDevice, markDeviceRegistered } from "../.
 import { logDiag } from "../../core/diag-log"
 import { saveFastSnapshot } from "../../core/fast-cache"
 import { setThumbKey } from "../../core/lazy-thumb"
+import { withForcedHistory } from "../../core/history"
 import {
-  type MergeResult, type ConflictChoices, noteDiffFields, resolveConflicts
+  type MergeResult, type ConflictChoices, conflictLosers,
+  noteDiffFields, resolveConflicts
 } from "../../core/merge"
 import { mergeMeta } from "../../core/merge-meta"
 import type { Vault, Note } from "../../core/models"
-import { mergeFolderMeta } from "../../core/organization/folder-ops"
 import { savePendingDelta, clearPending } from "../../core/queue"
 import { backgroundPaused } from "../../core/quota"
 import { reconcile } from "../../core/reconcile"
@@ -27,6 +28,33 @@ import { useWidgetPublisher } from "./use-widget-publisher"
 // Пока очередь восстанавливается (disk: false) или идёт ротация
 // ключа (disk: true), правки запоминаются и повторяются поверх
 // нового состояния, а не затираются им.
+// 1.0.15: родители слияния и проигравшая версия конфликта
+// форсятся в историю базы публикации независимо от settle:
+// иначе версии младше 10 минут пропадают без отката.
+// Неопубликованного локального родителя в облаке нет — в
+// историю ляжет только запись, чей объект существует.
+function forceParents(
+  remote: RemoteState,
+  entries: { noteId: string; entry?: {
+    objectId: string; hash: string; at?: number
+    persistedAt?: number; refs?: string[]
+  } }[]
+): RemoteState {
+  let history = remote.state.history
+  for (const { noteId, entry } of entries) {
+    if (!entry) continue
+    history = withForcedHistory(history, noteId, [{
+      objectId: entry.objectId, hash: entry.hash,
+      at: entry.at ?? Date.now(),
+      persistedAt: entry.persistedAt,
+      refs: entry.refs ?? []
+    }], Date.now())
+  }
+  return history === remote.state.history
+    ? remote
+    : { ...remote, state: { ...remote.state, history } }
+}
+
 function createHold(disk: boolean) {
   let done = () => {}
   const ready = new Promise<void>(resolve => { done = resolve })
@@ -260,7 +288,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     const cur = sessionRef.current
     if (busyNow() || !head.exists || !head.generation ||
         head.generation <= (cur.v2?.generation ?? 0)) return
-    const remote = await loadRemoteState(cur.key)
+    const remote = await loadRemoteState(cur.key, cur.envelope.vaultId)
     if (busyNow() || seq !== localMutationSeqRef.current) return
     const next: Session = {
       ...cur,
@@ -272,6 +300,13 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     // блокировка сохранения после удаления навсегда снимается.
     for (const note of remote.vault.notes) {
       removedIdsRef.current.delete(note.id)
+    }
+    // 1.0.15: исчезнувшие при pull помечаются удалёнными
+    // навсегда: открытый редактор и stale put/patch не
+    // воскресят их тем же id, а честно скажут об удалении.
+    const remoteIds = new Set(remote.vault.notes.map(n => n.id))
+    for (const note of cur.vault.notes) {
+      if (!remoteIds.has(note.id)) removedIdsRef.current.add(note.id)
     }
     setLocalSession(next)
     setSyncInfo({
@@ -396,7 +431,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
           : 0
 
         if (status === 409) {
-          const remote = await loadRemoteState(base.key)
+          let remote = await loadRemoteState(base.key, base.envelope.vaultId)
 
           // Облако держит нашу же публикацию, ответ на которую не
           // дошёл: это новая база, а не чужая правка.
@@ -428,13 +463,17 @@ export function useVaultStore(initial: Session, trusted: boolean) {
           }
 
           if (!result.conflicts.length) {
+            // Родители автослияния — в историю независимо от settle.
+            remote = forceParents(remote, (result.combined ?? [])
+              .flatMap(id => [
+                { noteId: id, entry: base.v2?.noteObjects[id] },
+                { noteId: id, entry: remote.state.noteObjects[id] }
+              ]))
             // Независимые правки: молчаливое слияние поверх
             // удалённой generation.
             vaultToSave = {
               ...vaultToSave,
-              notes: result.merged,
-              folders: mergeFolderMeta(
-                vaultToSave.folders, remote.vault.folders)
+              notes: result.merged
             }
             base = {
               ...base,
@@ -584,7 +623,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     if (!current) return
 
     await withWriting(async () => {
-      const remote = await loadRemoteState(sessionRef.current.key)
+      let remote = await loadRemoteState(sessionRef.current.key, sessionRef.current.envelope.vaultId)
       let local: Vault
       let result: MergeResult
       do {
@@ -603,12 +642,19 @@ export function useVaultStore(initial: Session, trusted: boolean) {
         return
       }
 
+      // Проигравшая версия конфликта — в историю до публикации.
+      remote = forceParents(remote, conflictLosers(result, choices)
+        .map(({ noteId, loser }) => ({
+          noteId,
+          entry: loser === "remote"
+            ? remote.state.noteObjects[noteId]
+            : sessionRef.current.v2?.noteObjects[noteId]
+        })))
       const notes = resolveConflicts(
         result, choices, new Date().toLocaleDateString("ru-RU"))
       const resolved: Vault = {
         ...local,
         ...mergeMeta(sessionRef.current.v2?.meta, local, remote.vault),
-        folders: mergeFolderMeta(local.folders, remote.vault.folders),
         notes
       }
       for (const note of notes) removedIdsRef.current.delete(note.id)
@@ -660,6 +706,13 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   }
 
   async function put(n: Note) {
+    // 1.0.15: удалённую навсегда (в т.ч. pull-ом с другого
+    // устройства) заметку stale-снимок не воскрешает вставкой.
+    if (removedIdsRef.current.has(n.id) &&
+        !sessionRef.current.vault.notes.some(x => x.id === n.id)) {
+      setError("Заметка удалена навсегда: эта правка не сохранена.")
+      return
+    }
     await change(v => ({
       ...v,
       notes: v.notes.some(x => x.id === n.id)

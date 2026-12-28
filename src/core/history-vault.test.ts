@@ -20,7 +20,7 @@ vi.mock("./cloud-client", () => ({
   }
 }))
 
-import { createVault } from "./crypto"
+import { createVault, type Session } from "./crypto"
 import {
   loadNoteVersion, loadRemoteState, persistV2
 } from "./vault-v2"
@@ -36,11 +36,13 @@ beforeEach(() => {
 
 async function setup() {
   const created = await createVault("правильный длинный пароль 123")
-  let session = created.session
+  let session: Session = created.session
   const note = newNote("первая версия")
   note.updated = Date.now() - 3 * SETTLE_MS
   session = await persistV2(
     session, { ...session.vault, notes: [note] })
+  // Версия опубликована давно: settle считается от persistedAt.
+  session.v2!.noteObjects[note.id].persistedAt = note.updated
   return { session, noteId: note.id }
 }
 

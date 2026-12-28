@@ -298,16 +298,36 @@ export function setFolderOrder<V extends FolderVault>(
   return withMeta(vault, [...folders.values()])
 }
 
-// Слияние реестров при конфликте синхронизации: объединение,
-// метаданные локальной стороны главнее. Удалённая на одной стороне
-// пустая папка может вернуться: реестр не хранит надгробий.
+// Слияние реестров при конфликте синхронизации. 1.0.15:
+// трёхстороннее по общему предку — удалённая на одной стороне
+// пустая папка не воскресает от другой, чужая смена цвета/порядка
+// не затирается локальной stale-копией. Без предка — объединение,
+// локальная сторона главнее (прежнее поведение).
 export function mergeFolderMeta(
-  local: FolderMeta[], remote: FolderMeta[]
+  base: FolderMeta[] | undefined,
+  local: FolderMeta[],
+  remote: FolderMeta[]
 ): FolderMeta[] {
-  const map = new Map<string, FolderMeta>()
-  for (const meta of remote) map.set(normalizeFolder(meta.path), meta)
-  for (const meta of local) map.set(normalizeFolder(meta.path), meta)
-  return [...map.values()]
+  const byPath = (list?: FolderMeta[]) => new Map(
+    (list ?? []).map(m => [normalizeFolder(m.path), m] as const))
+  const baseMap = byPath(base)
+  const localMap = byPath(local)
+  const remoteMap = byPath(remote)
+  const equal = (a?: FolderMeta, b?: FolderMeta) =>
+    JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+  const out: FolderMeta[] = []
+  for (const key of new Set([
+    ...localMap.keys(), ...remoteMap.keys()
+  ])) {
+    const b = baseMap.get(key)
+    const l = localMap.get(key)
+    const r = remoteMap.get(key)
+    const chosen = base === undefined
+      ? (l ?? r)
+      : equal(l, b) ? r : l
+    if (chosen) out.push(chosen)
+  }
+  return out
 }
 
 // Пути для выпадающих списков с отступами.

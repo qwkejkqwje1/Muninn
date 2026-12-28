@@ -4,13 +4,15 @@ const store = new Map<string, Uint8Array>()
 let puts: string[] = []
 let gets: string[] = []
 let head: string | null = null
+let headGeneration = 1
 vi.mock("./cloud-client", async original => ({
   ...(await original<typeof import("./cloud-client")>()),
-  getHead2: async () => ({ exists: !!head, manifestId: head, generation: 1, savedAt: 0 }),
+  getHead2: async () => ({ exists: !!head, manifestId: head, generation: headGeneration, savedAt: 0 }),
   putObject: async (id: string, kind: string, b: Uint8Array) => { puts.push(kind); store.set(id, b) },
   getObject: async (id: string) => { gets.push(id); return store.get(id)! },
   checkObjectsExist: async () => new Set<string>(),
-  publishHead: async (_e: unknown, id: string) => void (head = id)
+  publishHead: async (_e: unknown, id: string, generation: number) =>
+    void (head = id, headGeneration = generation)
 }))
 
 const { createVault } = await import("./crypto")

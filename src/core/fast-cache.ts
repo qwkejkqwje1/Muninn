@@ -47,11 +47,62 @@ function getDb(): Promise<IDBPDatabase> {
 const enc = new TextEncoder()
 const dec = new TextDecoder("utf-8", { fatal: true })
 
-export async function saveFastSnapshot(
+// 1.0.15: записи сериализованы цепочкой промисов, а поверх свежего
+// снимка устаревший не ложится. Раньше параллельные saveFastSnapshot
+// (syncSucceeded, pullRemote, смена заголовка) гонялись: медленное
+// шифрование старого снимка могло завершиться позже нового и
+// откатить мгновенный старт на старую generation. Порядок внутри
+// вкладки задаёт цепочка (порядок вызовов), между вкладками —
+// монотонный guard по (generation, savedAt) в одной IDB-транзакции
+// чтения-записи. savedAt нужен внутри одной generation: смена
+// пароля/заголовка generation не двигает, а снимок обновить надо.
+interface SnapshotStamp {
+  vaultId: string
+  generation: number
+  savedAt: number
+}
+
+const stampOf = (snapshot: FastSnapshot): SnapshotStamp => ({
+  vaultId: snapshot.header.vaultId,
+  generation: snapshot.v2.generation,
+  savedAt: snapshot.savedAt
+})
+
+// Устаревший ли входящий снимок относительно уже лежащего.
+// Другое хранилище — не устаревший: снимок чужого vault бесполезен,
+// его заменяем (переключение аккаунта; clear при выходе и так идёт
+// через ту же цепочку).
+export function isStaleSnapshot(
+  incoming: SnapshotStamp, existing: SnapshotStamp | null
+): boolean {
+  if (!existing || existing.vaultId !== incoming.vaultId) return false
+  if (incoming.generation !== existing.generation) {
+    return incoming.generation < existing.generation
+  }
+  return incoming.savedAt < existing.savedAt
+}
+
+let writeChain: Promise<void> = Promise.resolve()
+
+function serial(job: () => Promise<void>): Promise<void> {
+  const result = writeChain.then(job, job)
+  // Цепочка не должна умирать от одной упавшей записи.
+  writeChain = result.then(() => {}, () => {})
+  return result
+}
+
+export function saveFastSnapshot(
   key: CryptoKey,
   snapshot: FastSnapshot
 ): Promise<void> {
-  if (!hasIDB()) return
+  if (!hasIDB()) return Promise.resolve()
+  return serial(() => saveFastSnapshotNow(key, snapshot))
+}
+
+async function saveFastSnapshotNow(
+  key: CryptoKey,
+  snapshot: FastSnapshot
+): Promise<void> {
   // Не блокируем отрисовку сериализацией всего хранилища.
   await new Promise(r => setTimeout(r, 0))
   try {
@@ -80,8 +131,31 @@ export async function saveFastSnapshot(
       KIND,
       enc.encode(JSON.stringify(lean))
     )
+    const stamp = stampOf(snapshot)
     const db = await getDb()
-    await db.put(STORE, { vaultId: snapshot.header.vaultId, cipher }, KEY)
+    // Чтение существующего штампа и запись — одна readwrite-
+    // транзакция: другая вкладка между ними не вклинится.
+    // Штамп лежит рядом с шифротекстом открытым: generation и так
+    // видна в голове на сервере, содержимого в нём нет. Старые
+    // записи без штампа guard не проверяет (одноразовая миграция:
+    // входящий снимок — из живой сессии, а внутри вкладки порядок
+    // уже задала цепочка).
+    const tx = db.transaction(STORE, "readwrite")
+    const existing = await tx.store.get(KEY)
+    const existingStamp: SnapshotStamp | null =
+      existing && typeof existing.vaultId === "string" &&
+      Number.isFinite(existing.generation) &&
+      Number.isFinite(existing.savedAt)
+        ? {
+            vaultId: existing.vaultId,
+            generation: existing.generation,
+            savedAt: existing.savedAt
+          }
+        : null
+    if (!isStaleSnapshot(stamp, existingStamp)) {
+      await tx.store.put({ ...stamp, cipher }, KEY)
+    }
+    await tx.done
   } catch {
     // Кэш best-effort: при нехватке квоты просто пропустим.
   }
@@ -109,12 +183,16 @@ export async function loadFastSnapshot(
   }
 }
 
-export async function clearFastSnapshot(): Promise<void> {
-  if (!hasIDB()) return
-  try {
-    const db = await getDb()
-    await db.delete(STORE, KEY)
-  } catch {
-    // ignore
-  }
+export function clearFastSnapshot(): Promise<void> {
+  if (!hasIDB()) return Promise.resolve()
+  // Через ту же цепочку: уже поставленная в очередь запись не
+  // должна воскресить снимок после выхода из аккаунта.
+  return serial(async () => {
+    try {
+      const db = await getDb()
+      await db.delete(STORE, KEY)
+    } catch {
+      // ignore
+    }
+  })
 }

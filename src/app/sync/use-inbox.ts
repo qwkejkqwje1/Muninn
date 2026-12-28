@@ -3,6 +3,7 @@ import { z } from "zod"
 import { copyTextDialog } from "../../components/ConfirmDialog"
 import { issueWidgetToken, revokeWidgetToken, fetchInbox, ackInbox } from "../../core/cloud-client"
 import { base64 } from "../../core/crypto"
+import { logDiag } from "../../core/diag-log"
 import { SEALED_PREFIX, unsealInboxPayload, generateInboxKeyPair } from "../../core/inbox-crypto"
 import { type Note, newNote } from "../../core/models"
 import { allFolderPaths } from "../../core/organization/folder-ops"
@@ -43,6 +44,14 @@ export function useInbox({
   }
 
   const inboxPullingRef = useRef(false)
+  // 1.0.15: команды виджета, чья заметка/задача не нашлась
+  // (not-found), уже показанные владельцу в этой сессии. Сама
+  // команда при этом НЕ подтверждается серверу и остаётся в
+  // очереди ящика: заметка может приехать с другого устройства
+  // позже, и повторная доставка применит команду тогда. Раньше
+  // статус игнорировался, item ack-ился — команда терялась
+  // навсегда и молча.
+  const reportedNotFoundRef = useRef(new Set<string>())
 
   // Забор очереди внешнего API (/api/v1/inbox): записи расшифровывать
   // не нужно — мы шифруем их локально в хранилище v2 и сразу удаляем
@@ -59,7 +68,12 @@ export function useInbox({
 
       const addedNotes: Note[] = []
       // Команды расширения и виджета расшифровываются отдельно от вырезок.
-      const commands: Awaited<ReturnType<typeof decryptWidgetCommand>>[] = []
+      // Item команды подтверждается только после applied/duplicate:
+      // not-found остаётся в очереди ящика (см. reportedNotFoundRef).
+      const commandItems: {
+        itemId: string
+        command: Awaited<ReturnType<typeof decryptWidgetCommand>>
+      }[] = []
       const handled: string[] = []
       const widgetKey = sessionRef.current.vault.widgetKey
       // Ключ от прежней смены ключа хранилища не должен стопорить входящие.
@@ -69,8 +83,10 @@ export function useInbox({
       for (const item of items.filter(i => i.body.startsWith(WIDGET_PREFIX))) {
         if (!raw) continue
         try {
-          commands.push(await decryptWidgetCommand(raw, item.body))
-          handled.push(item.id)
+          commandItems.push({
+            itemId: item.id,
+            command: await decryptWidgetCommand(raw, item.body)
+          })
         } catch {
           // чужой ключ: оставляем в ящике, мусорную заметку не создаём
         }
@@ -133,27 +149,120 @@ export function useInbox({
         addedNotes.push(n)
       }
 
-      if (!handled.length) return 0
+      if (!handled.length && !commandItems.length) return 0
       addedNotes.reverse()
+
+      const today = new Date().toLocaleDateString("sv")
+      // Сухой прогон команд поверх того же входа, что получит
+      // commit: решает, есть ли вообще что сохранять. Пакет из
+      // одних duplicate/not-found не должен плодить публикацию
+      // новой generation на каждом опросе ящика.
+      const dryStatuses: string[] = []
+      let freshCount = 0
+      {
+        const current = sessionRef.current.vault
+        const have = new Set(current.notes.map(n => n.id))
+        const fresh = addedNotes.filter(n => !have.has(n.id))
+        freshCount = fresh.length
+        let dry = { ...current, notes: [...fresh, ...current.notes] }
+        for (const { command } of commandItems) {
+          const applied = applyWidgetCommand(dry, command, today, folderPaths)
+          dry = applied.vault
+          dryStatuses.push(applied.status)
+        }
+      }
+      const appliedCount =
+        dryStatuses.filter(status => status === "applied").length
+
+      // Видимый след not-found: журнал диагностики и тост, один раз
+      // на команду за сессию. Повторные доставки молча ждут заметку
+      // в очереди ящика и дублей не плодят (дедуп по commandId в
+      // widgetCommands сработает, когда команда применится).
+      const reportNotFound = (statuses: string[]) => {
+        const fresh = commandItems.filter(({ command }, i) =>
+          statuses[i] === "not-found" &&
+          !reportedNotFoundRef.current.has(command.commandId))
+        if (!fresh.length) return false
+        for (const { command } of fresh) {
+          reportedNotFoundRef.current.add(command.commandId)
+          logDiag("error",
+            "Команда виджета ждёт заметку, которой нет на этом " +
+            "устройстве (commandId " + command.commandId + "); " +
+            "оставлена в очереди входящих")
+        }
+        return true
+      }
+
+      if (!freshCount && !appliedCount) {
+        // Сохранять нечего: подтверждаем только дубли команд и
+        // уже имеющиеся записи, not-found остаётся в ящике.
+        const ack = [
+          ...handled,
+          ...commandItems
+            .filter((_, i) => dryStatuses[i] === "duplicate")
+            .map(({ itemId }) => itemId)
+        ]
+        if (ack.length) await ackInbox(ack).catch(() => {})
+        if (reportNotFound(dryStatuses)) {
+          setToast({
+            text: "Команда виджета ждёт заметку с другого устройства"
+          })
+        }
+        return 0
+      }
+
+      // Статусы последнего прогона трансфора: при hold трансфор
+      // может переиграться поверх нового состояния, и ack должен
+      // соответствовать именно итоговому применению.
+      let lastStatuses = dryStatuses
       const { stored, synced } = commit(v => {
         const have = new Set(v.notes.map(n => n.id))
         const fresh = addedNotes.filter(n => !have.has(n.id))
-        return commands.reduce(
-          (next, command) => applyWidgetCommand(
-            next, command, new Date().toLocaleDateString("sv"), folderPaths).vault,
-          { ...v, notes: [...fresh, ...v.notes] })
+        const statuses: string[] = []
+        const next = commandItems.reduce((acc, { command }) => {
+          const applied = applyWidgetCommand(acc, command, today, folderPaths)
+          statuses.push(applied.status)
+          return applied.vault
+        }, { ...v, notes: [...fresh, ...v.notes] })
+        lastStatuses = statuses
+        return next
       })
       // Подтверждаем только то, что уже лежит на устройстве или в облаке.
+      // Команда подтверждается при applied/duplicate либо если её
+      // commandId уже в widgetCommands итогового хранилища;
+      // not-found не подтверждается и будет доставлена повторно.
       synced.catch(() => {})
       await stored.catch(() => synced)
-      await ackInbox(handled).catch(() => {})
-      if (!addedNotes.length) return commands.length
+      const remembered = new Set(
+        sessionRef.current.vault.widgetCommands ?? [])
+      const ack = [
+        ...handled,
+        ...commandItems
+          .filter(({ command }, i) =>
+            lastStatuses[i] === "applied" ||
+            lastStatuses[i] === "duplicate" ||
+            remembered.has(command.commandId))
+          .map(({ itemId }) => itemId)
+      ]
+      if (ack.length) await ackInbox(ack).catch(() => {})
+      const notFoundReported = reportNotFound(lastStatuses)
+      if (!addedNotes.length) {
+        if (notFoundReported) {
+          setToast({
+            text: "Команда виджета ждёт заметку с другого устройства"
+          })
+        }
+        return appliedCount
+      }
 
       setToast({
         text:
-          addedNotes.length === 1
+          (addedNotes.length === 1
             ? "Получена запись через API"
-            : `Получено записей через API: ${addedNotes.length}`,
+            : `Получено записей через API: ${addedNotes.length}`) +
+          (notFoundReported
+            ? "; команда виджета ждёт заметку с другого устройства"
+            : ""),
         note: addedNotes[0]
       })
       return addedNotes.length

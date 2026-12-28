@@ -19,6 +19,14 @@ export interface NoteConflict {
 export interface MergeResult {
   merged: Note[]
   conflicts: NoteConflict[]
+  // 1.0.15: заметки, собранные слиянием полей из двух родителей
+  // (не «одна сторона не меняла»). Оба родителя такой заметки
+  // вызывающий форсит в историю (history.withForcedHistory),
+  // иначе при возрасте родителей младше settle откатиться после
+  // слияния некуда. Поле аддитивное, старые потребители игнорируют;
+  // mergeNotes всегда заполняет, опциональность — для ручных
+  // конструкторов результата в тестах.
+  combined?: string[]
 }
 
 export type ConflictChoice = "local" | "remote" | "both"
@@ -406,6 +414,7 @@ export function mergeNotes(
   const right = new Map(remote.map(note => [note.id, note]))
   const merged: Note[] = []
   const conflicts: NoteConflict[] = []
+  const combined: string[] = []
 
   for (const id of new Set([...left.keys(), ...right.keys()])) {
     const localNote = left.get(id)
@@ -436,10 +445,11 @@ export function mergeNotes(
     } else if (localHash === before) {
       merged.push(remoteNote)
     } else {
-      const combined = mergeFields(
+      const fields = mergeFields(
         baseNotes.get(id), localNote, remoteNote)
-      if (combined) {
-        merged.push(combined)
+      if (fields) {
+        merged.push(fields)
+        combined.push(id)
       } else {
         conflicts.push({
           noteId: id,
@@ -451,7 +461,7 @@ export function mergeNotes(
     }
   }
 
-  return { merged, conflicts }
+  return { merged, conflicts, combined }
 }
 
 function escapeRegExp(value: string): string {
@@ -502,4 +512,26 @@ export function resolveConflicts(
   }
 
   return notes
+}
+
+// 1.0.15: проигравшие версии конфликтов при данном выборе
+// владельца — их вызывающий форсит в историю
+// (history.withForcedHistory) перед публикацией решения, иначе
+// версия младше settle пропадает без возможности отката.
+// Выбор "both" (и умолчание) проигравшего не даёт: обе версии
+// остаются заметками.
+export function conflictLosers(
+  result: MergeResult,
+  choices: ConflictChoices
+): { noteId: string; loser: "local" | "remote"; note: Note }[] {
+  const out: { noteId: string; loser: "local" | "remote"; note: Note }[] = []
+  for (const conflict of result.conflicts) {
+    const choice = choices[conflict.signature] ?? "both"
+    if (choice === "local") {
+      out.push({ noteId: conflict.noteId, loser: "remote", note: conflict.remote })
+    } else if (choice === "remote") {
+      out.push({ noteId: conflict.noteId, loser: "local", note: conflict.local })
+    }
+  }
+  return out
 }

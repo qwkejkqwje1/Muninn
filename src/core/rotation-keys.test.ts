@@ -3,7 +3,7 @@ import {
   generateInboxKeyPair, sealInboxPayload, unsealInboxPayload
 } from "./inbox-crypto"
 import { emptyVault } from "./models"
-import { rewrapVaultKeys } from "./rotation-keys"
+import { rewrapVaultKeys, rotateVaultKeys } from "./rotation-keys"
 import {
   decryptWidgetFeed, encryptWidgetFeed, generateWidgetKey,
   unwrapWidgetKey
@@ -47,6 +47,33 @@ describe("ротация vaultKey: виджет и sealed inbox не умира�
       .toEqual({ body: "после ротации", kind: "task" })
     await expect(unsealInboxPayload(oldKey, rotated.inboxKey!, sealed))
       .rejects.toThrow()
+  })
+
+  it("с отзывом ключи виджета и inbox меняются (1.0.15)", async () => {
+    const oldKey = await randomVaultKey()
+    const newKey = await randomVaultKey()
+    const { widgetKey } = await generateWidgetKey(oldKey)
+    const inboxKey = await generateInboxKeyPair(oldKey)
+    const vault = {
+      ...emptyVault(), widgetKey, inboxKey,
+      widgetCommands: ["cmd-1"]
+    }
+    const rotated = await rotateVaultKeys(
+      oldKey, newKey, vault, true)
+    expect(rotated.widgetKey).toBeUndefined()
+    expect(rotated.widgetCommands).toBeUndefined()
+    expect(rotated.inboxKey!.publicPem).not.toBe(inboxKey.publicPem)
+    // Новая пара работает под новым ключом, старая запечатанная
+    // запись новым ключом/парой не открывается.
+    const sealedNew = await sealInboxPayload(
+      rotated.inboxKey!.publicPem, { body: "новая", kind: "task" })
+    expect(await unsealInboxPayload(
+      newKey, rotated.inboxKey!, sealedNew))
+      .toEqual({ body: "новая", kind: "task" })
+    const sealedOld = await sealInboxPayload(
+      inboxKey.publicPem, { body: "старая", kind: "task" })
+    await expect(unsealInboxPayload(
+      newKey, rotated.inboxKey!, sealedOld)).rejects.toThrow()
   })
 
   it("без ключей возвращает хранилище как есть", async () => {

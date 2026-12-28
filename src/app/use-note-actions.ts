@@ -13,6 +13,7 @@ import { moveFolderInto } from "../core/organization/folder-ops"
 import { useNoteSelection, updateSelectedNotes } from "../core/organization/selection"
 import { normalizeTag, isValidTag } from "../core/organization/tags"
 import { placeForView } from "../core/navigation"
+import { patchNoteById } from "../core/patch-note"
 import { rebaseDraft } from "../core/reconcile"
 import {
   findDaily, dailyName, dailyTemplate, fillTemplate, DAILY_FOLDER,
@@ -66,8 +67,9 @@ export function useNoteActions({
     if (!target) return
     const clean = sectionPath.replace(/^#+/, "").trim()
     if (!clean) return
-    const nextTags = [...new Set([...target.tags, clean])].slice(0, 100)
-    patch(target, { tags: nextTags })
+    patch(target, cur => ({
+      tags: [...new Set([...cur.tags, clean])].slice(0, 100)
+    }))
     setToast({ text: `Добавлено в раздел «${clean}»`, note: target })
   }
 
@@ -232,16 +234,22 @@ export function useNoteActions({
     }
   }
 
-  function patch(n: Note, update: Partial<Note>) {
-    const contentChanged =
-      "title" in update ||
-      "body" in update ||
-      "images" in update
-    run(put({
-      ...n,
-      ...update,
-      updated: contentChanged ? Date.now() : n.updated
-    }))
+  // 1.0.15: трансформ по id поверх текущего vault. Устаревший
+  // снимок n даёт только id: чужие правки после pull не
+  // затираются, удалённая навсегда заметка не воскресает.
+  function patch(
+    n: Note,
+    update: Partial<Note> | ((current: Note) => Partial<Note>)
+  ) {
+    if (!sessionRef.current.vault.notes.some(x => x.id === n.id)) {
+      setError("Заметка удалена на другом устройстве: " +
+        "это действие не применено.")
+      return
+    }
+    run(change(v => ({
+      ...v,
+      notes: patchNoteById(v.notes, n.id, update)
+    })))
   }
 
   // Массовые действия: одна операция сохранения на все выбранные

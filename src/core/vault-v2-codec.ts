@@ -81,6 +81,7 @@ export interface Manifest {
     objectId: string
     hash: string
     at?: number
+    persistedAt?: number
     refs?: string[]
   }[]
   attachments: Record<string, string>

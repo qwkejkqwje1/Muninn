@@ -86,7 +86,10 @@ export type Envelope = z.output<typeof envelopeSchema>
 
 export interface V2State {
   // Настройки на момент синхронизации: общий предок для слияния.
-  meta?: Pick<Vault, "searches" | "sectionPrefs" | "widgetKey">
+  meta?: Pick<Vault,
+    "searches" | "sectionPrefs" | "widgetKey" | "inboxKey"> & {
+    folders?: Vault["folders"]
+  }
   chunks?: string[]
   // Заметки, которые не открылись: ссылки сохраняются в манифесте.
   damaged?: {
@@ -102,6 +105,7 @@ export interface V2State {
     // 0.5.0: когда версия записана и какие объекты вложений
     // ей принадлежат; нужны истории версий. Опционально.
     at?: number
+    persistedAt?: number
     refs?: string[]
   }>
   attachments: Record<string, string>

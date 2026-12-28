@@ -12,6 +12,10 @@ import {
   markDeviceRegistered,
   renameDevice
 } from "../core/devices"
+import {
+  aiGrantRegistry, publicLinkRegistry
+} from "../core/external"
+import { confirmDialog } from "./ConfirmDialog"
 
 function dateTime(value: number) {
   return new Date(value).toLocaleString("ru-RU", {
@@ -112,7 +116,33 @@ export default function DevicesPanel({
           <button
             className="outlined"
             disabled={disabled || busy}
-            onClick={() => {
+            onClick={async () => {
+              // 1.0.15: отзыв устройства не убивает доступы,
+              // которые оно успело выпустить. Сервер не хранит,
+              // кто их создал, поэтому показываем все действующие
+              // и предлагаем проверить/отозвать отдельно.
+              if (device.access) {
+                const inboxOthers = devices.filter(d =>
+                  d.id !== device.id &&
+                  (d.scopes ?? []).includes("inbox")).length
+                const links = publicLinkRegistry().length
+                const grants = aiGrantRegistry().length
+                const ok = await confirmDialog({
+                  title: "Отозвать устройство?",
+                  message:
+                    `«${device.name}» потеряет доступ. Доступы, ` +
+                    "выпущенные с него, сами не умрут. Сейчас " +
+                    `действуют: inbox-устройств кроме него — ` +
+                    `${inboxOthers}, публичных ссылок в реестре ` +
+                    `этого устройства — ${links}, AI-выдач — ` +
+                    `${grants}. Проверьте их во «Внешнем контуре» ` +
+                    "и отзовите лишние; при подозрении на взлом " +
+                    "надёжнее полная ротация ключа с отзывом.",
+                  confirmLabel: "Отозвать устройство",
+                  danger: true
+                })
+                if (!ok) return
+              }
               setBusy(true)
               deleteDevice(device.id)
                 .then(() =>

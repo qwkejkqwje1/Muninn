@@ -139,6 +139,18 @@ export type PendingMeta = Pick<
   "inboxKey" | "widgetKey" | "widgetCommands"
 >
 
+// База метаданных на момент последней синхронизации (1.0.15):
+// общий предок для mergeMeta при 409 после перезапуска. Без неё
+// restoredBase отдавал v2 без meta, mergeMeta получал base=undefined
+// и локальная stale-meta затирала чужие sectionPrefs/searches/
+// inboxKey/widgetKey. Поля — те же, что сливает merge-meta.ts,
+// плюс folders (их слияние трёхсторонним станет, когда metaOf
+// начнёт класть folders в V2State.meta; очередь их уже хранит и
+// возвращает, если они там есть).
+export type PendingBaseMeta = Pick<
+  Vault, "searches" | "sectionPrefs" | "inboxKey" | "widgetKey"
+> & { folders?: Vault["folders"] }
+
 export interface PendingDelta {
   format: 2
   vaultId: string
@@ -163,6 +175,11 @@ export interface PendingDelta {
   // Метаданные хранилища целиком: в V2State их нет, диффить не с чем.
   // Обычно это десятки записей папок и настроек разделов.
   meta: PendingMeta
+  // 1.0.15: метаданные базы (общий предок для mergeMeta после
+  // restore+409). Поле аддитивное: старая дельта без него читается
+  // как раньше, старый клиент лишнее поле в head просто игнорирует
+  // (формат остаётся 2, порчи нет).
+  baseMeta?: PendingBaseMeta
   changedCount: number
   savedAt: number
 }
@@ -275,6 +292,21 @@ export async function buildDelta(
   const reordered = baseOrder.length !== localCommonOrder.length ||
     baseOrder.some((id, i) => id !== localCommonOrder[i])
 
+  // База метаданных — из V2State.meta снимка (её кладут persistV2 и
+  // loadRemoteState через metaOf). Тип V2State.meta уже, чем runtime:
+  // inboxKey metaOf возвращает, folders пока нет — берём известные
+  // поля, если они присутствуют, и клонируем от мутаций сессии.
+  const rawBaseMeta = base.meta as PendingBaseMeta | undefined
+  const baseMeta: PendingBaseMeta | undefined = rawBaseMeta
+    ? structuredClone({
+        searches: rawBaseMeta.searches,
+        sectionPrefs: rawBaseMeta.sectionPrefs,
+        inboxKey: rawBaseMeta.inboxKey,
+        widgetKey: rawBaseMeta.widgetKey,
+        ...(rawBaseMeta.folders ? { folders: rawBaseMeta.folders } : {})
+      })
+    : undefined
+
   return {
     format: 2,
     vaultId: vault.id,
@@ -294,6 +326,7 @@ export async function buildDelta(
       widgetKey: vault.widgetKey,
       widgetCommands: vault.widgetCommands
     },
+    ...(baseMeta ? { baseMeta } : {}),
     changedCount: changed.length + removed.length,
     savedAt: snapshot.savedAt
   }
@@ -556,9 +589,20 @@ function restoredBase(
       : "pending-stale:" + (delta.baseManifestId ?? "none") +
         ":" + delta.baseGeneration
 
+  // База метаданных для mergeMeta при 409 (1.0.15): из дельты.
+  // Старая дельта без baseMeta: если свежее состояние — та же база,
+  // его meta и есть предок; если свежее новее, предка у нас нет и
+  // честно отдаём undefined (прежнее поведение), а не подсовываем
+  // свежую meta за базу — с ней stale-локальная всё равно победила бы.
+  const meta = delta.baseMeta ??
+    (sameBase ? freshState?.meta : undefined)
+
   return {
     manifestId,
     generation: delta.baseGeneration,
+    // Spread: runtime-meta шире типа V2State.meta (inboxKey/folders),
+    // mergeMeta читает их оттуда; тип расширит координатор в crypto.ts.
+    ...(meta ? { meta: { ...meta } } : {}),
     noteObjects: {
       ...freshState?.noteObjects,
       ...delta.baseEntries

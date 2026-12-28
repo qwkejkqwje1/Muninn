@@ -57,7 +57,8 @@ async function otherDeviceChangesHeader() {
   const loaded = await loadHeaderWithDigest()
   const changed = {
     ...loaded!.header,
-    salt: loaded!.header.salt.split("").reverse().join("")
+    salt: (loaded!.header.salt[0] === "A" ? "B" : "A") +
+      loaded!.header.salt.slice(1)
   }
   await putObject("header", "header",
     new TextEncoder().encode(JSON.stringify(changed)))
