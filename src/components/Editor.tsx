@@ -247,7 +247,7 @@ export default function Editor({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null)
 
-  async function addFiles(list: FileList | null) {
+  async function addFiles(list: FileList | File[] | null) {
     if (!list?.length) return
     const current = draftRef.current.files ?? []
     const added: FileAttachment[] = []
@@ -729,19 +729,22 @@ export default function Editor({
       className={"editor" + (inline ? " editor-inline" : "") +
         " color-" + draft.color + (draft.pattern ? " pattern-" + draft.pattern : "")}
       onPaste={e => {
-        const files = [...e.clipboardData.files]
-          .filter(f => f.type.startsWith("image/"))
-        if (files.length) {
-          e.preventDefault()
-          void addImages(files)
-        }
+        const all = [...e.clipboardData.files]
+        if (!all.length) return
+        e.preventDefault()
+        const images = all.filter(f => f.type.startsWith("image/"))
+        const rest = all.filter(f => !f.type.startsWith("image/"))
+        if (images.length) void addImages(images)
+        if (rest.length) void addFiles(rest)
       }}
       onDragOver={e => e.preventDefault()}
       onDrop={e => {
         e.preventDefault()
-        const files = [...e.dataTransfer.files]
-          .filter(f => f.type.startsWith("image/"))
-        if (files.length) void addImages(files)
+        const all = [...e.dataTransfer.files]
+        const images = all.filter(f => f.type.startsWith("image/"))
+        const rest = all.filter(f => !f.type.startsWith("image/"))
+        if (images.length) void addImages(images)
+        if (rest.length) void addFiles(rest)
       }}
     >
       <div className="editor-topbar">
