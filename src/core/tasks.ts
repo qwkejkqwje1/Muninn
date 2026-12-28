@@ -20,6 +20,8 @@ export interface Task {
   priority: 0 | 1 | 2 | 3
   repeat?: RepeatRule
   difficulty?: Difficulty
+  added?: string
+  completed?: string
 }
 
 export type Difficulty = 1 | 2 | 3
@@ -41,6 +43,9 @@ function blockEnd(lines: string[], start: number): number {
   return end
 }
 
+const ADDED = /\s*➕\s*(\d{4}-\d{2}-\d{2})/u
+const DONE = /\s*✅\s*(\d{4}-\d{2}-\d{2})/u
+const localDay = () => new Date().toLocaleDateString("sv-SE")
 const DUE = /(?:📅|due::)\s*(\d{4}-\d{2}-\d{2})/u
 const PRIORITY: [string, 1 | 2 | 3][] = [["🔺", 3], ["⏫", 2], ["🔼", 1]]
 const REPEAT = /🔁\s*(every\s+weekday|weekdays|по\s+будням|every\s+day|daily|каждый\s+день|ежедневно|every\s+week|weekly|каждую\s+неделю|еженедельно|every\s+month|monthly|каждый\s+месяц|ежемесячно)/iu
@@ -105,6 +110,9 @@ function splitMeta(text: string) {
   let priority: 0 | 1 | 2 | 3 = 0
   let repeat: RepeatRule | undefined
 
+  const added = ADDED.exec(title)?.[1]
+  const completed = DONE.exec(title)?.[1]
+  title = title.replace(ADDED, "").replace(DONE, "")
   const level = DIFFICULTY.exec(title)
   const difficulty = level ? Number(level[1]) as Difficulty : undefined
   if (level) title = title.replace(DIFFICULTY, "")
@@ -125,7 +133,7 @@ function splitMeta(text: string) {
       title = title.split(mark).join("")
     }
   }
-  return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority, repeat, difficulty }
+  return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority, repeat, difficulty, added, completed }
 }
 
 // Кэш по идентичности заметки: список задач пересчитывался на
@@ -180,7 +188,9 @@ export function tasksFromNote(note: {
       due: meta.due,
       priority: meta.priority,
       repeat: meta.repeat,
-      difficulty: meta.difficulty
+      difficulty: meta.difficulty,
+      added: meta.added,
+      completed: meta.completed
     })
   })
 
@@ -256,6 +266,11 @@ export function toggleTask(
     (_, before, current, after) =>
       before + (current === " " ? "x" : " ") + after
   ) + cr
+  // Дата завершения ставится при отметке и убирается при снятии.
+  const stamp = task.done ? "" : " ✅ " + (today ?? localDay())
+  const text = lines[task.line].slice(0, lines[task.line].length - cr.length).replace(DONE, "")
+  const tail = marker.exec(text)?.[0] ?? ""
+  lines[task.line] = text.slice(0, text.length - tail.length) + stamp + tail + cr
 
   // Если завершена повторяющаяся задача — создаём следующий экземпляр
   if (!task.done && task.repeat) {
@@ -272,7 +287,7 @@ export function toggleTask(
     const prefixMatch = /^(\s*[-*+]\s+)\[/.exec(cleanLine)
     const prefix = prefixMatch ? prefixMatch[1] : "- "
     const nextLine =
-      buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat, "", task.difficulty) +
+      buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat, " ➕ " + (today ?? localDay()), task.difficulty) +
       cr
     // Не дублировать после «выполнить → снять → выполнить»,
     // вставлять после подзадач и описания.
@@ -326,7 +341,8 @@ export function updateTask(
       nextPriority,
       nextDue,
       nextRepeat,
-      markerSuffix,
+      (task.added ? " ➕ " + task.added : "") +
+        (task.completed ? " ✅ " + task.completed : "") + markerSuffix,
       patch.difficulty === undefined ? task.difficulty : (patch.difficulty || undefined)
     ) + cr
 
@@ -348,7 +364,7 @@ export function appendTaskToBody(body: string, title: string): string {
   const clean = title.replace(/\r?\n+/g, " ").trim()
   if (!clean) return body
   const prefix = body.trimEnd()
-  return prefix ? `${prefix}\n- [ ] ${clean}` : `- [ ] ${clean}`
+  return prefix ? `${prefix}\n- [ ] ${clean} ➕ ${localDay()}` : `- [ ] ${clean} ➕ ${localDay()}`
 }
 
 export function rescheduleOverdueInNote(

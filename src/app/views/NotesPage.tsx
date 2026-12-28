@@ -1,3 +1,4 @@
+import { placeForView } from "../../core/navigation"
 import {
   ChevronRight, ArrowDownWideNarrow, ArrowUpNarrowWide, Columns2,
   LayoutGrid, SlidersHorizontal, CheckSquare, Folder, X, Search, Link2,
@@ -264,11 +265,7 @@ export default function NotesPage({ app }: { app: WorkspaceModel }) {
                     <QuickComposer
                       defaultFolder={activeFolder}
                       defaultTag={
-                        folder &&
-                        folder !== "__inbox__" &&
-                        !vault.folders.some(f => f.path === folder)
-                          ? folder
-                          : undefined
+                        placeForView(folder, vault.notes, vault.folders).tags[0]
                       }
                       onSave={note => run(put(note))}
                       onOpenFullEditor={create}

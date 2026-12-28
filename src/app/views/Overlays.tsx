@@ -104,6 +104,7 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
           notes={vault.notes}
           dailyFormat={dailyFormat}
           openDailyOn={date => openDaily(date)}
+          openNote={openNote}
           close={() => setCalendarOpen(false)}
         />
       )}

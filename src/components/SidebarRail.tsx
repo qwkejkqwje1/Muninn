@@ -71,13 +71,14 @@ export function SidebarRail({
         (mini ? " is-mini" : "") +
         (mini && hoverOpen ? " is-hover-open" : "")}
       onMouseEnter={() => { if (mini && finePointer()) scheduleHover(true, 90) }}
-      onMouseLeave={() => scheduleHover(false, 160)}
+      onMouseLeave={() => scheduleHover(false, 200)}
       onFocus={() => { if (mini) scheduleHover(true, 0) }}
       onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget as Node))
           scheduleHover(false, 0)
       }}
     >
+      <div className="rail-surface">
       <div className="rail-inner">
         <button
           type="button"
@@ -295,6 +296,7 @@ export function SidebarRail({
           </div>
           </div>
         </div>
+      </div>
       </div>
     </aside>
   )

@@ -1,3 +1,4 @@
+import { placeForView } from "../core/navigation"
 import { useState, useRef, useEffect } from "react"
 import { base64 } from "../core/crypto"
 import { imageMarkdown } from "../core/editor/inline-images"
@@ -87,8 +88,8 @@ export function useQuickCapture({
     return () => channel.close()
   }, [setPage])
 
-  const activeFolder =
-    folder && folder !== "__inbox__" ? folder : "Входящие"
+  const place = placeForView(folder, vault.notes, vault.folders)
+  const activeFolder = place.folder
 
   async function addQuick(mode: "note" | "task" | "checklist" = "note") {
     if (!quick.trim()) return
@@ -106,6 +107,7 @@ export function useQuickCapture({
     const n = newNote(capture.body)
     n.title = capture.title
     n.folder = capture.folder || activeFolder
+    if (!capture.folder) n.tags = [...new Set([...n.tags, ...place.tags])]
 
     setQuick("")
     await put(n)
@@ -149,7 +151,8 @@ export function useQuickCapture({
       capture?.body ?? "",
       images.map(imageMarkdown).join("\n\n")
     ].filter(Boolean).join("\n\n"))
-    n.folder = capture?.folder || folder || "Входящие"
+    n.folder = capture?.folder || activeFolder
+    if (!capture?.folder) n.tags = [...place.tags]
     n.images = images
     await put(n)
     setQuick("")

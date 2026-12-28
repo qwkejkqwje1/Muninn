@@ -183,3 +183,27 @@ export function noteMatchesQuery(note: Note, parsed: ParsedQuery): boolean {
   // префиксом тега, что покрывает вложенность; папка — подстрокой.
   return matchesSearch(note, parsed)
 }
+
+// 1.0.10: куда положить новую заметку, созданную из открытого вида.
+// Раздел бывает меткой или папкой. Метку нельзя писать в folder:
+// так раздел превращался в папку. Настоящая папка — та, что есть
+// в реестре, или путь, которого нет ни в одной метке.
+export function placeForView(
+  view: string,
+  notes: readonly Pick<Note, "tags">[],
+  folders: readonly Pick<FolderEntry, "path">[] = []
+): { folder: string; tags: string[] } {
+  const path = view === "__inbox__" ? "" : normalizeSectionPath(view)
+  if (!path) return { folder: DEFAULT_FOLDER, tags: [] }
+  const key = path.toLowerCase()
+  const registered = folders.some(
+    f => normalizeSectionPath(f.path).toLowerCase() === key)
+  if (registered) return { folder: path, tags: [] }
+  const isTag = notes.some(n => n.tags.some(tag => {
+    const t = normalizeSectionPath(tag).toLowerCase()
+    return t === key || t.startsWith(key + "/")
+  }))
+  return isTag
+    ? { folder: DEFAULT_FOLDER, tags: [path] }
+    : { folder: path, tags: [] }
+}

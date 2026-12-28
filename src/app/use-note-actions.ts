@@ -5,6 +5,7 @@ import { type Vault, type Note, newNote } from "../core/models"
 import { moveFolderInto } from "../core/organization/folder-ops"
 import { useNoteSelection, updateSelectedNotes } from "../core/organization/selection"
 import { normalizeTag, isValidTag } from "../core/organization/tags"
+import { placeForView } from "../core/navigation"
 import { rebaseDraft } from "../core/reconcile"
 import {
   findDaily, dailyName, dailyTemplate, fillTemplate, DAILY_FOLDER,
@@ -258,7 +259,7 @@ export function useNoteActions({
     setTemplateMenu(false)
 
     const n = newNote()
-    n.folder = folder || "Входящие"
+    Object.assign(n, placeForView(folder, vault.notes, vault.folders))
 
     openEditor(n)
   }
@@ -294,10 +295,10 @@ export function useNoteActions({
     const n = newNote(
       fillTemplate(template.body, "", new Date(), dailyFormat)
     )
-    n.folder = folder && folder !== TEMPLATES_FOLDER
-      ? folder
-      : "Входящие"
-    n.tags = [...template.tags]
+    const place = placeForView(
+      folder === TEMPLATES_FOLDER ? "" : folder, vault.notes, vault.folders)
+    n.folder = place.folder
+    n.tags = [...new Set([...template.tags, ...place.tags])]
     openEditor(n)
   }
 
@@ -306,7 +307,7 @@ export function useNoteActions({
   function createTitled(title: string) {
     const n = newNote()
     n.title = title
-    n.folder = folder || "Входящие"
+    Object.assign(n, placeForView(folder, vault.notes, vault.folders))
     openEditor(n)
   }
 

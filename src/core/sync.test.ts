@@ -42,8 +42,8 @@ describe("стабильные ID задач", () => {
       tasksFromNote(note("test\n" + marked.body))[0].id
     ).toBe(task.id)
     expect(stripTaskMarkers(marked.body)).toBe(before.body)
-    expect(toggleTask(marked, task.id))
-      .toBe(marked.body.replace("[ ]", "[x]"))
+    expect(toggleTask(marked, task.id, "2026-12-28"))
+      .toBe(marked.body.replace("[ ]", "[x]").replace("Задача", "Задача ✅ 2026-12-28"))
     expect(
       toggleTask(note(toggleTask(marked, task.id)), task.id)
     ).toBe(marked.body)

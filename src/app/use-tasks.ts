@@ -190,8 +190,8 @@ export function useTasks({
   }
 
   // Список задач — обычная заметка в папке «Задачи».
-  function createList(name: string): string {
-    const note = { ...newNote(), title: name.trim().slice(0, 300), folder: TASKS_FOLDER }
+  function createList(name: string, folder = TASKS_FOLDER, body = ""): string {
+    const note = { ...newNote(body), title: name.trim().slice(0, 300), folder }
     run(change(v => ({ ...v, notes: [note, ...v.notes] })))
     return note.id
   }

@@ -3039,67 +3039,155 @@ progress {
 .saved-searches span { display: inline-flex; border: 1px solid var(--border); border-radius: 14px; }
 .saved-searches button { padding: 3px 9px; font-size: var(--fs-label); }
 
-/* Свёрнутая панель — шторка как в Google Keep. Внутренняя обёртка
-   всегда полной ширины и не перестраивается: анимируется только
-   ширина панели (обрезка) и прозрачность подписей, поэтому нет
-   рывков от перекомпоновки текста и списков. В потоке при
-   развёрнутой шторке остаётся полоса 62px (отрицательный margin),
-   содержимое страницы не прыгает. */
-.rail {
-  transition: width .3s cubic-bezier(.22, .9, .28, 1),
-    margin-right .3s cubic-bezier(.22, .9, .28, 1),
-    box-shadow .3s ease;
-}
 .rail-collapse { padding: 2px 8px; }
 .folder-twist { padding: 0 3px; }
 [data-card]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rail-label { display: inline-block; white-space: nowrap; }
+/* Длинные подписи сжимаются многоточием, а не режутся краем. */
+.rail-search-btn > span { min-width: 0; }
+.rail-search-btn > span > .rail-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rail-search-btn kbd { flex: none; }
+.rail-cloud-row { gap: 6px; }
+.rail-cloud-row span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: -.2px;
+}
+
+/* 1.0.10: шторка. В раскладке панель занимает постоянное место
+   (62px или --rail-w), а при наведении открывается только её
+   поверхность — обрезкой. Ширина слота не анимируется, поэтому
+   лента заметок не пересчитывается ни на одном кадре. */
+.rail-surface {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: var(--rail);
+}
 @media (min-width: 901px) {
-  .rail.is-mini { width: 62px; min-width: 62px; }
-  .rail.is-mini.is-hover-open {
-    width: var(--rail-w);
-    min-width: var(--rail-w);
-    margin-right: calc(62px - var(--rail-w));
+  .rail.is-mini {
+    --mini-w: 62px;
+    --ease: cubic-bezier(.2, 0, 0, 1);
+    --dur: .2s;
     position: relative;
+    width: var(--mini-w);
+    min-width: var(--mini-w);
+    overflow: visible;
+    border-right: 0;
     z-index: 40;
-    box-shadow: 16px 0 40px rgba(0, 0, 0, .38);
   }
-  /* Подписи и второстепенное гаснут, а не исчезают скачком:
-     высоты строк и раскладка в mini и в развёрнутом виде одинаковы. */
-  .rail .rail-label, .rail .rail-count,
-  .rail .rail-section, .rail .rail-cloud-btn, .rail .rail-footer-row,
-  .rail .folder-name span, .rail .folder-count, .rail .folder-more,
-  .rail .folder-twist, .rail .section-row-name, .rail .section-pin-btn,
-  .rail .section-sort-row, .rail .rail-search-btn kbd,
-  .rail .template-menu {
-    transition: opacity .22s ease .04s, transform .22s ease .04s;
+  .rail.is-mini.is-hover-open { --dur: .28s; }
+  .rail.is-mini .rail-surface {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--rail-w);
+    clip-path: inset(0 calc(var(--rail-w) - var(--mini-w)) 0 0);
+    transition: clip-path var(--dur) var(--ease);
   }
-  .rail.is-mini:not(.is-hover-open) .rail-label,
-  .rail.is-mini:not(.is-hover-open) .rail-count,
-  .rail.is-mini:not(.is-hover-open) .rail-section,
-  .rail.is-mini:not(.is-hover-open) .rail-cloud-btn,
-  .rail.is-mini:not(.is-hover-open) .rail-footer-row,
-  .rail.is-mini:not(.is-hover-open) .folder-name span,
-  .rail.is-mini:not(.is-hover-open) .folder-count,
-  .rail.is-mini:not(.is-hover-open) .folder-more,
-  .rail.is-mini:not(.is-hover-open) .folder-twist,
-  .rail.is-mini:not(.is-hover-open) .section-row-name,
-  .rail.is-mini:not(.is-hover-open) .section-pin-btn,
-  .rail.is-mini:not(.is-hover-open) .section-sort-row,
-  .rail.is-mini:not(.is-hover-open) .rail-search-btn kbd,
-  .rail.is-mini:not(.is-hover-open) .template-menu {
+  .rail.is-mini.is-hover-open .rail-surface { clip-path: inset(0); }
+  /* Кромка и тень едут вместе с краем: clip-path их бы отрезал. */
+  .rail.is-mini::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 28px;
+    border-left: 1px solid var(--border);
+    pointer-events: none;
+    transform: translateX(calc(var(--mini-w) - 1px));
+    transition: transform var(--dur) var(--ease), box-shadow var(--dur) ease;
+    z-index: 1;
+  }
+  .rail.is-mini.is-hover-open::after {
+    transform: translateX(calc(var(--rail-w) - 1px));
+    background: linear-gradient(90deg, rgba(0, 0, 0, .26), transparent);
+  }
+
+  /* Одна колонка значков: центр каждого — в 21px от края строки,
+     в свёрнутом и развёрнутом виде одинаково. */
+  .rail.is-mini .rail-search-btn { padding-left: 13px; }
+  .rail.is-mini .rail-search-btn svg { margin: 0; }
+  .rail.is-mini .rail-nav button { padding-left: 13px; }
+  .rail.is-mini .folder-row,
+  .rail.is-mini .section-row { position: relative; }
+  .rail.is-mini .folder-twist { position: absolute; left: 0; }
+  .rail.is-mini .folder-name svg { margin: 0 1.5px; }
+
+  /* Строки растут вместе с панелью: подсветка активной не обрезана. */
+  .rail.is-mini .rail-search-btn,
+  .rail.is-mini .rail-nav button,
+  .rail.is-mini .folder-row,
+  .rail.is-mini .section-row {
+    overflow: hidden;
+    flex-wrap: nowrap;
+    transition: width var(--dur) var(--ease),
+      padding var(--dur) var(--ease), border-color var(--dur) ease;
+  }
+  .rail.is-mini:not(.is-hover-open) .rail-search-btn,
+  .rail.is-mini:not(.is-hover-open) .rail-nav button,
+  .rail.is-mini:not(.is-hover-open) .folder-row,
+  .rail.is-mini:not(.is-hover-open) .section-row { width: 42px; }
+  .rail.is-mini:not(.is-hover-open) .rail-search-btn { border-color: transparent; }
+  /* Вложенность в свёрнутой полосе не показываем: значки в один ряд.
+     !important перебивает отступ глубины из style="". */
+  .rail.is-mini:not(.is-hover-open) .folder-row,
+  .rail.is-mini:not(.is-hover-open) .section-row {
+    padding-inline-start: 10px !important;
+  }
+  /* Выбор значка не должен обрезаться nowrap-строкой. */
+  .rail.is-mini.is-hover-open .section-row { overflow: visible; flex-wrap: wrap; }
+  .rail.is-mini .section-icon { margin: 0 -.5px; }
+
+  /* Заголовки групп в свёрнутом виде — тонкая черта вместо пустоты. */
+  .rail.is-mini .rail-section { position: relative; }
+  .rail.is-mini .rail-section::after {
+    content: "";
+    position: absolute;
+    left: 11px;
+    width: 20px;
+    top: 55%;
+    border-top: 1px solid var(--muted);
+    opacity: 0;
+    transition: opacity var(--dur) ease;
+  }
+  .rail.is-mini:not(.is-hover-open) .rail-section::after { opacity: .45; }
+  /* Вторая колонка служебных значков не торчит из полосы. */
+  .rail.is-mini .rail-icon-bar button:nth-child(even) {
+    transition: opacity .1s ease;
+  }
+  .rail.is-mini:not(.is-hover-open) .rail-icon-bar button:nth-child(even) {
     opacity: 0;
     pointer-events: none;
   }
-  .rail.is-mini:not(.is-hover-open) .rail-label {
-    transform: translateX(-5px);
+
+  /* Подписи гаснут быстро, проявляются чуть позже края панели. */
+  .rail.is-mini :is(.rail-label, .rail-count, .rail-section > *,
+    .rail-cloud-btn, .rail-footer-row, .folder-name span, .folder-count,
+    .folder-more, .folder-twist, .section-row-name, .section-pin-btn,
+    .section-sort-row, .rail-search-btn kbd, .template-menu) {
+    transition: opacity .1s ease;
   }
-  /* Служебные значки — квадрат 2x2 слева от облака: в mini видна
-     левая колонка, при развёртывании появляется правая, раскладка
-     подвала не меняется. */
+  .rail.is-mini.is-hover-open :is(.rail-label, .rail-count, .rail-section > *,
+    .rail-cloud-btn, .rail-footer-row, .folder-name span, .folder-count,
+    .folder-twist, .section-row-name, .section-sort-row,
+    .rail-search-btn kbd, .template-menu) {
+    transition: opacity .2s ease .07s;
+  }
+  .rail.is-mini:not(.is-hover-open) :is(.rail-label, .rail-count,
+    .rail-section > *, .rail-cloud-btn, .rail-footer-row, .folder-name span,
+    .folder-count, .folder-more, .folder-twist, .section-row-name,
+    .section-pin-btn, .section-sort-row, .rail-search-btn kbd,
+    .template-menu) {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rail, .rail .rail-label { transition: none; }
+  .rail.is-mini, .rail.is-mini::after, .rail.is-mini * { transition: none !important; }
 }
 
 .card { touch-action: pan-y; }
@@ -3361,3 +3449,20 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
   min-height: 44px;
   padding: 6px 10px;
 }
+
+.gt-board{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.gt-card{flex:1 1 280px;max-width:380px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:14px}
+.gt-card header{display:flex;justify-content:space-between;align-items:center}
+.gt-card h3{margin:0 0 10px}
+.gt-add{width:100%;box-sizing:border-box;margin-bottom:8px;padding:10px}
+.gt-levels{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.gt-levels [aria-pressed=true]{outline:2px solid currentColor}
+.gt-row{display:flex;gap:10px;align-items:flex-start;padding:8px 0}
+.gt-row input[type=checkbox]{width:20px;height:20px;border-radius:50%;margin-top:2px}
+.gt-title,.chron-item{display:block;width:100%;text-align:left;background:none;border:0;padding:2px 0}
+.gt-title small{display:flex;gap:8px;margin-top:3px;color:var(--muted)}
+.is-done .gt-title{text-decoration:line-through;color:var(--muted)}
+.gt-level.l1{color:var(--ok)}.gt-level.l2{color:#d89614}.gt-level.l3,.gt-late{color:var(--danger)}
+.chron{display:flex;flex-direction:column;gap:8px;max-width:640px}
+.chron h4{margin:10px 0 4px}
+.calendar-panel{max-height:90vh;overflow:auto}

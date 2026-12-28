@@ -1,17 +1,19 @@
 import { useMemo, useState } from "react"
 import { ChevronLeft, ChevronRight, X } from "lucide-react"
+import Chronicle from "./Chronicle"
 import type { Note } from "../core/models"
 import { DAILY_FOLDER, dailyName } from "../core/templates"
 
 // Календарь заметок (0.8): дни с созданными заметками и заметками
 // дневника. Клик по дню открывает/создаёт заметку дня этой даты.
 export default function DailyCalendar({
-  notes, dailyFormat, openDailyOn, close
+  notes, dailyFormat, openDailyOn, close, openNote
 }: {
   notes: Note[]
   dailyFormat?: string
   openDailyOn: (date: Date) => void
   close: () => void
+  openNote: (note: Note) => void
 }) {
   const today = new Date()
   const [cursor, setCursor] = useState(
@@ -111,10 +113,7 @@ export default function DailyCalendar({
             )
           })}
         </div>
-        <p className="muted">
-          Число — сколько заметок создано в этот день, точка — заметка
-          дневника. Клик открывает заметку дня.
-        </p>
+        <Chronicle notes={notes} openNote={n => { close(); openNote(n) }} />
       </section>
     </div>
   )
