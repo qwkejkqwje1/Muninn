@@ -4,7 +4,7 @@ import {
   GC_REASONS, gcReportCsv, type GcReason, type GcReport, type Total
 } from "../core/gc-report"
 import { formatBytes } from "../core/storage-usage"
-import { autoGcPlan } from "../core/auto-gc"
+import { autoGcPlan, loadAutoGcSeen } from "../core/auto-gc"
 
 const line = (total: Total) => `${total.count} · ${formatBytes(total.bytes)}`
 
@@ -47,8 +47,10 @@ export default function GcReportPanel(
             <li>Держит история версий: {line(report.history)}</li>
             <li>Моложе 10 минут, не трогаются: {line(report.fresh)}</li>
             <li>
-              Авто-чистка уберёт сама (старше недели):{" "}
-              {line(autoGcPlan(report, report.createdAt).total)}
+              Авто-чистка уберёт сама (замечены ненужными больше
+              недели назад):{" "}
+              {line(autoGcPlan(
+                report, report.createdAt, loadAutoGcSeen()).total)}
             </li>
             {(Object.keys(GC_REASONS) as GcReason[]).map(reason => (
               <li key={reason}>

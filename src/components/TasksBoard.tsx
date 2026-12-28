@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { ChevronLeft, ChevronRight, Repeat } from "lucide-react"
 import { noteTitle, type Note } from "../core/models"
 import {
-  formatRepeatLabel, kanbanDrop,
+  DIFFICULTY_LABEL, formatRepeatLabel, kanbanDrop, type Difficulty,
   type KanbanColumn, type RepeatRule,
   type Task,
   type TaskGroups,
@@ -379,6 +379,8 @@ export function TaskInlineEditor({
   const [priority, setPriority] = useState<0 | 1 | 2 | 3>(task.priority)
   const [repeat, setRepeat] = useState<RepeatRule | "">(task.repeat ?? "")
 
+  const [difficulty, setDifficulty] = useState<Difficulty | 0>(task.difficulty ?? 0)
+
   return (
     <form
       className="task-inline-edit"
@@ -388,7 +390,8 @@ export function TaskInlineEditor({
           title: title.trim() || task.title,
           due: due || null,
           priority,
-          repeat: repeat || null
+          repeat: repeat || null,
+          difficulty: difficulty || null
         })
       }}
     >
@@ -414,6 +417,14 @@ export function TaskInlineEditor({
         <option value={1}>! Низкий</option>
         <option value={2}>!! Средний</option>
         <option value={3}>!!! Высокий</option>
+      </select>
+      <select
+        aria-label="Сложность"
+        value={difficulty}
+        onChange={e => setDifficulty(Number(e.target.value) as Difficulty | 0)}
+      >
+        <option value={0}>Без сложности</option>
+        {([1, 2, 3] as const).map(n => <option key={n} value={n}>{DIFFICULTY_LABEL[n]}</option>)}
       </select>
       <select
         aria-label="Повтор"

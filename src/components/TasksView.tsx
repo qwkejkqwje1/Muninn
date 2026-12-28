@@ -1,14 +1,16 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { LayoutList, Plus, ChevronDown, Kanban, Calendar } from "lucide-react"
 import TasksBoard from "./TasksBoard"
 import { formatNoteDateTime } from "../core/note-display"
 import { type Note, noteTitle } from "../core/models"
-import type { Task, TaskGroups, TaskPatch } from "../core/tasks"
+import { groupTasks, TASKS_FOLDER, type Task, type TaskGroups, type TaskPatch } from "../core/tasks"
+import { buildCapture } from "../core/quick-parse"
 
 interface TasksViewProps {
   addQuick: (mode?: "note" | "task" | "checklist") => Promise<void>
   addTaskToNote: (noteId: string, raw: string) => void
   busy: boolean
+  createList: (name: string) => string
   doneTasks: Task[]
   editTask: (noteId: string, taskId: string, patch: TaskPatch) => void
   inlineTaskDraft: Record<string, string>
@@ -40,12 +42,13 @@ export function TasksView({
   addQuick,
   addTaskToNote,
   busy,
-  doneTasks,
+  createList,
+  doneTasks: allDone,
   editTask,
   inlineTaskDraft,
   notesById,
   openNote,
-  openTasks,
+  openTasks: allOpen,
   quick,
   renderTask,
   rescheduleAllOverdue,
@@ -60,12 +63,37 @@ export function TasksView({
   setTasksView,
   showDoneTasks,
   taskFilter,
-  taskGroups,
-  tasks,
+  taskGroups: allGroups,
+  tasks: allTasks,
   tasksView,
   todayStr,
   toggleTask
 }: TasksViewProps) {
+  const [listId, setListId] = useState("")
+  const [newList, setNewList] = useState("")
+  const lists = [...notesById.values()]
+    .filter(n => n.folder === TASKS_FOLDER && !n.deleted && !n.archived)
+    .sort((a, b) => a.created - b.created)
+  const current = lists.find(n => n.id === listId)
+  const tasks = useMemo(
+    () => current ? allTasks.filter(t => t.noteId === current.id) : allTasks,
+    [allTasks, current])
+  const openTasks = current ? tasks.filter(t => !t.done) : allOpen
+  const doneTasks = current ? tasks.filter(t => t.done) : allDone
+  const taskGroups = useMemo(
+    () => current ? groupTasks(tasks, todayStr) : allGroups,
+    [current, tasks, todayStr, allGroups])
+
+  // В выбранном списке задача дописывается в него, иначе — как раньше.
+  function addTask() {
+    if (!quick.trim()) return
+    if (!current) { run(addQuick("task")); return }
+    const capture = buildCapture("task", quick)
+    if (!capture) return
+    addTaskToNote(current.id, capture.body.replace(/^- \[ \] /, ""))
+    setQuick("")
+  }
+
   const priorityTasks = useMemo(
     () => openTasks.filter(t => t.priority > 0).sort((a, b) => b.priority - a.priority),
     [openTasks]
@@ -123,6 +151,24 @@ export function TasksView({
                     </div>
                   </div>
 
+                  <div className="row wrap" role="group" aria-label="Списки задач" style={{ marginBottom: 10 }}>
+                    <button type="button" className={current ? "" : "primary"}
+                      onClick={() => setListId("")}>Все задачи</button>
+                    {lists.map(l => (
+                      <button key={l.id} type="button" className={current?.id === l.id ? "primary" : ""}
+                        onClick={() => setListId(l.id)}>{noteTitle(l)}</button>
+                    ))}
+                    <input placeholder="Новый список…" aria-label="Название нового списка"
+                      value={newList} disabled={busy}
+                      onChange={e => setNewList(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key !== "Enter" || !newList.trim()) return
+                        setListId(createList(newList))
+                        setNewList("")
+                      }} />
+                    {current && <button type="button" onClick={() => openNote(current)}>Открыть как заметку</button>}
+                  </div>
+
                   <div className="quick is-expanded">
                     <textarea
                       rows={2}
@@ -133,7 +179,7 @@ export function TasksView({
                       onKeyDown={e => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault()
-                          if (quick.trim()) run(addQuick("task"))
+                          addTask()
                         }
                       }}
                     />
@@ -142,6 +188,9 @@ export function TasksView({
                         ["Сегодня", "сегодня"],
                         ["Завтра", "завтра"],
                         ["+7 дн.", "через 7 дней"],
+                        ["Лёгкая", "#сложность/1"],
+                        ["Средняя", "#сложность/2"],
+                        ["Сложная", "#сложность/3"],
                         ["!", "!"],
                         ["!!", "!!"],
                         ["!!!", "!!!"],
@@ -165,18 +214,18 @@ export function TasksView({
                     <div className="row wrap quick-actions-row">
                       <small className="muted">Enter — добавить</small>
                       <div className="spacer" />
-                      <button
+                      {!current && <button
                         type="button"
                         disabled={!quick.trim()}
                         onClick={() => run(addQuick("checklist"))}
                       >
                         Чеклист
-                      </button>
+                      </button>}
                       <button
                         type="button"
                         className="primary"
                         disabled={!quick.trim()}
-                        onClick={() => run(addQuick("task"))}
+                        onClick={addTask}
                       >
                         <Plus size={15} /> Добавить задачу
                       </button>
@@ -291,7 +340,7 @@ export function TasksView({
                                 <div key={label} className="task-group">
                                   <div className="task-group-head">
                                     <h4>{label} · {list.length}</h4>
-                                    {label === "Просрочено" && (
+                                    {label === "Просрочено" && !current && (
                                       <button
                                         type="button"
                                         className="outlined"

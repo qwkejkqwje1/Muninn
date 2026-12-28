@@ -99,6 +99,25 @@ export function useVaultStore(initial: Session, trusted: boolean) {
       if (loaded && loaded.digest !== cur0.headerDigest) {
         if (loaded.header.vaultId === cur0.envelope.vaultId &&
             await headerMatchesKey(loaded.header, cur0.key)) {
+          // 1.0.10: ключ тот же, но обёртки пароля/recovery могли
+          // сменить не только на другом устройстве владельца:
+          // full-токена достаточно, чтобы подменить их. Принимаем
+          // заголовок, но показываем заметное уведомление, а не
+          // только запись в журнале.
+          const wrapsChanged =
+            loaded.header.salt !== cur0.envelope.salt ||
+            loaded.header.kdf !== cur0.envelope.kdf ||
+            JSON.stringify(loaded.header.passwordBox) !==
+              JSON.stringify(cur0.envelope.passwordBox) ||
+            JSON.stringify(loaded.header.recoveryBox) !==
+              JSON.stringify(cur0.envelope.recoveryBox)
+          if (wrapsChanged) {
+            logDiag("error", "Обёртки пароля/recovery изменены на " +
+              "другом устройстве")
+            setError("Пароль или recovery изменены на другом " +
+              "устройстве. Если это были не вы, смените пароль и " +
+              "ключ восстановления и отзовите устройства.")
+          }
           const next: Session = {
             ...cur0,
             envelope: {

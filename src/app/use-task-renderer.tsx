@@ -1,6 +1,6 @@
 import { Repeat, Pencil, Trash2 } from "lucide-react"
 import { tasksFromNote, noteTitle } from "../core/models"
-import { formatRepeatLabel } from "../core/tasks"
+import { DIFFICULTY_LABEL, formatRepeatLabel } from "../core/tasks"
 import { TaskInlineEditor } from "./lazy-views"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useEditorTabs } from "./use-editor-tabs"
@@ -65,6 +65,9 @@ export function useTaskRenderer({
         </button>
 
         <div className="task-meta">
+          {task.difficulty && (
+            <span className="repeat-pill">{DIFFICULTY_LABEL[task.difficulty]}</span>
+          )}
           {task.priority > 0 && (
             <span
               className={"task-prio prio-" + task.priority}

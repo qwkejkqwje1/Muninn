@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest"
 import {
   AUTO_GC_AGE_MS, AUTO_GC_DONE_MS, AUTO_GC_RETRY_MS,
-  autoGcDue, autoGcPlan
+  autoGcDue, autoGcPlan, updateAutoGcSeen
 } from "./auto-gc"
 import { buildGcReport } from "./gc-report"
 
@@ -20,20 +20,41 @@ function report(objects: ReturnType<typeof obj>[]) {
 }
 
 describe("авто-чистка мусора", () => {
-  it("берёт кандидатов старше недели, свежих не трогает", () => {
+  it("берёт только давно загруженных и давно замеченных ненужными", () => {
+    const seen = {
+      old: NOW - AUTO_GC_AGE_MS - 1,
+      young: NOW - AUTO_GC_AGE_MS - 1,
+      justOrphaned: NOW - 60_000
+    }
     const plan = autoGcPlan(report([
       obj("live", "note", 10, NOW - AUTO_GC_AGE_MS * 2),
       obj("old", "attachment", 6 * 1024 * 1024, NOW - AUTO_GC_AGE_MS - 1),
-      obj("young", "attachment", 6 * 1024 * 1024, NOW - AUTO_GC_AGE_MS + 1)
-    ]), NOW)
+      obj("young", "attachment", 6 * 1024 * 1024, NOW - AUTO_GC_AGE_MS + 1),
+      // Аудит 1.0.9: загружен месяц назад, ненужным стал минуту
+      // назад — удалять нельзя, неделя считается от отметки.
+      obj("justOrphaned", "attachment", 6 * 1024 * 1024,
+        NOW - AUTO_GC_AGE_MS * 4),
+      // Отметки ещё нет — сначала запоминаем, удаляем через неделю.
+      obj("unseen", "attachment", 6 * 1024 * 1024,
+        NOW - AUTO_GC_AGE_MS * 4)
+    ]), NOW, seen)
     expect(plan.ids).toEqual(["old"])
     expect(plan.worthIt).toBe(true)
+  })
+
+  it("отметка сбрасывается, если объект снова стал нужен", () => {
+    const first = updateAutoGcSeen({}, ["a", "b"], NOW)
+    expect(first).toEqual({ a: NOW, b: NOW })
+    const later = updateAutoGcSeen(first, ["b", "c"], NOW + 1000)
+    // a пропал из кандидатов — отметка сброшена; b сохранил первую
+    // дату; c получил отметку сейчас.
+    expect(later).toEqual({ b: NOW, c: NOW + 1000 })
   })
 
   it("мелкий остаток не гоняет по сети", () => {
     const plan = autoGcPlan(report([
       obj("old", "note", 100, NOW - AUTO_GC_AGE_MS - 1)
-    ]), NOW)
+    ]), NOW, { old: NOW - AUTO_GC_AGE_MS - 1 })
     expect(plan.ids).toEqual(["old"])
     expect(plan.worthIt).toBe(false)
   })

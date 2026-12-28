@@ -1,12 +1,12 @@
 import { useState, useEffect, useMemo, useRef } from "react"
-import { tasksFromNote } from "../core/models"
+import { newNote, tasksFromNote } from "../core/models"
 import { sortNotes } from "../core/note-display"
 import { formatDate } from "../core/quick-parse"
 import {
   notesForTasks, groupTasks, taskReminderText,
   toggleTask as toggleTaskBody, type TaskPatch,
   updateTask as updateTaskBody, deleteTask as deleteTaskBody,
-  appendTaskToBody, rescheduleOverdueInNote
+  appendTaskToBody, rescheduleOverdueInNote, TASKS_FOLDER
 } from "../core/tasks"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useNotesIndex } from "./use-notes-index"
@@ -189,6 +189,13 @@ export function useTasks({
     setInlineTaskDraft(prev => ({ ...prev, [noteId]: "" }))
   }
 
+  // Список задач — обычная заметка в папке «Задачи».
+  function createList(name: string): string {
+    const note = { ...newNote(), title: name.trim().slice(0, 300), folder: TASKS_FOLDER }
+    run(change(v => ({ ...v, notes: [note, ...v.notes] })))
+    return note.id
+  }
+
   function rescheduleAllOverdue() {
     let totalMoved = 0
     run(
@@ -230,6 +237,7 @@ export function useTasks({
     editTask,
     removeTask,
     addTaskToNote,
+    createList,
     rescheduleAllOverdue
   }
 }

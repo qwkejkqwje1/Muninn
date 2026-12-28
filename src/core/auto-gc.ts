@@ -2,6 +2,10 @@
 // кандидатов сразу, авто-чистка — только давно осиротевших: объект,
 // на который ещё может ссылаться второе устройство со старым
 // состоянием или неотправленной очередью, неделю не трогаем.
+// 1.0.10 (аудит 1.0.9): возраст загрузки не равен времени
+// осиротевания. Объект сначала запоминается как впервые замеченный
+// ненужным и удаляется только через неделю после отметки; снова
+// стал нужен — отметка сбрасывается. По умолчанию выключена.
 import type { GcReport, Total } from "./gc-report"
 
 export const AUTO_GC_AGE_MS = 7 * 24 * 60 * 60 * 1000
@@ -25,11 +29,45 @@ export function autoGcDue(state: AutoGcState, now: number): boolean {
   return true
 }
 
+// Отметки первого обнаружения: id объекта → когда впервые замечен
+// ненужным. Живут в localStorage устройства, которое чистит.
+export type AutoGcSeen = Record<string, number>
+
+export function loadAutoGcSeen(): AutoGcSeen {
+  try {
+    const parsed = JSON.parse(
+      localStorage.getItem("muninn.autoGcSeen") || "{}")
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+export function saveAutoGcSeen(seen: AutoGcSeen): void {
+  try {
+    localStorage.setItem("muninn.autoGcSeen", JSON.stringify(seen))
+  } catch { /* переполнен localStorage — отметки просто не сохранятся */ }
+}
+
+// Обновить отметки по свежему отчёту: новые кандидаты получают
+// отметку сейчас, пропавшие из кандидатов (снова нужны или уже
+// удалены) теряют её, остальные сохраняют первую дату.
+export function updateAutoGcSeen(
+  seen: AutoGcSeen, candidateIds: string[], now: number
+): AutoGcSeen {
+  const next: AutoGcSeen = {}
+  for (const id of candidateIds)
+    next[id] = seen[id] ?? now
+  return next
+}
+
 export function autoGcPlan(
-  report: GcReport, now: number
+  report: GcReport, now: number, seen: AutoGcSeen = {}
 ): { ids: string[]; total: Total; worthIt: boolean } {
-  const old = report.candidates.filter(
-    candidate => candidate.created <= now - AUTO_GC_AGE_MS)
+  const old = report.candidates.filter(candidate =>
+    candidate.created <= now - AUTO_GC_AGE_MS &&
+    seen[candidate.id] !== undefined &&
+    seen[candidate.id] <= now - AUTO_GC_AGE_MS)
   const total: Total = {
     count: old.length,
     bytes: old.reduce((sum, candidate) => sum + candidate.size, 0)

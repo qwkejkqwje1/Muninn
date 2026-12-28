@@ -19,6 +19,26 @@ export interface Task {
   due?: string
   priority: 0 | 1 | 2 | 3
   repeat?: RepeatRule
+  difficulty?: Difficulty
+}
+
+export type Difficulty = 1 | 2 | 3
+export const DIFFICULTY_LABEL = { 1: "Лёгкая", 2: "Средняя", 3: "Сложная" } as const
+export const TASKS_FOLDER = "Задачи"
+const DIFFICULTY = /(?<!\S)#сложность\/([123])(?!\S)/u
+// Obsidian Tasks понимает только правила, начинающиеся с every.
+const REPEAT_TEXT: Record<RepeatRule, string> = {
+  daily: "every day", weekdays: "every weekday",
+  weekly: "every week", monthly: "every month"
+}
+
+// Конец блока задачи: строки ниже с большим отступом — подзадачи и описание.
+function blockEnd(lines: string[], start: number): number {
+  const indent = (s: string) => s.length - s.trimStart().length
+  let end = start + 1
+  while (end < lines.length && lines[end].trim() &&
+    indent(lines[end]) > indent(lines[start])) end++
+  return end
 }
 
 const DUE = /(?:📅|due::)\s*(\d{4}-\d{2}-\d{2})/u
@@ -85,6 +105,10 @@ function splitMeta(text: string) {
   let priority: 0 | 1 | 2 | 3 = 0
   let repeat: RepeatRule | undefined
 
+  const level = DIFFICULTY.exec(title)
+  const difficulty = level ? Number(level[1]) as Difficulty : undefined
+  if (level) title = title.replace(DIFFICULTY, "")
+
   const hit = DUE.exec(title)
   if (hit) {
     due = hit[1]
@@ -101,7 +125,7 @@ function splitMeta(text: string) {
       title = title.split(mark).join("")
     }
   }
-  return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority, repeat }
+  return { title: title.replace(/\s{2,}/g, " ").trim(), due, priority, repeat, difficulty }
 }
 
 // Кэш по идентичности заметки: список задач пересчитывался на
@@ -155,7 +179,8 @@ export function tasksFromNote(note: {
       done: match[1] !== " ",
       due: meta.due,
       priority: meta.priority,
-      repeat: meta.repeat
+      repeat: meta.repeat,
+      difficulty: meta.difficulty
     })
   })
 
@@ -200,14 +225,16 @@ function buildTaskLine(
   priority: 0 | 1 | 2 | 3,
   due: string | undefined,
   repeat: RepeatRule | undefined,
-  markerSuffix: string
+  markerSuffix: string,
+  difficulty?: Difficulty
 ): string {
   const parts = [title.trim()]
+  if (difficulty) parts.push("#сложность/" + difficulty)
   if (priority === 1) parts.push("🔼")
   else if (priority === 2) parts.push("⏫")
   else if (priority === 3) parts.push("🔺")
   if (due) parts.push("📅 " + due)
-  if (repeat) parts.push("🔁 " + repeat)
+  if (repeat) parts.push("🔁 " + REPEAT_TEXT[repeat])
   return `${prefix}[${checked ? "x" : " "}] ${parts.filter(Boolean).join(" ")}${markerSuffix}`
 }
 
@@ -245,9 +272,13 @@ export function toggleTask(
     const prefixMatch = /^(\s*[-*+]\s+)\[/.exec(cleanLine)
     const prefix = prefixMatch ? prefixMatch[1] : "- "
     const nextLine =
-      buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat, "") +
+      buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat, "", task.difficulty) +
       cr
-    lines.splice(task.line + 1, 0, nextLine)
+    // Не дублировать после «выполнить → снять → выполнить»,
+    // вставлять после подзадач и описания.
+    const exists = tasksFromNote(note).some(t => !t.done &&
+      t.title === task.title && t.repeat === task.repeat && t.due === nextDue)
+    if (!exists) lines.splice(blockEnd(lines, task.line), 0, nextLine)
   }
 
   return lines.join("\n")
@@ -258,6 +289,7 @@ export interface TaskPatch {
   due?: string | null
   priority?: 0 | 1 | 2 | 3
   repeat?: RepeatRule | null
+  difficulty?: Difficulty | null
 }
 
 // Редактирование текста, срока, приоритета и повтора задачи
@@ -294,7 +326,8 @@ export function updateTask(
       nextPriority,
       nextDue,
       nextRepeat,
-      markerSuffix
+      markerSuffix,
+      patch.difficulty === undefined ? task.difficulty : (patch.difficulty || undefined)
     ) + cr
 
   return lines.join("\n")
@@ -307,7 +340,7 @@ export function deleteTask(
   const task = tasksFromNote(note).find(t => t.id === taskId)
   if (!task) return note.body
   const lines = note.body.split("\n")
-  lines.splice(task.line, 1)
+  lines.splice(task.line, blockEnd(lines, task.line) - task.line)
   return lines.join("\n")
 }
 

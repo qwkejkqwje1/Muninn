@@ -11,7 +11,8 @@ import type { Vault } from "../core/models"
 import { findOrphans } from "../core/orphans"
 import { buildGcReport, type GcReport } from "../core/gc-report"
 import {
-  autoGcDue, autoGcPlan, type AutoGcState
+  autoGcDue, autoGcPlan, loadAutoGcSeen, saveAutoGcSeen,
+  updateAutoGcSeen, type AutoGcState
 } from "../core/auto-gc"
 import { logDiag } from "../core/diag-log"
 import { backup, backupChunkedZip, exportObsidian } from "../core/portable"
@@ -48,10 +49,12 @@ export function useMaintenance({
 
   const [cleanupMessage, setCleanupMessage] = useState("")
   const [dataTask, setDataTask] = useState("")
-  // 1.0.8: авто-чистка мусора старше недели, по умолчанию включена,
-  // выключается в Настройки → Данные и облако. Настройка устройства.
+  // 1.0.10: авто-чистка по умолчанию ВЫКЛЮЧЕНА (аудит 1.0.9:
+  // удаление необратимо, включение — осознанный выбор в
+  // Настройки → Данные и облако). Настройка устройства; устройства,
+  // где тумблер не трогали, после обновления получат выключенную.
   const [autoGcEnabled, setAutoGcEnabledState] = useState(
-    () => localStorage.getItem("muninn.autoGc") !== "0")
+    () => localStorage.getItem("muninn.autoGc") === "1")
   const autoGcEnabledRef = useRef(autoGcEnabled)
   autoGcEnabledRef.current = autoGcEnabled
   const autoGcRunningRef = useRef(false)
@@ -355,12 +358,21 @@ export function useMaintenance({
         saveState({ lastFinishedAt: Date.now() })
         return
       }
-      const plan = autoGcPlan(report, Date.now())
+      // Отметки первого обнаружения обновляем только по надёжному
+      // отчёту (missing пуст, голова совпала): объект удалится не
+      // раньше недели после того, как впервые замечен ненужным.
+      const seen = updateAutoGcSeen(
+        loadAutoGcSeen(),
+        report.candidates.map(candidate => candidate.id),
+        Date.now())
+      saveAutoGcSeen(seen)
+      const plan = autoGcPlan(report, Date.now(), seen)
       if (!plan.worthIt) {
         saveState({ lastFinishedAt: Date.now() })
         return
       }
-      logDiag("info", "Авто-чистка: кандидатов старше недели " +
+      logDiag("info", "Авто-чистка: кандидатов, замеченных ненужными " +
+        "больше недели назад, " +
         plan.total.count + ", " + formatBytes(plan.total.bytes))
       let lastShown = 0
       const result = await deleteBatches(
