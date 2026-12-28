@@ -269,6 +269,8 @@ export function SidebarRail({
             onRemoveFromFolder={removeShortcut}
             onDeleteEmptySection={(section: string) =>
               setSectionDialog({ mode: "delete-empty", section })}
+            onRenameSection={(section: string, target?: string) =>
+              setSectionDialog({ mode: "rename", section, target })}
             onDropFolder={(path: string, section: string) =>
               openConvertFolder(path, section)}
             prefs={sectionPrefs}

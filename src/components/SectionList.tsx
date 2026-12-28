@@ -14,6 +14,9 @@ interface SectionListProps {
   onAddToFolder?: (section: string) => void
   onRemoveFromFolder?: (section: string) => void
   onDeleteEmptySection?: (section: string) => void
+  // 1.0.13: переименование/перенос раздела (target задан —
+  // сразу в корень, без target — диалог с вводом названия).
+  onRenameSection?: (section: string, target?: string) => void
   onDropFolder?: (folder: string, section: string) => void
 }
 
@@ -36,6 +39,7 @@ export default function SectionList({
   onAddToFolder,
   onRemoveFromFolder,
   onDeleteEmptySection,
+  onRenameSection,
   onDropFolder,
   prefs = {},
   onPrefs
@@ -245,6 +249,31 @@ export default function SectionList({
                     Убрать из папки «{prefs.parents[key]}»
                   </button>
                   )}
+                {node.path.includes("/") && onRenameSection && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenu(null)
+                      onRenameSection(
+                        node.path, node.path.split("/").pop()!)
+                    }}
+                  >
+                    Сделать корневым разделом
+                  </button>
+                )}
+                {onRenameSection && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenu(null)
+                      onRenameSection(node.path)
+                    }}
+                  >
+                    Переименовать раздел…
+                  </button>
+                )}
                 {node.count === 0 && onDeleteEmptySection &&
                   (prefs.empty ?? []).some(
                     p => p.toLowerCase() === key) && (

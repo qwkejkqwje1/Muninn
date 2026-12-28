@@ -16,6 +16,7 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
     setToast, openEditor, folderDialog, active, vault, setFolderDialog,
     folderOp, followFolder, folder, setFolder, paletteOpen, recentIds,
     convertFolder, sectionDialog, setSectionDialog, createSectionByName,
+    renameSectionByPath,
     addShortcut, deleteEmptySectionByName,
     create, openDaily, go, notesLayout, setNotesLayout, setTheme, openNote,
     setPaletteOpen, calendarOpen, setCalendarOpen, helpOpen, setHelpOpen,
@@ -117,6 +118,8 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
           onCreate={name => createSectionByName(name)}
           onAddToFolder={(section, target) => addShortcut(section, target)}
           onDeleteEmpty={section => deleteEmptySectionByName(section)}
+          onRename={(section, target) =>
+            renameSectionByPath(section, target)}
         />
       )}
 

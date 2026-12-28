@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest"
 import {
   addSectionToFolder, convertFolderToSection, createSection,
   deleteEmptySection, previewConvertFolder, protectedFolderReason,
-  removeSectionFromFolder, restoreConversion, snapshotConversion,
+  previewRenameSection, removeSectionFromFolder, renameSection,
+  restoreConversion, snapshotConversion, snapshotSectionRename,
   type SectionVault
 } from "./sections"
 import { deleteFolder, moveFolder } from "./folder-ops"
@@ -208,5 +209,70 @@ describe("удаление пустого раздела", () => {
     expect(() => deleteEmptySection(noNotes, "Хобби")).toThrow(/реестра/)
     expect(deleteEmptySection(noNotes, "Хобби/Вело")
       .sectionPrefs?.empty).toEqual([])
+  })
+})
+
+describe("переименование и перенос раздела в корень (1.0.13)", () => {
+  it("Одежда/игры становится корневым «игры», подпути едут следом", () => {
+    const v = vault([
+      note("Входящие", ["Одежда/игры"]),
+      note("Входящие", ["одежда/Игры/Сейвы", "любимое"]),
+      note("Входящие", ["Одежда"]),
+      note("Дом", [])
+    ], [], {
+      empty: ["Одежда/игры", "Одежда/игры/Сейвы"],
+      parents: { "одежда/игры": "картинки" },
+      icons: { "одежда/игры": "gamepad" },
+      colors: { "одежда/игры": "blue" },
+      order: ["одежда", "одежда/игры", "кино"]
+    })
+    const preview = previewRenameSection(v, "Одежда/игры", "игры")
+    expect(preview).toMatchObject({ notes: 2, merges: false })
+    const next = renameSection(v, "Одежда/игры", "игры", 999)
+    expect(next.notes[0]).toMatchObject({ tags: ["игры"], updated: 999 })
+    expect(next.notes[1].tags).toEqual(["игры/Сейвы", "любимое"])
+    expect(next.notes[2].tags).toEqual(["Одежда"])
+    expect(next.notes[3].updated).toBe(1)
+    expect(next.sectionPrefs?.empty).toEqual(["игры", "игры/Сейвы"])
+    expect(next.sectionPrefs?.parents).toEqual({ "игры": "картинки" })
+    expect(next.sectionPrefs?.icons).toEqual({ "игры": "gamepad" })
+    expect(next.sectionPrefs?.colors).toEqual({ "игры": "blue" })
+    expect(next.sectionPrefs?.order).toEqual(["одежда", "игры", "кино"])
+  })
+
+  it("слияние с существующим корневым разделом без дублей меток", () => {
+    const v = vault([
+      note("Входящие", ["Одежда/игры", "ИГРЫ"]),
+      note("Входящие", ["игры"])
+    ], [], { icons: { "игры": "star", "одежда/игры": "gamepad" } })
+    expect(previewRenameSection(v, "Одежда/игры", "игры").merges)
+      .toBe(true)
+    const next = renameSection(v, "Одежда/игры", "игры")
+    expect(next.notes[0].tags).toEqual(["игры"])
+    expect(next.sectionPrefs?.icons).toEqual({ "игры": "star" })
+  })
+
+  it("отмена по снимку возвращает метки и реестр", () => {
+    const v = vault(
+      [note("Входящие", ["Одежда/игры"])], [],
+      { empty: ["Одежда/игры"] })
+    const snapshot = snapshotSectionRename(v, "Одежда/игры")
+    const renamed = renameSection(v, "Одежда/игры", "игры")
+    const restored = restoreConversion(renamed, snapshot)
+    expect(restored.notes[0].tags).toEqual(["Одежда/игры"])
+    expect(restored.sectionPrefs?.empty).toEqual(["Одежда/игры"])
+  })
+
+  it("запрещает перенос внутрь себя, в папку и служебные имена", () => {
+    const v = vault(
+      [note("Входящие", ["Одежда/игры"])], [{ path: "игры" }])
+    expect(() => renameSection(v, "Одежда/игры", "Одежда/игры/глубже"))
+      .toThrow(/внутрь него самого/)
+    expect(() => renameSection(v, "Одежда/игры", "игры"))
+      .toThrow(/Такая папка уже есть/)
+    expect(() => renameSection(v, "Одежда/игры", "Дневник"))
+      .toThrow(/служебная/)
+    expect(() => renameSection(v, "нет такого", "игры"))
+      .toThrow(/Такого раздела нет/)
   })
 })

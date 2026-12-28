@@ -337,3 +337,135 @@ export function deleteEmptySection<V extends SectionVault>(
     prefs.order = prefs.order.filter(p => !underKey(p, clean))
   return { ...vault, sectionPrefs: prefs }
 }
+
+// 1.0.13: переименование/перенос раздела. Раздел — это метки
+// заметок и реестр sectionPrefs, поэтому перенос «Одежда/игры»
+// в корень «игры» — переписывание префикса меток одной правкой.
+export interface RenameSectionPreview {
+  from: string
+  to: string
+  notes: number
+  merges: boolean
+}
+
+function renameTarget(
+  vault: SectionVault, fromRaw: string, toRaw: string
+): { from: string; to: string } {
+  const from = normalizeSection(fromRaw)
+  const to = normalizeSection(toRaw)
+  if (!from) throw new Error("Укажите раздел.")
+  if (!to) throw new Error("Укажите новое название раздела.")
+  if (keyOf(from) === keyOf(to))
+    throw new Error("Раздел уже так называется.")
+  if (underKey(to, from))
+    throw new Error("Нельзя перенести раздел внутрь него самого.")
+  const reason = protectedFolderReason(from) ?? protectedFolderReason(to)
+  if (reason) throw new Error(reason)
+  if (!sectionExists(vault, from))
+    throw new Error("Такого раздела нет.")
+  if (allFolderPaths(vault).some(p => underKey(p, from)))
+    throw new Error(
+      "Это папка, а не раздел: папки переименовывают из меню папки.")
+  if (allFolderPaths(vault).some(p => keyOf(p) === keyOf(to)))
+    throw new Error(
+      "Такая папка уже есть. Сначала превратите её в раздел " +
+      "или выберите другое название.")
+  return { from, to }
+}
+
+export function previewRenameSection(
+  vault: SectionVault, fromRaw: string, toRaw: string
+): RenameSectionPreview {
+  const { from, to } = renameTarget(vault, fromRaw, toRaw)
+  const notes = vault.notes.filter(note =>
+    note.tags.some(tag => underKey(safeFolder(tag), from))).length
+  return { from, to, notes, merges: sectionExists(vault, to) }
+}
+
+export function renameSection<V extends SectionVault>(
+  vault: V, fromRaw: string, toRaw: string, now = Date.now()
+): V {
+  const { from, to } = renameTarget(vault, fromRaw, toRaw)
+  const mapPath = (path: string) =>
+    underKey(path, from) ? to + path.slice(from.length) : path
+
+  const notes = vault.notes.map(note => {
+    if (!note.tags.some(tag => underKey(safeFolder(tag), from)))
+      return note
+    const seen = new Set<string>()
+    const tags: string[] = []
+    for (const tag of note.tags) {
+      const clean = safeFolder(tag)
+      const next = clean && underKey(clean, from)
+        ? to + clean.slice(from.length)
+        : tag
+      if (seen.has(keyOf(next))) continue
+      seen.add(keyOf(next))
+      tags.push(next)
+    }
+    return { ...note, tags, updated: now }
+  })
+
+  const prefs: SectionPrefsData = { ...vault.sectionPrefs }
+  if (prefs.empty) {
+    const seen = new Set<string>()
+    prefs.empty = prefs.empty
+      .map(p => mapPath(safeFolder(p)))
+      .filter(p => {
+        if (seen.has(keyOf(p))) return false
+        seen.add(keyOf(p))
+        return true
+      })
+  }
+  const mapRecord = (
+    record: Record<string, string> | undefined
+  ): Record<string, string> | undefined => {
+    if (!record) return undefined
+    const next: Record<string, string> = {}
+    // Существующий целевой раздел при слиянии сохраняет свои
+    // значок/цвет/ярлык: сначала кладём его записи, потом
+    // перенесённые — только в свободные ключи.
+    for (const [k, v] of Object.entries(record))
+      if (!underKey(k, from)) next[k] = v
+    for (const [k, v] of Object.entries(record)) {
+      if (!underKey(k, from)) continue
+      const mapped = keyOf(mapPath(k))
+      if (!(mapped in next)) next[mapped] = v
+    }
+    return Object.keys(next).length ? next : undefined
+  }
+  prefs.parents = mapRecord(prefs.parents)
+  prefs.colors = mapRecord(prefs.colors)
+  prefs.icons = mapRecord(prefs.icons)
+  if (prefs.order) {
+    const seen = new Set<string>()
+    prefs.order = prefs.order
+      .map(p => keyOf(mapPath(p)))
+      .filter(p => {
+        if (seen.has(p)) return false
+        seen.add(p)
+        return true
+      })
+  }
+  return { ...vault, notes, sectionPrefs: prefs }
+}
+
+// Снимок для отмены переименования: затронутые заметки и реестр.
+export function snapshotSectionRename(
+  vault: SectionVault, fromRaw: string
+): ConversionSnapshot {
+  const from = safeFolder(fromRaw)
+  return {
+    notes: vault.notes
+      .filter(n => n.id &&
+        n.tags.some(tag => underKey(safeFolder(tag), from)))
+      .map(n => ({
+        id: n.id!, folder: n.folder, tags: [...n.tags],
+        updated: n.updated
+      })),
+    folders: structuredClone(vault.folders),
+    sectionPrefs: vault.sectionPrefs
+      ? structuredClone(vault.sectionPrefs)
+      : undefined
+  }
+}

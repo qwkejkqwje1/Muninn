@@ -5,7 +5,8 @@ import {
   folderOptions, INBOX_FOLDER
 } from "../../core/organization/folder-ops"
 import {
-  emptySectionBlocker, type SectionVault
+  emptySectionBlocker, previewRenameSection,
+  type SectionVault
 } from "../../core/organization/sections"
 
 // 1.0.12: создание раздела руками, ярлык раздела внутри папки
@@ -14,6 +15,9 @@ export type SectionDialogState =
   | { mode: "create" }
   | { mode: "add-to-folder"; section: string }
   | { mode: "delete-empty"; section: string }
+  // 1.0.13: target задан — перенос в корень одной кнопкой,
+  // без target — переименование с вводом нового пути.
+  | { mode: "rename"; section: string; target?: string }
 
 export default function SectionDialog({
   state,
@@ -21,6 +25,7 @@ export default function SectionDialog({
   onCreate,
   onAddToFolder,
   onDeleteEmpty,
+  onRename,
   onClose
 }: {
   state: SectionDialogState
@@ -28,9 +33,11 @@ export default function SectionDialog({
   onCreate: (name: string) => void
   onAddToFolder: (section: string, folder: string) => void
   onDeleteEmpty: (section: string) => void
+  onRename: (section: string, target: string) => void
   onClose: () => void
 }) {
-  const [name, setName] = useState("")
+  const [name, setName] = useState(
+    state.mode === "rename" ? state.target ?? state.section : "")
   const folders = useMemo(
     () => folderOptions(vault).filter(o => o.path !== INBOX_FOLDER),
     [vault])
@@ -55,17 +62,33 @@ export default function SectionDialog({
         p.toLowerCase().startsWith(state.section.toLowerCase() + "/"))
     : []
 
+  const renamePreview = state.mode === "rename"
+    ? (() => {
+        try {
+          return previewRenameSection(vault, state.section, name)
+        } catch {
+          return null
+        }
+      })()
+    : null
+
   const valid = state.mode === "create"
     ? name.trim().length > 0
     : state.mode === "delete-empty"
       ? !blocker
-      : folder.length > 0
+      : state.mode === "rename"
+        ? renamePreview !== null
+        : folder.length > 0
 
   const title = state.mode === "create"
     ? "Новый раздел"
     : state.mode === "delete-empty"
       ? "Удалить пустой раздел"
-      : "Добавить раздел в папку"
+      : state.mode === "rename"
+        ? state.target
+          ? "Сделать корневым разделом"
+          : "Переименовать раздел"
+        : "Добавить раздел в папку"
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -123,6 +146,44 @@ export default function SectionDialog({
               </small>
             </>
           )
+        ) : state.mode === "rename" ? (
+          <>
+            <p className="muted">Раздел: {state.section}</p>
+            {!state.target && (
+              <input
+                autoFocus
+                maxLength={100}
+                placeholder="Новое название, вложенный — через /"
+                value={name}
+                onChange={e => setName(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === "Enter" && valid)
+                    guard(() => onRename(state.section, name))
+                }}
+              />
+            )}
+            {renamePreview ? (
+              <p>
+                Раздел «{renamePreview.from}» станет
+                «{renamePreview.to}». Метки перепишутся
+                у {renamePreview.notes} заметок
+                {renamePreview.merges
+                  ? ", раздел с таким названием уже есть — " +
+                    "они объединятся"
+                  : ""}. Подразделы переедут следом.
+              </p>
+            ) : (
+              <p className="muted">
+                Такое название не подойдёт: проверьте, что раздел
+                не переносится внутрь себя, в существующую папку
+                или служебное имя.
+              </p>
+            )}
+            <small className="muted">
+              Сами заметки не меняются, только их метки.
+              После переноса в тосте будет отмена.
+            </small>
+          </>
         ) : (
           <>
             <p className="muted">Раздел: {state.section}</p>
@@ -161,11 +222,17 @@ export default function SectionDialog({
             ? onCreate(name)
             : state.mode === "delete-empty"
               ? onDeleteEmpty(state.section)
-              : onAddToFolder(state.section, folder))}
+              : state.mode === "rename"
+                ? onRename(state.section, name)
+                : onAddToFolder(state.section, folder))}
         >
           {state.mode === "create" ? "Создать раздел"
             : state.mode === "delete-empty" ? "Удалить раздел"
-            : "Добавить в папку"}
+            : state.mode === "rename"
+              ? state.target
+                ? "Сделать корневым"
+                : "Переименовать"
+              : "Добавить в папку"}
         </button>
       </section>
     </div>

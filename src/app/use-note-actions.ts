@@ -5,8 +5,8 @@ import type { SectionDialogState } from "../components/organization/SectionDialo
 import {
   addSectionToFolder, conversionTarget, convertFolderToSection,
   createSection, deleteEmptySection, removeSectionFromFolder,
-  restoreConversion,
-  snapshotConversion
+  renameSection, restoreConversion,
+  snapshotConversion, snapshotSectionRename
 } from "../core/organization/sections"
 import { type Vault, type Note, newNote } from "../core/models"
 import { moveFolderInto } from "../core/organization/folder-ops"
@@ -186,6 +186,25 @@ export function useNoteActions({
   function removeShortcut(section: string) {
     folderOp(v => removeSectionFromFolder(v, section))
     setToast({ text: `Ярлык раздела «${section}» убран из папки` })
+  }
+
+  // 1.0.13: переименование/перенос раздела в корень одной
+  // правкой, с отменой из тоста на время сессии.
+  function renameSectionByPath(section: string, target: string) {
+    const snapshot = snapshotSectionRename(
+      sessionRef.current.vault, section)
+    const wasFolder = folder
+    folderOp(v => renameSection(v, section, target))
+    followFolder(section, target.trim())
+    setToast({
+      text: `Раздел «${section}» теперь «${target.trim()}»`,
+      undo: () => {
+        run(change(v => restoreConversion(v, snapshot)))
+        if (wasFolder === section ||
+            wasFolder.startsWith(section + "/"))
+          setFolder(wasFolder)
+      }
+    })
   }
 
   function deleteEmptySectionByName(section: string) {
@@ -407,6 +426,7 @@ export function useNoteActions({
     addShortcut,
     removeShortcut,
     deleteEmptySectionByName,
+    renameSectionByPath,
     colorMenuId,
     setColorMenuId,
     bulkTag,
