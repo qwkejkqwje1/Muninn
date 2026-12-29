@@ -16,6 +16,8 @@ import {
   aiGrantRegistry, publicLinkRegistry
 } from "../core/external"
 import { confirmDialog } from "./ConfirmDialog"
+import PairingPanel from "./PairingPanel"
+import type { Session } from "../core/crypto"
 
 function dateTime(value: number) {
   return new Date(value).toLocaleString("ru-RU", {
@@ -27,9 +29,11 @@ function dateTime(value: number) {
 // Настройки → Устройства. Реестр имён и last_seen; доступ даёт
 // общий серверный ключ, удаление записи доступ не отзывает.
 export default function DevicesPanel({
-  disabled
+  disabled,
+  session
 }: {
   disabled: boolean
+  session?: Session
 }) {
   const [identity, setIdentity] = useState(deviceIdentity)
   const [name, setName] = useState(identity.name)
@@ -73,6 +77,12 @@ export default function DevicesPanel({
         серверному ключу, этим не отключается — для него смените
         серверный ключ.
       </p>
+
+      <PairingPanel
+        session={session}
+        disabled={disabled}
+        onDone={() => void refresh(true)}
+      />
 
       <label className="setting">
         Имя этого устройства

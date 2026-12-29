@@ -3562,3 +3562,18 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .gt-dialog{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
 .gt-main{background:var(--accent);color:var(--gt-on);border:0}
 @media(max-width:700px){.gt-layout{flex-direction:column;align-items:stretch}.gt-side{flex:none;flex-direction:row;overflow-x:auto}.gt-side button{white-space:nowrap;gap:8px}.gt-side .gt-create{margin:0}.gt-card{flex-basis:85vw}}
+
+/* 1.0.29: QR-сопряжение нового устройства */
+.pairing-gate{display:flex;flex-direction:column;gap:14px;align-content:center}
+.pairing-gate>.outlined{width:min(400px,100%)}
+.pairing-join{text-align:left}
+.pairing-join h2{display:flex;align-items:center;gap:8px;margin:0}
+.pairing-join .setting{display:flex;flex-direction:column;gap:6px;text-align:left}
+.pairing-video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;background:#000}
+.pairing-panel{border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin:12px 0;background:var(--bg)}
+.pairing-panel h4{display:flex;align-items:center;gap:8px;margin:0 0 6px}
+.pairing-panel form input{flex:1 1 220px}
+.pairing-qr{display:flex;flex-direction:column;align-items:center;gap:8px;margin:12px 0;text-align:center}
+.pairing-qr svg{width:min(280px,80vw);height:auto;border-radius:12px}
+.pairing-code{display:block;overflow-wrap:anywhere;user-select:all;font-family:var(--mono);font-size:12px;padding:8px}
+.pairing-confirm{border:1px solid var(--accent);border-radius:var(--radius);padding:12px;margin:12px 0}

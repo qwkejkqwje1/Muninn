@@ -113,9 +113,19 @@ export async function issueDeviceToken(
 }
 
 export async function revokeDeviceTokens(env: Env, deviceId: string): Promise<void> {
-  await env.DB.prepare(
-    "DELETE FROM device_tokens WHERE device_id = ?"
-  ).bind(deviceId).run()
+  // 1.0.29: токены, выпущенные QR-сопряжением с этого устройства,
+  // умирают вместе с ним — иначе сопряжение обходило бы отзыв.
+  try {
+    await env.DB.prepare(
+      "DELETE FROM device_tokens WHERE device_id = ? " +
+      "OR issued_by_device_id = ?"
+    ).bind(deviceId, deviceId).run()
+  } catch {
+    // База ещё без миграции 0014: прежнее поведение.
+    await env.DB.prepare(
+      "DELETE FROM device_tokens WHERE device_id = ?"
+    ).bind(deviceId).run()
+  }
 }
 
 // Виджет задач Pogodel (0.6.43): отдельный токен mwt_… в своей

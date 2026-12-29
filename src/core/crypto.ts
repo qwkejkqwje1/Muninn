@@ -740,6 +740,35 @@ export async function unwrapVaultKey(
 }
 
 /**
+ * 1.0.29 QR-сопряжение: сырой ключ хранилища после проверки
+ * мастер-пароля локальной распаковкой passwordBox. Вызывающий обязан
+ * занулить байты после шифрования пакета новому устройству и не
+ * хранить их дольше жизни кода сопряжения.
+ */
+export async function exportVaultKeyForPairing(
+  envelope: Envelope,
+secret: string
+): Promise<Uint8Array> {
+  const e = envelopeSchema.parse(envelope)
+  const wrappingKey = await passwordKey(
+    secret, bytes64(e.salt), e.kdf, e.argon2 ?? ARGON2_DEFAULT)
+  const raw = await unseal(
+    wrappingKey, e.passwordBox, context(e.vaultId, "password"))
+  if (raw.length !== 32) {
+    raw.fill(0)
+    throw new Error("Повреждённый заголовок хранилища.")
+  }
+  return raw
+}
+
+// Ключ, полученный сопряжением: сразу неизвлекаемый CryptoKey,
+// как после обычного входа по паролю.
+export async function importVaultKey(raw: Uint8Array): Promise<CryptoKey> {
+  if (raw.length !== 32) throw new Error("Некорректный ключ хранилища.")
+  return importKey(raw)
+}
+
+/**
  * Заголовок, у которого dataBox соответствует revision: его откроет и
  * unlockVault прежних клиентов. Внутри только пустое хранилище.
  */

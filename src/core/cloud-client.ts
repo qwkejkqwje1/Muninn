@@ -939,3 +939,110 @@ export async function deleteAiGrant(id: string): Promise<void> {
   await request("/api/v1/ai/grants/" + encodeURIComponent(id),
     { method: "DELETE" })
 }
+
+// 1.0.29 QR-сопряжение нового устройства. Создание/статус/подтверждение
+// идут с полным доступом через request(); заявка и получение пакета —
+// без токена, по одноразовому коду и секрету получения.
+export interface PairingCreated {
+  id: string
+  code: string
+  expiresAt: number
+}
+
+export interface PairingClaim {
+  deviceId: string
+  name: string
+  publicKey: string
+}
+
+export interface PairingStatus {
+  status: string
+  vaultId: string
+  expiresAt: number
+  claim: PairingClaim | null
+}
+
+export async function createPairing(
+  vaultId: string
+): Promise<PairingCreated> {
+  return request<PairingCreated>("/api/v1/pairing", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ vaultId })
+  })
+}
+
+export async function getPairingStatus(
+  id: string
+): Promise<PairingStatus> {
+  return request<PairingStatus>(
+    "/api/v1/pairing/status?id=" + encodeURIComponent(id))
+}
+
+export async function approvePairing(
+  id: string, tokenHash: string, payload: string
+): Promise<void> {
+  await request("/api/v1/pairing/approve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, tokenHash, payload })
+  })
+}
+
+export async function cancelPairing(id: string): Promise<void> {
+  await request("/api/v1/pairing/cancel", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id })
+  })
+}
+
+async function pairingPublic<T>(
+  path: string, body: unknown
+): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify(body),
+      mode: "same-origin",
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(30000)
+    })
+  } catch {
+    throw new CloudError(
+      "Нет связи с сервером сопряжения.", "NETWORK_ERROR", 0)
+  }
+  const data = await response.json().catch(() => null) as
+    (T & { message?: string; code?: string }) | null
+  if (!response.ok) {
+    throw new CloudError(
+      data?.message || "Сопряжение не удалось (" + response.status + ").",
+      data?.code || "PAIRING_ERROR", response.status)
+  }
+  return data as T
+}
+
+export async function claimPairing(body: {
+  id: string
+  code: string
+  deviceId: string
+  name: string
+  publicKey: string
+  claimSecretHash: string
+}): Promise<{ status: string; vaultId: string; expiresAt: number }> {
+  return pairingPublic("/api/v1/pairing/claim", body)
+}
+
+export async function getPairingResult(
+  id: string, claimSecret: string
+): Promise<{ status: string; expiresAt?: number; payload?: string }> {
+  return pairingPublic("/api/v1/pairing/result", { id, claimSecret })
+}

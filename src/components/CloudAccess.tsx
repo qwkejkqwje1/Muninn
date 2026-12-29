@@ -18,6 +18,7 @@ import {
   primeCloudToken
 } from "../core/cloud-client"
 import { clearTrust, loadTrust } from "../core/trust"
+import PairingJoin from "./PairingJoin"
 import { clearFastSnapshot, loadFastSnapshot } from "../core/fast-cache"
 
 interface Props {
@@ -137,7 +138,7 @@ export default function CloudAccess({
   }
 
   return (
-    <main className="gate">
+    <main className="gate pairing-gate">
       <form
         className="gate-box cloud-gate"
         onSubmit={submit}
@@ -227,6 +228,12 @@ export default function CloudAccess({
           Muninn Cloud · {APP_VERSION}
         </small>
       </form>
+      <PairingJoin
+        onJoined={async token => {
+          await connectCloud(token)
+          setConnected(true)
+        }}
+      />
     </main>
   )
 }

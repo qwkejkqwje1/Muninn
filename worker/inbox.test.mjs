@@ -227,7 +227,13 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     ["POST", "/api/v1/public"], ["GET", "/api/v1/public"],
     ["DELETE", "/api/v1/public/AbCdEfGhIjKlMnOpQrStUv"],
     ["POST", "/api/v1/ai/grants"], ["GET", "/api/v1/ai/grants"],
-    ["DELETE", "/api/v1/ai/grants/" + DEVICE]
+    ["DELETE", "/api/v1/ai/grants/" + DEVICE],
+    // 1.0.29 QR-сопряжение: управление только полным доступом,
+    // заявка/получение по одноразовому коду — вне матрицы ниже.
+    ["POST", "/api/v1/pairing"],
+    ["GET", "/api/v1/pairing/status"],
+    ["POST", "/api/v1/pairing/approve"],
+    ["POST", "/api/v1/pairing/cancel"]
   ]
 
   it("в матрице есть каждый маршрут из исходника воркера", () => {
@@ -240,7 +246,8 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     // и покрыты worker/external.test.mjs.
     const known = [...ROUTES.map(route => route[1]),
       "/api/v1/inbox", "/api/v1/widget/tasks", "/api/v1/signal/ws",
-      "/api/v1/public/AbCdEfGhIjKlMnOpQrStUv", "/api/v1/ai/package"]
+      "/api/v1/public/AbCdEfGhIjKlMnOpQrStUv", "/api/v1/ai/package",
+      "/api/v1/pairing/claim", "/api/v1/pairing/result"]
     const missing = declared.filter(path => path.endsWith("/")
       ? !known.some(k => k.startsWith(path))
       : !known.includes(path))

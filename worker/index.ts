@@ -22,6 +22,10 @@ import {
 import {
   ackInboxItems, addInboxItem, listInboxItems, widgetTasks, widgetToken
 } from "./inbox-widget.js"
+import {
+  approvePairing, cancelPairing, claimPairing, createPairing,
+  pairingResult, pairingStatus
+} from "./pairing.js"
 
 async function vaultGet(
   env: Env, key: string, kind?: string,
@@ -1592,6 +1596,15 @@ async function api(
   if (url.pathname === "/api/v1/ai/package" && request.method === "GET") {
     return readAiPackage(request, env)
   }
+  // 1.0.29 QR-сопряжение: заявка и получение пакета — по одноразовому
+  // коду/секрету, без токена (новое устройство ещё не доверенное).
+  // Создание, статус, подтверждение и отмена — ниже, только full.
+  if (url.pathname === "/api/v1/pairing/claim" && request.method === "POST") {
+    return claimPairing(request, env)
+  }
+  if (url.pathname === "/api/v1/pairing/result" && request.method === "POST") {
+    return pairingResult(request, env)
+  }
 
   // Главный ключ или токен доверенного устройства. Токен области
   // inbox пускает только в приём вырезок, токен виджета — в приём
@@ -1670,6 +1683,15 @@ async function api(
 
   if (url.pathname === "/api/v1/devices/trust" && request.method === "POST")
     return trustDevice(request, env, access)
+
+  if (url.pathname === "/api/v1/pairing" && request.method === "POST")
+    return createPairing(request, env, access)
+  if (url.pathname === "/api/v1/pairing/status" && request.method === "GET")
+    return pairingStatus(request, env, access)
+  if (url.pathname === "/api/v1/pairing/approve" && request.method === "POST")
+    return approvePairing(request, env, access)
+  if (url.pathname === "/api/v1/pairing/cancel" && request.method === "POST")
+    return cancelPairing(request, env, access)
 
   if (
     url.pathname === "/api/v1/head" &&

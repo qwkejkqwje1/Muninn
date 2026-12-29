@@ -562,7 +562,7 @@ export default function SettingsView(props: SettingsViewProps) {
             <p className="muted">
               Ревизия: {props.revision} · Huginn Sync (автослияние и офлайн-очередь).
             </p>
-            <DevicesPanel disabled={props.busy} />
+            <DevicesPanel disabled={props.busy} session={props.session} />
           </section>
           <section className="panel">
             <h3>Журнал диагностики</h3>
