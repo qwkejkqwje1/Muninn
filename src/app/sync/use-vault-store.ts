@@ -222,61 +222,71 @@ export function useVaultStore(initial: Session, trusted: boolean) {
             await headerMatchesKey(loaded.header, cur0.key)) {
           // Ключ тот же, но обёртки пароля/recovery мог подменить
           // любой с full-токеном. Без подтверждения не принимаем.
+          // 1.0.18 (B): отказ от заголовка не останавливает pull
+          // заметок: пропускаем только приём заголовка.
+          let acceptHeader = true
           if (wrapsDiffer(loaded.header, cur0.envelope)) {
-            if (rejectedDigestRef.current === loaded.digest) return
-            logDiag("error", "Обёртки пароля/recovery изменены извне")
-            // Следующий опрос не должен открыть второй такой же диалог.
-            rejectedDigestRef.current = loaded.digest
-            const mine = await confirmDialog({
-              title: "Пароль изменён",
-              message: "Пароль или ключ восстановления изменены не на этом " +
-                "устройстве. Это сделали вы?",
-              confirmLabel: "Да, это я",
-              cancelLabel: "Нет или не уверен",
-              danger: true
-            })
-            if (!mine) {
-              const restore = await confirmDialog({
-                title: "Вернуть прежний пароль?",
-                message: "Записать в облако прежние пароль и ключ " +
-                  "восстановления с этого устройства? После этого " +
-                  "отзовите устройства и смените пароль.",
-                confirmLabel: "Вернуть прежние",
+            if (rejectedDigestRef.current === loaded.digest) {
+              acceptHeader = false
+            } else {
+              logDiag("error", "Обёртки пароля/recovery изменены извне")
+              rejectedDigestRef.current = loaded.digest
+              const mine = await confirmDialog({
+                title: "Пароль изменён",
+                message: "Пароль или ключ восстановления изменены не на этом " +
+                  "устройстве. Это сделали вы?",
+                confirmLabel: "Да, это я",
+                cancelLabel: "Нет или не уверен",
                 danger: true
               })
-              if (restore) {
-                const back = await updateHeaderV2(
-                  { ...cur0, headerDigest: loaded.digest }, cur0.envelope)
-                setLocalSession({
-                  ...sessionRef.current,
-                  envelope: {
-                    ...back.envelope,
-                    revision: sessionRef.current.envelope.revision
-                  },
-                  headerDigest: back.headerDigest
+              if (!mine) {
+                acceptHeader = false
+                const restore = await confirmDialog({
+                  title: "Вернуть прежний пароль?",
+                  message: "Записать в облако прежние пароль и ключ " +
+                    "восстановления с этого устройства? После этого " +
+                    "отзовите устройства и смените пароль.",
+                  confirmLabel: "Вернуть прежние",
+                  danger: true
                 })
+                if (restore) {
+                  const back = await updateHeaderV2(
+                    { ...cur0, headerDigest: loaded.digest }, cur0.envelope)
+                  setLocalSession({
+                    ...sessionRef.current,
+                    envelope: {
+                      ...back.envelope,
+                      revision: sessionRef.current.envelope.revision
+                    },
+                    headerDigest: back.headerDigest
+                  })
+                  rejectedDigestRef.current = ""
+                } else {
+                  setError("Чужой заголовок не принят. Отзовите устройства " +
+                    "и проверьте, кто менял пароль.")
+                }
               } else {
-                setError("Чужой заголовок не принят. Отзовите устройства " +
-                  "и проверьте, кто менял пароль.")
+                trustWraps(loaded.header)
+                rejectedDigestRef.current = ""
               }
-              return
             }
-            trustWraps(loaded.header)
           }
-          const next: Session = {
-            ...cur0,
-            envelope: {
-              ...loaded.header, revision: cur0.envelope.revision
-            },
-            headerDigest: loaded.digest
-          }
-          setLocalSession(next)
-          logDiag("info", "Заголовок обновлён с другого устройства")
-          if (trusted && next.v2) {
-            void saveFastSnapshot(next.key, {
-              header: next.envelope, headerDigest: next.headerDigest,
-              vault: next.vault, v2: next.v2, savedAt: Date.now()
-            })
+          if (acceptHeader) {
+            const next: Session = {
+              ...cur0,
+              envelope: {
+                ...loaded.header, revision: cur0.envelope.revision
+              },
+              headerDigest: loaded.digest
+            }
+            setLocalSession(next)
+            logDiag("info", "Заголовок обновлён с другого устройства")
+            if (trusted && next.v2) {
+              void saveFastSnapshot(next.key, {
+                header: next.envelope, headerDigest: next.headerDigest,
+                vault: next.vault, v2: next.v2, savedAt: Date.now()
+              })
+            }
           }
         } else {
           setError("Ключ хранилища сменили на другом устройстве. " +
@@ -408,7 +418,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     localVault: Vault,
     choices: ConflictChoices = {},
     seqAtStart: number = localMutationSeqRef.current
-  ): Promise<void> {
+  ): Promise<boolean> {
     let vaultToSave = localVault
     let base = sessionRef.current
 
@@ -424,7 +434,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
           }
         )
         await syncSucceeded(next, seqAtStart)
-        return
+        return true
       } catch (error) {
         const status = error instanceof CloudError
           ? error.status
@@ -521,7 +531,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
               ))
               .catch(() => {})
           }
-          return
+          return false
         }
 
         if (status === 401) {
@@ -547,7 +557,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
           kind: navigator.onLine ? "pending" : "offline",
           changed
         })
-        return
+        return false
       }
     }
 
@@ -556,6 +566,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     setLocalSession({ ...base, vault: sessionRef.current.vault })
     const changed = await queueSnapshot(sessionRef.current.vault).catch(() => undefined)
     setSyncInfo({ kind: "pending", changed })
+    return false
   }
 
   const [enqueue] = useState(() => createWriteQueue(active => {
@@ -594,10 +605,11 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     })
     const settled = stored.catch(() => {})
 
+    let cloudSaved = false
     const synced = withWriting(async () => {
       await settled
       if (localMutationSeqRef.current === mySeq) {
-        await attemptSync(
+        cloudSaved = await attemptSync(
           sessionRef.current.vault,
           conflictRef.current?.choices,
           mySeq
@@ -607,7 +619,14 @@ export function useVaultStore(initial: Session, trusted: boolean) {
       if (failed && unsavedRef.current) setError(SAVE_FAILED)
     })
 
-    return { stored, synced }
+    // 1.0.18 (A): durable=true только когда правка на диске или
+    // в облаке. Inbox по нему решает, можно ли ack-нуть серверу.
+    const durable = stored.then(
+      () => true,
+      () => synced.then(() => cloudSaved, () => false)
+    )
+
+    return { stored, synced, durable }
   }
 
   async function change(

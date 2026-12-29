@@ -62,7 +62,7 @@ describe("1.0.15 п.6: команда виджета not-found", () => {
     const commit = vi.fn((transform: (v: typeof sessionRef.current.vault) =>
       typeof sessionRef.current.vault) => {
       sessionRef.current.vault = transform(sessionRef.current.vault)
-      return { stored: Promise.resolve(), synced: Promise.resolve() }
+      return { stored: Promise.resolve(), synced: Promise.resolve(), durable: Promise.resolve(true) }
     })
     const inbox = useInbox({
       sessionRef,

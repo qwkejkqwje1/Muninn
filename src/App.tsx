@@ -11,6 +11,7 @@ import { loadFastSnapshot, saveFastSnapshot, clearFastSnapshot } from "./core/fa
 import { clearObjectCache } from "./core/object-cache"
 import { loadTrust, clearTrust, rememberDevice } from "./core/trust"
 import { loadHeaderWithDigest, openV2WithKey } from "./core/vault-v2"
+import { trustWraps } from "./core/wraps"
 
 // Запуск: вход на доверенном устройстве или экран разблокировки.
 // Само рабочее пространство — в app/Workspace.tsx, отдельным
@@ -157,6 +158,10 @@ export default function App() {
         existing={existing}
         existingDigest={existingDigest}
         onOpen={(opened, remember) => {
+          // 1.0.18 (C): вход по паролю/recovery подтверждает
+          // обёртки: отпечаток обновляем, иначе предупреждение о
+          // чужом пароле повторялось при каждом запуске.
+          trustWraps(opened.envelope)
           setSession(opened)
           if (remember) {
             void rememberDevice(opened).then(ok => {

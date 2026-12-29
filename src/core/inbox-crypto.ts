@@ -221,5 +221,27 @@ export async function unsealInboxPayload(
     )
   )
 
-  return JSON.parse(dec.decode(plain)) as SealedInboxData
+  return sanitizeInboxData(JSON.parse(dec.decode(plain)))
+}
+
+// 1.0.18 (D): конверт приходит извне, полям доверять нельзя.
+// Длинный заголовок ломал noteSchema и останавливал публикацию
+// всего хранилища; tags строкой ломал разбор. Обрезаем по лимитам
+// схемы заметки, типы приводим, мусор отбрасываем.
+export function sanitizeInboxData(raw: unknown): SealedInboxData {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as
+    Record<string, unknown>
+  const str = (v: unknown, max: number) =>
+    typeof v === "string" ? v.slice(0, max) : undefined
+  const tags = Array.isArray(obj.tags)
+    ? obj.tags.filter((t): t is string => typeof t === "string")
+        .map(t => t.slice(0, 100)).slice(0, 100)
+    : undefined
+  return {
+    title: str(obj.title, 300),
+    body: str(obj.body, 1000000) ?? "",
+    folder: str(obj.folder, 100),
+    tags,
+    kind: obj.kind === "task" ? "task" : obj.kind === "note" ? "note" : undefined
+  }
 }

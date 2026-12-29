@@ -139,9 +139,13 @@ export function useInbox({
         const n = newNote(capture?.body ?? body)
         // Повторная доставка той же записи не создаёт дубль.
         if (z.uuid().safeParse(item.id).success) n.id = item.id
-        n.title = title || capture?.title || ""
-        n.folder = itemFolder || capture?.folder || "Входящие"
-        n.tags = [...new Set([...tags])]
+        n.title = (title || capture?.title || "").slice(0, 300)
+        n.folder = (itemFolder || capture?.folder || "Входящие").slice(0, 100)
+        n.tags = [...new Set(
+          (Array.isArray(tags) ? tags : [])
+            .filter((t): t is string => typeof t === "string")
+            .map(t => t.slice(0, 100)))].slice(0, 100)
+        n.body = n.body.slice(0, 1000000)
         if (item.createdAt > 0) {
           n.created = item.createdAt
           n.updated = item.createdAt
@@ -215,7 +219,7 @@ export function useInbox({
       // может переиграться поверх нового состояния, и ack должен
       // соответствовать именно итоговому применению.
       let lastStatuses = dryStatuses
-      const { stored, synced } = commit(v => {
+      const { durable } = commit(v => {
         const have = new Set(v.notes.map(n => n.id))
         const fresh = addedNotes.filter(n => !have.has(n.id))
         const statuses: string[] = []
@@ -231,8 +235,18 @@ export function useInbox({
       // Команда подтверждается при applied/duplicate либо если её
       // commandId уже в widgetCommands итогового хранилища;
       // not-found не подтверждается и будет доставлена повторно.
-      synced.catch(() => {})
-      await stored.catch(() => synced)
+      // 1.0.18 (A): подтверждаем серверу только если запись
+      // реально легла на диск или в облако. Раньше synced
+      // завершался успешно и при неудачной отправке, и запись
+      // удалялась с сервера, оставшись только в памяти вкладки.
+      const saved = await durable
+      if (!saved) {
+        setToast({
+          text: "Входящие записи не сохранены на устройстве и " +
+            "не отправлены в облако: они остались в очереди входящих"
+        })
+        return 0
+      }
       const remembered = new Set(
         sessionRef.current.vault.widgetCommands ?? [])
       const ack = [

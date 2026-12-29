@@ -2,6 +2,7 @@ import { useEffect } from "react"
 import type { Session } from "../../core/crypto"
 import { restorePendingResult } from "../../core/queue"
 import { backgroundPaused } from "../../core/quota"
+import { logDiag } from "../../core/diag-log"
 import { useSyncPull } from "../../use-sync"
 import { useInbox } from "./use-inbox"
 import { useVaultStore } from "./use-vault-store"
@@ -66,7 +67,18 @@ export function useSyncLifecycle({
         })
         void retryPending()
       })
-      .catch(() => {})
+      .catch(error => {
+        // 1.0.18 (F): сбой чтения офлайн-очереди не проглатываем:
+        // владелец должен знать, что неотправленные правки могли
+        // не восстановиться, до того как новая правка перезапишет
+        // очередь.
+        logDiag("error", "Не удалось прочитать офлайн-очередь: " +
+          String(error instanceof Error ? error.message : error))
+        if (!cancelled) setError(
+          "Не удалось прочитать офлайн-очередь этого устройства. " +
+          "Неотправленные правки могли не восстановиться: проверьте " +
+          "заметки, прежде чем редактировать дальше.")
+      })
       .then(() => { if (!cancelled) finishRestore() })
       .then(() => pullRemote())
       .catch(() => {})

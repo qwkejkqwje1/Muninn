@@ -24,7 +24,7 @@ import { clearTrust, rememberDevice } from "../core/trust"
 import { checkVault } from "../core/vault-check"
 import {
   updateHeaderV2, persistV2, reencryptHistory, loadRemoteState,
-  headerDigestOfEnvelope, resolveHeaderDigest
+  headerDigestOfEnvelope, resolveHeaderDigest, loadHeaderWithDigest
 } from "../core/vault-v2"
 import { rotateVaultKeys } from "../core/rotation-keys"
 import { useVaultStore } from "./sync/use-vault-store"
@@ -160,8 +160,21 @@ export function useMaintenance({
         nextPass,
         rotateRecovery
       )
-      const { envelope: sealed, headerDigest } =
-        await updateHeaderV2(current, nextEnvelope)
+      let sealed: typeof nextEnvelope
+      let headerDigest: string
+      try {
+        ;({ envelope: sealed, headerDigest } =
+          await updateHeaderV2(current, nextEnvelope))
+      } catch (error) {
+        // 1.0.18 (G): ответ мог потеряться уже после записи на
+        // сервере. Если заголовок там уже новый, смена состоялась:
+        // возвращаем recovery-фразу, а не теряем её с ошибкой.
+        const onServer = await loadHeaderWithDigest().catch(() => null)
+        const wanted = await headerDigestOfEnvelope(nextEnvelope)
+        if (!onServer || onServer.digest !== wanted) throw error
+        sealed = onServer.header
+        headerDigest = onServer.digest
+      }
       // Пока шёл запрос, могли появиться правки: берём текущую сессию.
       const latest = sessionRef.current
       trustWraps(sealed)

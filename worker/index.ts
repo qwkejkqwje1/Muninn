@@ -1188,6 +1188,12 @@ async function publishHead(
   if (rekey && (typeof header !== "string" || !header || header.length > 16384 ||
       !expectedManifestId))
     return failure(400, "INVALID_PUBLISH", "Некорректная смена ключа.")
+  // 1.0.18 (E): отзыв всех доступов при ротации — только главный
+  // ключ. Full-токен устройства не должен сносить публичные
+  // ссылки, AI-доступы и остальные устройства одним вызовом.
+  if (rekey && revokeAccess === true && !access.admin)
+    return failure(403, "ADMIN_ONLY",
+      "Отзыв всех доступов при смене ключа требует главный ключ сервера.")
   if (!OBJECT_ID.test(manifestId || "") ||
       !(expectedManifestId === null || OBJECT_ID.test(expectedManifestId || "")) ||
       !Number.isSafeInteger(generation) || (generation as number) < 1)
