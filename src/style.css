@@ -3522,3 +3522,14 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .pending-file-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface);font-size:12px;animation:pending-file-in .28s ease-out}
 .pending-file-chip button{background:none;border:0;padding:0;color:var(--muted);min-height:0;display:inline-flex}
 @keyframes pending-file-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}
+
+/* 1.0.25: брошенный файл — папочка, присоединённая к заметке */
+.pending-files{display:flex;flex-wrap:wrap;gap:8px;padding:10px 2px 4px}
+.pending-folder{position:relative;animation:pending-file-in .32s cubic-bezier(.2,1.4,.4,1);filter:drop-shadow(0 4px 10px rgba(0,0,0,.18))}
+.pending-folder-tab{position:absolute;top:-7px;left:10px;width:44%;height:10px;border-radius:6px 10px 0 0;background:linear-gradient(180deg,var(--accent),color-mix(in srgb,var(--accent) 72%,#000));opacity:.92}
+.pending-folder-body{display:flex;align-items:center;gap:8px;max-width:280px;padding:9px 10px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--border));border-radius:4px 12px 12px 12px;background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 16%,var(--surface)),var(--surface) 62%)}
+.pending-folder-body>svg{flex:none;color:var(--accent)}
+.pending-folder-name{display:flex;flex-direction:column;min-width:0;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pending-folder-name small{font-weight:400;color:var(--muted);font-size:11px}
+.pending-folder-body button{background:none;border:0;padding:2px;color:var(--muted);min-height:0;display:inline-flex;flex:none}
+.pending-folder-body button:hover{color:var(--danger)}

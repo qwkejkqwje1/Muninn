@@ -153,18 +153,27 @@ export default function SplitView({ app }: { app: WorkspaceModel }) {
                 )}
               </div>
               {pendingFiles.length > 0 && (
-                <div className="pending-files">
+                <div className="pending-files" aria-label="Файлы к заметке">
                   {pendingFiles.map(file => (
-                    <span key={file.id} className="pending-file-chip">
-                      📎 {file.name}
-                      <button
-                        type="button"
-                        aria-label={"Убрать файл " + file.name}
-                        onClick={() => removePendingFile(file.id)}
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
+                    <div key={file.id} className="pending-folder">
+                      <span className="pending-folder-tab" />
+                      <span className="pending-folder-body">
+                        <Folder size={16} />
+                        <span className="pending-folder-name">
+                          {file.name}
+                          <small>
+                            {(file.size / 1024).toFixed(0)} КБ · к заметке
+                          </small>
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={"Убрать файл " + file.name}
+                          onClick={() => removePendingFile(file.id)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    </div>
                   ))}
                 </div>
               )}

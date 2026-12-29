@@ -274,10 +274,6 @@ export function useQuickCapture({
     setPendingFiles(list =>
       [...list, ...attachments].slice(0, 10))
     setPage("home")
-    setToast({
-      text: "Файл добавлен к быстрой заметке: напишите текст " +
-        "и нажмите Enter, или Enter сразу для сохранения файла"
-    })
   }
 
   return {
