@@ -285,7 +285,12 @@ describe("1.0.6: kind=header не перезаписывает чужие объ
     expect((await putId(env, "header", "note",
       new Uint8Array([1]))).status).toBe(400)
     expect((await putId(env, "header", "header",
-      new Uint8Array([2]))).status).toBe(201)
+      new TextEncoder().encode(JSON.stringify({ format: "muninn-v1",
+        vaultId: "11111111-1111-4111-8111-111111111111",
+        passwordBox: { iv: "AAAAAAAAAAAAAAAA", cipher: "x" },
+        recoveryBox: { iv: "AAAAAAAAAAAAAAAA", cipher: "x" },
+        dataBox: { iv: "AAAAAAAAAAAAAAAA", cipher: "x" } })))).status)
+      .toBe(201)
   })
 
   it("смена kind существующего объекта без dedup — 409", async () => {

@@ -132,7 +132,7 @@ describe("1.0.15 H3: full-токену запрещены админ-опера�
       { method: "DELETE" })).status).toBe(200)
   })
 
-  it("full-токен сохраняет обычную работу: синхронизация, publish, rekey, inbox, списки", async () => {
+  it("full-токен сохраняет обычную работу, но rekey ему запрещён (1.0.28 К2)", async () => {
     const h = harness()
     const token = await h.deviceToken()
     const manifest1 = crypto.randomUUID()
@@ -148,7 +148,7 @@ describe("1.0.15 H3: full-токену запрещены админ-опера�
     expect((await h.json("/api/v1/rekey", {
       expectedManifestId: manifest1, manifestId: manifest2,
       generation: 2, header: "new-header"
-    }, token)).status).toBe(200)
+    }, token)).status).toBe(403)
     expect((await h.call("/api/v1/head2", {}, token)).status).toBe(200)
     expect((await h.call("/api/v1/inbox", {}, token)).status).toBe(200)
     expect((await h.call("/api/v1/devices", {}, token)).status).toBe(200)
@@ -178,7 +178,7 @@ describe("1.0.15 H3: full-токену запрещены админ-опера�
     expect((await h.call("/api/v1/head2", {}, fresh)).status).toBe(401)
   })
 
-  it("cleanup full-токеном не удаляет из зеркала, главным ключом — удаляет", async () => {
+  it("1.0.28 К1: cleanup только главным ключом, full-токену 403", async () => {
     const mirror = new Map()
     const mirrorDeletes = []
     const h = harness({
@@ -228,19 +228,12 @@ describe("1.0.15 H3: full-токену запрещены админ-опера�
       expect(inMirror(oldByDevice)).toBe(true)
       expect(inMirror(oldByMaster)).toBe(true)
 
-      // Обычная GC по реестру устройству разрешена, зеркало цело.
+      // 1.0.28 (К1): устройству cleanup запрещён целиком.
       const byDevice = await h.json("/api/v1/cleanup",
         { deleteIds: [oldByDevice], generation: 1 }, token)
-      expect(byDevice.status).toBe(200)
-      const byDeviceBody = await byDevice.json()
-      expect(byDeviceBody.deleted).toBe(1)
-      expect(byDeviceBody.mirrorKept).toBe(1)
-      expect(h.kv.has("objects/" + oldByDevice)).toBe(false)
-      expect(h.sql.prepare(
-        "SELECT COUNT(*) AS n FROM cloud_objects WHERE object_id = ?")
-        .get(oldByDevice).n).toBe(0)
+      expect(byDevice.status).toBe(403)
+      expect(h.kv.has("objects/" + oldByDevice)).toBe(true)
       expect(inMirror(oldByDevice)).toBe(true)
-      expect(mirrorDeletes.some(k => k.endsWith(oldByDevice))).toBe(false)
 
       // Главный ключ чистит и зеркало.
       const byMaster = await h.json("/api/v1/cleanup",

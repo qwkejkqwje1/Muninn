@@ -7,6 +7,16 @@ import worker from "./index.js"
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite")
 crypto.subtle.timingSafeEqual ??= (a, b) => timingSafeEqual(a, b)
 
+const H = marker => JSON.stringify({ format: "muninn-v1",
+  vaultId: "11111111-1111-4111-8111-111111111111",
+  passwordBox: { iv: "AAAAAAAAAAAAAAAA", cipher: String(marker) },
+  recoveryBox: { iv: "AAAAAAAAAAAAAAAA", cipher: "x" },
+  dataBox: { iv: "AAAAAAAAAAAAAAAA", cipher: "x" } })
+const markerOf = text => { try { return JSON.parse(text).passwordBox.cipher }
+  catch { return text } }
+
+
+
 function harness() {
   const sql = new DatabaseSync(":memory:")
   for (const f of readdirSync("migrations").sort())
@@ -36,13 +46,29 @@ function harness() {
       ...init,
       headers: { Authorization: "Bearer " + token, ...init.headers }
     }), env, {})
-  const put = (id, kind, body) => call("/api/v1/objects/" + id, {
-    method: "PUT", body, headers: { "X-Muninn-Kind": kind }
-  })
+  const put = async (id, kind, body) => {
+    const headers = { "X-Muninn-Kind": kind }
+    let payload = body
+    if (kind === "header") {
+      payload = typeof body === "string" && body.length < 1000 &&
+        !body.startsWith("{") ? H(body) : body
+      const curRes = await call("/api/v1/objects/header")
+      const cur = curRes.status === 200 ? await curRes.text() : ""
+      if (cur) headers["X-Muninn-Expected-Header-Sha256"] =
+        [...new Uint8Array(await crypto.subtle.digest(
+          "SHA-256", new TextEncoder().encode(cur)))]
+          .map(b => b.toString(16).padStart(2, "0")).join("")
+    }
+    const res = await call("/api/v1/objects/" + id,
+      { method: "PUT", body: payload, headers })
+    return res
+  }
   const post = (path, body) => call(path, {
-    method: "POST", body: JSON.stringify(body)
+    method: "POST",
+    body: JSON.stringify(body && typeof body.header === "string" &&
+      !body.header.startsWith("{") ? { ...body, header: H(body.header) } : body)
   })
-  const header = async () => (await call("/api/v1/objects/header")).text()
+  const header = async () => markerOf(await (await call("/api/v1/objects/header")).text())
   return { sql, put, post, header }
 }
 
@@ -64,7 +90,7 @@ it("1.0.7: 11+ мусорных записей не вытесняют заго�
   const rows = sql.prepare(
     "SELECT header FROM header_history ORDER BY id").all()
   expect(rows.length).toBeGreaterThan(10)
-  expect(rows.map(r => r.header)).toContain("legit")
+  expect(rows.map(r => markerOf(r.header))).toContain("legit")
   expect(await header()).toBe("garbage-14")
 })
 
@@ -93,10 +119,10 @@ it("1.0.7: oversize-мусор считается в лимит маркерам
   const { put, header } = harness()
   expect((await put("header", "header", "legit")).status).toBe(201)
   for (let i = 0; i < 10; i++) {
-    const big = "x".repeat(20000) + i
+    const big = H("x".repeat(20000) + i)
     expect((await put("header", "header", big)).status).toBe(201)
   }
-  expect((await put("header", "header", "y".repeat(20000))).status)
+  expect((await put("header", "header", H("y".repeat(20000)))).status)
     .toBe(429)
   expect((await header()).length).toBeGreaterThan(16384)
 })
@@ -191,13 +217,13 @@ it("1.0.9: rekey с чужим хэшем заголовка отклоняет�
   // Устаревшее устройство ротирует ключ со старым хэшем — отказ.
   const stale = await post("/api/v1/rekey", {
     expectedManifestId: m1, manifestId: m2, generation: 2,
-    header: "rotated", expectedHeaderSha256: await digest("old-pass")
+    header: "rotated", expectedHeaderSha256: await digest(H("old-pass"))
   })
   expect(stale.status).toBe(409)
   expect(await header()).toBe("new-pass")
   const ok = await post("/api/v1/rekey", {
     expectedManifestId: m1, manifestId: m3, generation: 2,
-    header: "rotated", expectedHeaderSha256: await digest("new-pass")
+    header: "rotated", expectedHeaderSha256: await digest(H("new-pass"))
   })
   expect(ok.status).toBe(200)
   expect(await header()).toBe("rotated")

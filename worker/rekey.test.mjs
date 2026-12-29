@@ -7,6 +7,15 @@ import worker from "./index.js"
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite")
 crypto.subtle.timingSafeEqual ??= (a, b) => timingSafeEqual(a, b)
 
+const H = marker => JSON.stringify({ format: "muninn-v1",
+  vaultId: "11111111-1111-4111-8111-111111111111",
+  passwordBox: { iv: "AAAAAAAAAAAAAAAA", cipher: String(marker) },
+  recoveryBox: { iv: "AAAAAAAAAAAAAAAA", cipher: "x" },
+  dataBox: { iv: "AAAAAAAAAAAAAAAA", cipher: "x" } })
+const markerOf = text => { try { return JSON.parse(text).passwordBox.cipher }
+  catch { return text } }
+
+
 it("rekey меняет манифест и заголовок вместе или не меняет ничего", async () => {
   const sql = new DatabaseSync(":memory:")
   for (const f of readdirSync("migrations").sort()) sql.exec(readFileSync("migrations/" + f, "utf8"))
@@ -31,9 +40,26 @@ it("rekey меняет манифест и заголовок вместе ил�
   const call = (path, init = {}) => worker.fetch(new Request("https://x" + path, {
     ...init, headers: { Authorization: "Bearer " + token, ...init.headers }
   }), env, {})
-  const put = (id, kind, body) => call("/api/v1/objects/" + id, { method: "PUT", body, headers: { "X-Muninn-Kind": kind } })
-  const post = (path, body) => call(path, { method: "POST", body: JSON.stringify(body) })
-  const header = async () => (await call("/api/v1/objects/header")).text()
+  const put = async (id, kind, body) => {
+    const headers = { "X-Muninn-Kind": kind }
+    let payload = body
+    if (kind === "header") {
+      payload = typeof body === "string" && !body.startsWith("{") ? H(body) : body
+      const curRes = await call("/api/v1/objects/header")
+      const cur = curRes.status === 200 ? await curRes.text() : ""
+      if (cur) headers["X-Muninn-Expected-Header-Sha256"] =
+        [...new Uint8Array(await crypto.subtle.digest(
+          "SHA-256", new TextEncoder().encode(cur)))]
+          .map(b => b.toString(16).padStart(2, "0")).join("")
+    }
+    const res = await call("/api/v1/objects/" + id,
+      { method: "PUT", body: payload, headers })
+    return res
+  }
+  const post = (path, body) => call(path, { method: "POST",
+    body: JSON.stringify(body && typeof body.header === "string" &&
+      !body.header.startsWith("{") ? { ...body, header: H(body.header) } : body) })
+  const header = async () => markerOf(await (await call("/api/v1/objects/header")).text())
   const m1 = crypto.randomUUID(), m2 = crypto.randomUUID()
 
   expect((await put("header", "header", "old")).status).toBe(201)
@@ -68,8 +94,8 @@ it("rekey меняет манифест и заголовок вместе ил�
   const history = sql.prepare(
     "SELECT header, source FROM header_history ORDER BY id").all()
   expect(history).toEqual([
-    { header: "old", source: "rekey" },
-    { header: "new", source: "put" }
+    { header: H("old"), source: "rekey" },
+    { header: H("new"), source: "put" }
   ])
 
   // 1.0.6: CAS — чужой ожидаемый хэш отклоняется, верный проходит.
@@ -78,7 +104,7 @@ it("rekey меняет манифест и заголовок вместе ил�
       "SHA-256", new TextEncoder().encode(text)))]
     .map(b => b.toString(16).padStart(2, "0")).join("")
   const casPut = expected => call("/api/v1/objects/header", {
-    method: "PUT", body: "cas-header",
+    method: "PUT", body: H("cas-header"),
     headers: {
       "X-Muninn-Kind": "header",
       "X-Muninn-Expected-Header-Sha256": expected
@@ -87,7 +113,7 @@ it("rekey меняет манифест и заголовок вместе ил�
   expect((await casPut(await digest("something-else"))).status).toBe(409)
   expect(await header()).toBe("password-changed")
   expect((await casPut("none")).status).toBe(409)
-  expect((await casPut(await digest("password-changed"))).status).toBe(201)
+  expect((await casPut(await digest(H("password-changed")))).status).toBe(201)
   expect(await header()).toBe("cas-header")
 
   // Ротация без флага токены не трогает, с revokeAccess — отзывает

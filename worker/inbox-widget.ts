@@ -106,6 +106,10 @@ export async function addInboxItem(
 }
 
 export async function listInboxItems(env: Env): Promise<Response> {
+  // 1.0.28 (В2): нерасшифрованные записи не копятся вечно — TTL 30 дней.
+  await env.DB.prepare(
+    "DELETE FROM inbox_items WHERE created_at < ?"
+  ).bind(Date.now() - 30 * 86400000).run().catch(() => {})
   const { results } = await env.DB.prepare(
     "SELECT id, device_id, kind, title, body, folder, tags, created_at " +
     "FROM inbox_items ORDER BY created_at ASC LIMIT 200"
@@ -114,9 +118,20 @@ export async function listInboxItems(env: Env): Promise<Response> {
     body: string; folder: string; tags: string; created_at: number
   }>()
 
+  // 1.0.28 (В1): ответ ограничен по байтам — 200 записей по 900 КБ
+  // давали 180 МБ при лимите Worker 128 МБ. Остаток заберёт
+  // следующий опрос после ack.
+  const page: typeof results = []
+  let pageBytes = 0
+  for (const row of results ?? []) {
+    const size = (row.body?.length ?? 0) + (row.title?.length ?? 0) + 256
+    if (page.length && pageBytes + size > 8 * 1024 * 1024) break
+    page.push(row); pageBytes += size
+  }
   return json({
     ok: true,
-    items: (results ?? []).map(row => {
+    hasMore: page.length < (results ?? []).length,
+    items: page.map(row => {
       let parsedTags: string[] = []
       try {
         const raw = JSON.parse(row.tags || "[]")

@@ -1451,7 +1451,10 @@ export async function publishNew(
   onProgress?: (done: number, total: number) => void
 ): Promise<Session> {
   const headerBytes = enc.encode(JSON.stringify(session.envelope))
-  await putObject(HEADER_ID, "header", headerBytes)
+  // 1.0.28 (К2): CAS заголовка обязателен при существующем header.
+  const current = await getObject(HEADER_ID).catch(() => null)
+  await putObject(HEADER_ID, "header", headerBytes, false,
+    current ? await headerDigestOf(current) : "none")
   return persistV2(
     { ...session, headerDigest: await headerDigestOf(headerBytes) },
     session.vault, undefined, publishHead, onProgress)

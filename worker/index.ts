@@ -816,7 +816,7 @@ async function writeClaimedObject(
 
 async function putObject(
   request: Request, env: Env, id: string,
-  ctx?: ExecutionContext | null
+  ctx?: ExecutionContext | null, access?: Access
 ): Promise<Response> {
   const kind = request.headers.get("X-Muninn-Kind") || ""
   if (!OBJECT_ID.test(id) || !KINDS.includes(kind))
@@ -830,8 +830,11 @@ async function putObject(
   try { bytes = await readLimitedBody(request) }
   catch { return failure(413, "TOO_LARGE", "Объект слишком большой.") }
   const checksum = await sha256(bytes)
-  if (kind === "header")
+  if (kind === "header") {
+    // 1.0.28 (К2): заголовок хранилища пишет только главный ключ.
+    if (access && !access.admin) return adminOnly(access)!
     return putHeaderObject(request, env, bytes, checksum)
+  }
   const dedup = request.headers.get("X-Muninn-Dedup") === "1"
 
   for (let round = 0; round < 4; round++) {
@@ -918,6 +921,21 @@ async function putObject(
     "Повторите сохранение позже.")
 }
 
+// 1.0.28 (К2): серверная проверка формата конверта заголовка.
+function validHeaderText(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    const box = (v: unknown) => typeof v === "object" && v !== null &&
+      typeof (v as { iv?: unknown }).iv === "string" &&
+      typeof (v as { cipher?: unknown }).cipher === "string"
+    return parsed.format === "muninn-v1" &&
+      typeof parsed.vaultId === "string" &&
+      /^[0-9a-f-]{36}$/i.test(parsed.vaultId) &&
+      box(parsed.passwordBox) && box(parsed.recoveryBox) &&
+      box(parsed.dataBox)
+  } catch { return false }
+}
+
 async function putHeaderObject(
   request: Request, env: Env, bytes: Uint8Array, checksum: string
 ): Promise<Response> {
@@ -934,6 +952,13 @@ async function putHeaderObject(
   const previousHeader = await currentHeaderText(env)
   const expected = request.headers.get(
     "X-Muninn-Expected-Header-Sha256")
+  // 1.0.28 (К2): формат заголовка проверяем на сервере — мусор
+  // вместо конверта не принимается, даже от главного ключа.
+  if (!validHeaderText(new TextDecoder().decode(bytes)))
+    return failure(400, "INVALID_HEADER", "Некорректный заголовок хранилища.")
+  if (previousHeader && expected === null)
+    return failure(409, "OBJECT_CONFLICT",
+      "Заголовок хранилища изменён на другом устройстве.")
   if (expected !== null) {
     if (expected !== "none" && !/^[0-9a-f]{64}$/.test(expected)) {
       return failure(400, "INVALID_OBJECT", "Некорректный объект.")
@@ -1153,12 +1178,27 @@ async function pruneManifests(
 ): Promise<void> {
   if (env.NOTES_DB !== "d1") return
   try {
+    // 1.0.28 (К3): серия мусорных публикаций не вытесняет настоящий
+    // манифест — храним 5 последних и по одному в день за 30 дней.
     const { results } = await env.DB.prepare(
-      "SELECT object_id FROM cloud_objects WHERE kind = 'manifest' " +
-      "AND object_id != ? AND created_at < ? " +
-      "ORDER BY created_at DESC LIMIT 3 OFFSET 5"
-    ).bind(currentId, Date.now() - 600000).all<{ object_id: string }>()
-    for (const { object_id } of results ?? []) {
+      "SELECT object_id, created_at FROM cloud_objects " +
+      "WHERE kind = 'manifest' AND object_id != ? AND created_at < ? " +
+      "ORDER BY created_at DESC LIMIT 200"
+    ).bind(currentId, Date.now() - 600000)
+      .all<{ object_id: string; created_at: number }>()
+    const rows = results ?? []
+    const keep = new Set<string>()
+    const days = new Set<string>()
+    const horizon = Date.now() - 30 * 86400000
+    rows.forEach((row, index) => {
+      if (index < 5) keep.add(row.object_id)
+      const day = new Date(row.created_at).toISOString().slice(0, 10)
+      if (row.created_at >= horizon && !days.has(day)) {
+        days.add(day); keep.add(row.object_id)
+      }
+    })
+    const doomed = rows.filter(r => !keep.has(r.object_id)).slice(0, 3)
+    for (const { object_id } of doomed) {
       await vaultDelete(env, "objects/" + object_id, keepMirror)
       await env.DB.prepare("DELETE FROM cloud_objects WHERE object_id = ?")
         .bind(object_id).run()
@@ -1191,6 +1231,13 @@ async function publishHead(
   // 1.0.18 (E): отзыв всех доступов при ротации — только главный
   // ключ. Full-токен устройства не должен сносить публичные
   // ссылки, AI-доступы и остальные устройства одним вызовом.
+  // 1.0.28 (К2): смена заголовка через rekey — тоже только главный
+  // ключ, иначе подмена обходила запрет на PUT header.
+  if (rekey && !access.admin)
+    return failure(403, "ADMIN_ONLY",
+      "Смена пароля и ключа требует главный ключ сервера.")
+  if (rekey && !validHeaderText(header as string))
+    return failure(400, "INVALID_HEADER", "Некорректный заголовок хранилища.")
   if (rekey && revokeAccess === true && !access.admin)
     return failure(403, "ADMIN_ONLY",
       "Отзыв всех доступов при смене ключа требует главный ключ сервера.")
@@ -1662,7 +1709,9 @@ async function api(
   if (url.pathname === "/api/v1/objects" && request.method === "GET")
     return listObjects(env)
   if (url.pathname === "/api/v1/cleanup" && request.method === "POST")
-    return cleanupObjects(request, env, access)
+    // 1.0.28 (К1): уборка мусора — только главный ключ. Токен
+    // устройства мог стереть живые заметки одним списком ID.
+    return adminOnly(access) ?? cleanupObjects(request, env, access)
   if (url.pathname === "/api/v1/devices" && request.method === "POST")
     return registerDevice(request, env, access)
   if (url.pathname === "/api/v1/devices" && request.method === "GET")
@@ -1677,7 +1726,7 @@ async function api(
     return testBackendConnection(env)
   if (url.pathname.startsWith("/api/v1/objects/")) {
     const id = decodeURIComponent(url.pathname.slice(16))
-    if (request.method === "PUT") return putObject(request, env, id, ctx)
+    if (request.method === "PUT") return putObject(request, env, id, ctx, access)
     if (request.method === "GET") return getObject(request, env, id, ctx)
   }
   if (

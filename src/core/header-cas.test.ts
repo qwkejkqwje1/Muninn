@@ -61,7 +61,7 @@ async function otherDeviceChangesHeader() {
       loaded!.header.salt.slice(1)
   }
   await putObject("header", "header",
-    new TextEncoder().encode(JSON.stringify(changed)))
+    new TextEncoder().encode(JSON.stringify(changed)), false, loaded!.digest)
   return changed
 }
 
