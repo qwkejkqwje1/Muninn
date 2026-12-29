@@ -1,13 +1,16 @@
 import { clearPublicLinks } from "../core/external"
-import { trustWraps } from "../core/wraps"
+import { trustWraps, wrapsDiffer } from "../core/wraps"
 import { useState, useMemo, useEffect, useRef } from "react"
 import { alertDialog, confirmDialog } from "../components/ConfirmDialog"
 import { hydrateVault } from "../core/attachment-cache"
 import {
   type CloudStorageStats, getStorageStats, publishRekey, listObjects,
-  cleanupObjects, CloudError, disconnectCloud, getHead2
+  cleanupObjects, CloudError, disconnectCloud, getHead2,
+  checkAdminAccess
 } from "../core/cloud-client"
-import { rekeyEnvelope, rotateVaultKey, encryptVault } from "../core/crypto"
+import {
+  rekeyEnvelope, rotateVaultKey, encryptVault, headerMatchesKey
+} from "../core/crypto"
 import { clearFastSnapshot, saveFastSnapshot } from "../core/fast-cache"
 import type { Vault } from "../core/models"
 import { findOrphans } from "../core/orphans"
@@ -149,6 +152,17 @@ export function useMaintenance({
     revokeAccess = false
   ): Promise<string | undefined> {
     await restored
+    // 1.0.19 (E): отзыв всех доступов — только главный ключ.
+    // Проверяем права до перешифровки всего хранилища, а не
+    // получаем 403 в самом конце.
+    if (revokeAccess) {
+      if (!(await checkAdminAccess())) {
+        throw new Error(
+          "Отзыв всех доступов при смене ключа требует главный " +
+          "ключ сервера. Войдите с главным ключом, а не как " +
+          "доверенное устройство, или уберите галочку отзыва.")
+      }
+    }
     const current = sessionRef.current
     if (fullKeyRotation && current.v2?.damaged?.length) {
       throw new Error("Есть повреждённые заметки: смена ключа потеряла бы их.")
@@ -170,8 +184,13 @@ export function useMaintenance({
         // сервере. Если заголовок там уже новый, смена состоялась:
         // возвращаем recovery-фразу, а не теряем её с ошибкой.
         const onServer = await loadHeaderWithDigest().catch(() => null)
-        const wanted = await headerDigestOfEnvelope(nextEnvelope)
-        if (!onServer || onServer.digest !== wanted) throw error
+        // 1.0.19 (G): хэш сравнивать нельзя — updateHeaderV2
+        // перешифровывает dataBox со случайным IV, байты всегда
+        // другие. Сравниваем обёртки и ключ.
+        if (!onServer ||
+            wrapsDiffer(onServer.header, nextEnvelope) ||
+            !(await headerMatchesKey(onServer.header, current.key)))
+          throw error
         sealed = onServer.header
         headerDigest = onServer.digest
       }
@@ -241,7 +260,9 @@ export function useMaintenance({
       // пара inbox новая, подключённые клиенты настраиваются заново.
       const rewrappedVault = await rotateVaultKeys(
         current.key, rotated.key, strippedVault, revokeAccess)
-      const persisted = await persistV2(
+      let persisted: Awaited<ReturnType<typeof persistV2>>
+      try {
+        persisted = await persistV2(
         {
           ...rotated,
           vault: rewrappedVault,
@@ -261,7 +282,31 @@ export function useMaintenance({
             rotated.envelope, revokeAccess, expectedHeaderSha256)
           revokeFailed = Boolean(reply?.revokeFailed)
         }
-      )
+        )
+      } catch (error) {
+        // 1.0.19 (G, полная ротация): ответ publishRekey мог
+        // потеряться после записи. Если заголовок на сервере уже
+        // новый и открывается новым ключом, ротация состоялась:
+        // подхватываем состояние с сервера и возвращаем recovery,
+        // а не теряем фразу с ошибкой.
+        const onServer = await loadHeaderWithDigest().catch(() => null)
+        if (!onServer ||
+            wrapsDiffer(onServer.header, rotated.envelope) ||
+            !(await headerMatchesKey(onServer.header, rotated.key)))
+          throw error
+        const remote = await loadRemoteState(
+          rotated.key, rotated.envelope.vaultId)
+        persisted = {
+          ...rotated,
+          envelope: {
+            ...onServer.header, revision: remote.generation
+          },
+          vault: remote.vault,
+          v2: remote.state,
+          headerDigest: onServer.digest
+        }
+        if (revokeAccess) revokeFailed = true
+      }
       persisted.headerDigest =
         await headerDigestOfEnvelope(rotated.envelope)
       trustWraps(rotated.envelope)

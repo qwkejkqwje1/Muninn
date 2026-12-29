@@ -78,6 +78,13 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   const holdRef = useRef<ReturnType<typeof createHold> | null>(initialHold)
   // Правка есть только в памяти: на диск не легла и не отправлена.
   const unsavedRef = useRef(false)
+  // 1.0.19 (F): офлайн-очередь не прочиталась при запуске.
+  // Пока флаг стоит, queueSnapshot не перезаписывает старую
+  // очередь новой: неотправленные правки не теряются молча.
+  const queueRestoreFailedRef = useRef(false)
+  function markQueueRestoreFailed() {
+    queueRestoreFailedRef.current = true
+  }
   const removedIdsRef = useRef(new Set<string>())
 
   const [error, setError] = useState("")
@@ -272,10 +279,14 @@ export function useVaultStore(initial: Session, trusted: boolean) {
             }
           }
           if (acceptHeader) {
+            // 1.0.19: сессию собираем из текущей, а не из копии до
+            // диалога: правки, сделанные пока диалог был открыт,
+            // не должны откатываться вместе с версией.
+            const latest = sessionRef.current
             const next: Session = {
-              ...cur0,
+              ...latest,
               envelope: {
-                ...loaded.header, revision: cur0.envelope.revision
+                ...loaded.header, revision: latest.envelope.revision
               },
               headerDigest: loaded.digest
             }
@@ -336,6 +347,12 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   // всего хранилища: buildDelta внутри savePendingDelta заодно
   // считает изменённые заметки для индикатора синхронизации.
   function queueSnapshot(localVault: Vault) {
+    if (queueRestoreFailedRef.current) {
+      return Promise.reject(new Error(
+        "Офлайн-очередь не прочиталась при запуске и не " +
+        "перезаписывается. Перезапустите приложение; если ошибка " +
+        "повторится, проверьте заметки вручную."))
+    }
     pendingRef.current = true
     return serial(async () => {
       const current = sessionRef.current
@@ -761,6 +778,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     setPendingOffer,
     pendingRef,
     unsavedRef,
+    markQueueRestoreFailed,
     restored: initialHold.ready,
     finishRestore,
     beginHold,

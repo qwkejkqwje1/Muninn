@@ -18,12 +18,13 @@ import { useVaultStore } from "./use-vault-store"
 // Внешний мир: API входящих, запечатанный ящик и виджет.
 type Deps =
   Pick<ReturnType<typeof useVaultStore>,
-    "sessionRef" | "change" | "commit" | "restored" | "writing" | "conflictRef"> &
+    "sessionRef" | "change" | "commit" | "restored" | "writing" | "conflictRef" | "unsavedRef"> &
   Pick<ReturnType<typeof useToast>,
     "setToast">
 
 export function useInbox({
-  sessionRef, change, commit, restored, setToast, writing, conflictRef
+  sessionRef, change, commit, restored, setToast, writing, conflictRef,
+  unsavedRef
 }: Deps) {
   async function connectWidget() {
     const { widgetKey, raw } = await generateWidgetKey(sessionRef.current.key)
@@ -198,6 +199,14 @@ export function useInbox({
       }
 
       if (!freshCount && !appliedCount) {
+        // 1.0.19 (A, второй опрос): заметка в памяти ещё не
+        // значит сохранена. Пока есть несохранённое, дубли не
+        // подтверждаем: сначала повторяем сохранение текущего
+        // состояния и ждём durable.
+        if (unsavedRef?.current && handled.length) {
+          const retry = commit(v => ({ ...v }))
+          if (!(await retry.durable)) return 0
+        }
         // Сохранять нечего: подтверждаем только дубли команд и
         // уже имеющиеся записи, not-found остаётся в ящике.
         const ack = [

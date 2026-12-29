@@ -13,7 +13,7 @@ type Deps =
     "pullRemote" | "sessionRef" | "pendingRef" | "setSyncInfo" |
     "retryPending" | "publishWidgetFeed" |
     "registerThisDevice" | "awaitingOfferRef" | "setError" |
-    "finishRestore"> &
+    "finishRestore" | "markQueueRestoreFailed"> &
   Pick<ReturnType<typeof useInbox>,
     "pullInbox"> &
   {
@@ -23,7 +23,8 @@ type Deps =
 export function useSyncLifecycle({
   pullRemote, sessionRef, initial, pendingRef, setSyncInfo,
   retryPending, publishWidgetFeed, registerThisDevice,
-  pullInbox, awaitingOfferRef, setError, finishRestore
+  pullInbox, awaitingOfferRef, setError, finishRestore,
+  markQueueRestoreFailed
 }: Deps) {
   useSyncPull(pullRemote, () =>
     sessionRef.current.v2?.generation ?? 0)
@@ -72,6 +73,7 @@ export function useSyncLifecycle({
         // владелец должен знать, что неотправленные правки могли
         // не восстановиться, до того как новая правка перезапишет
         // очередь.
+        markQueueRestoreFailed()
         logDiag("error", "Не удалось прочитать офлайн-очередь: " +
           String(error instanceof Error ? error.message : error))
         if (!cancelled) setError(

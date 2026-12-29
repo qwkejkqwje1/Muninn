@@ -1648,6 +1648,8 @@ async function api(
     return mirrorList(url, env)
   if (url.pathname === "/api/v1/mirror/sync" && request.method === "POST")
     return syncMirror(request, env)
+  if (url.pathname === "/api/v1/access" && request.method === "GET")
+    return json({ ok: true, admin: access.admin, scope: access.scope })
   if (url.pathname === "/api/v1/head2" && request.method === "GET")
     return getHead2(env)
   if (url.pathname === "/api/v1/signal/ticket" &&

@@ -313,6 +313,17 @@ export interface Head2 {
   headerSha256?: string | null
 }
 
+// 1.0.19 (E): главный ключ или токен устройства. Нужен, чтобы
+// запретить отзыв всех доступов до дорогой ротации, а не после.
+export async function checkAdminAccess(): Promise<boolean> {
+  try {
+    const reply = await request<{ admin?: boolean }>("/api/v1/access")
+    return reply.admin === true
+  } catch {
+    return false
+  }
+}
+
 export async function getHead2(): Promise<Head2> {
   return request<Head2>("/api/v1/head2")
 }
