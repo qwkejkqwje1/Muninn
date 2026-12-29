@@ -11,6 +11,7 @@ import NoteTabs from "./views/NoteTabs"
 import Overlays from "./views/Overlays"
 import PageView from "./views/PageView"
 import SplitView from "./views/SplitView"
+import ScreenLock from "../components/ScreenLock"
 
 // Каркас разблокированного хранилища. Состояние — в use-workspace.ts,
 // экраны — в views/.
@@ -37,6 +38,11 @@ export default function Workspace({
 
   return (
     <div className="app-shell">
+      {app.screenLock !== "none" && (
+        <ScreenLock mode={app.screenLock}
+          onShow={() => app.setScreenLock("none")}
+          onUnlockPin={app.unlockPin} />
+      )}
       {drawer && (
         <div className="backdrop" onClick={() => setDrawer(false)} />
       )}

@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Repeat } from "lucide-react"
 import { noteTitle, type Note } from "../core/models"
 import {
   DIFFICULTY_LABEL, formatRepeatLabel, kanbanDrop, type Difficulty,
-  type KanbanColumn, type RepeatRule,
+  type KanbanColumn, type RepeatMode, type RepeatRule,
   type Task,
   type TaskGroups,
   type TaskPatch
@@ -384,6 +384,8 @@ export function TaskInlineEditor({
   const [due, setDue] = useState(task.due ?? "")
   const [priority, setPriority] = useState<0 | 1 | 2 | 3>(task.priority)
   const [repeat, setRepeat] = useState<RepeatRule | "">(task.repeat ?? "")
+  const [repeatMode, setRepeatMode] =
+    useState<RepeatMode>(task.repeatMode ?? "schedule")
 
   const [difficulty, setDifficulty] = useState<Difficulty | 0>(task.difficulty ?? 0)
 
@@ -397,6 +399,7 @@ export function TaskInlineEditor({
           due: due || null,
           priority,
           repeat: repeat || null,
+          repeatMode: repeat ? repeatMode : null,
           difficulty: difficulty || null
         })
       }}
@@ -443,6 +446,11 @@ export function TaskInlineEditor({
         <option value="weekly">Еженедельно</option>
         <option value="monthly">Ежемесячно</option>
       </select>
+      {repeat && <select aria-label="Режим повтора" value={repeatMode}
+        onChange={e => setRepeatMode(e.target.value as RepeatMode)}>
+        <option value="schedule">По расписанию</option>
+        <option value="done">После выполнения</option>
+      </select>}
       <button type="submit" className="primary" disabled={busy}>
         Сохранить
       </button>

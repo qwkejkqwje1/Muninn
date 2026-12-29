@@ -18,6 +18,37 @@ export const seriesComment = (id: string) =>
   "<!-- muninn-series:" + id + " -->"
 
 export type RepeatRule = "daily" | "weekdays" | "weekly" | "monthly"
+// 1.0.32 (Т4): режим повтора. schedule — от планового срока
+// (просроченная еженедельная не сдвигает день недели), done —
+// от дня фактического выполнения.
+export type RepeatMode = "schedule" | "done"
+// Якорь ежемесячного повтора и режим — отдельным комментарием
+// рядом с серией: <!-- muninn-repeat:anchor=31,mode=schedule -->
+const repeatMarker =
+  /[ \t]*<!--\s*muninn-repeat:([^>]*?)-->/i
+export const repeatComment = (anchor?: number, mode?: RepeatMode) =>
+  "<!-- muninn-repeat:" +
+  [anchor ? "anchor=" + anchor : "", mode ? "mode=" + mode : ""]
+    .filter(Boolean).join(",") + " -->"
+function parseRepeatMarker(text: string) {
+  const raw = text.match(repeatMarker)?.[1] ?? ""
+  const anchor = Number(/anchor=(\d{1,2})/.exec(raw)?.[1])
+  const mode = /mode=(schedule|done)/.exec(raw)?.[1] as
+    RepeatMode | undefined
+  return {
+    anchor: anchor >= 1 && anchor <= 31 ? anchor : undefined,
+    mode
+  }
+}
+// Реальная календарная дата, а не только форма строки (Т4).
+export function isValidDateStr(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!m) return false
+  const [y, mo, d] = m.slice(1).map(Number)
+  const dt = new Date(y, mo - 1, d)
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 &&
+    dt.getDate() === d
+}
 
 export interface Task {
   id: string
@@ -35,6 +66,8 @@ export interface Task {
   completed?: string
   sub?: boolean
   seriesId?: string
+  repeatAnchor?: number
+  repeatMode?: RepeatMode
 }
 
 export type Difficulty = 1 | 2 | 3
@@ -89,7 +122,9 @@ export function formatRepeatLabel(rule: RepeatRule): string {
   }
 }
 
-export function nextRepeatDate(baseDate: string, rule: RepeatRule): string {
+export function nextRepeatDate(
+  baseDate: string, rule: RepeatRule, anchor?: number
+): string {
   const [y, m, d] = baseDate.split("-").map(Number)
   const dt = new Date(y, (m || 1) - 1, d || 1)
   if (rule === "daily") {
@@ -102,12 +137,15 @@ export function nextRepeatDate(baseDate: string, rule: RepeatRule): string {
   } else if (rule === "weekly") {
     dt.setDate(dt.getDate() + 7)
   } else if (rule === "monthly") {
-    const targetMonth = dt.getMonth() + 1
-    dt.setMonth(targetMonth)
-    // Защита от перескока 31 янв -> 3 мар: прижимаем к последнему дню месяца
-    if (dt.getMonth() !== targetMonth % 12) {
-      dt.setDate(0)
-    }
+    // 1.0.32 (Т4): якорь дня месяца не сползает: 31 янв -> 28 фев
+    // -> 31 мар, а не 28 мар. Без якоря — день базовой даты.
+    const day = anchor ?? dt.getDate()
+    const first = new Date(dt.getFullYear(), dt.getMonth() + 1, 1)
+    const lastDay = new Date(
+      first.getFullYear(), first.getMonth() + 1, 0).getDate()
+    return first.getFullYear() + "-" +
+      String(first.getMonth() + 1).padStart(2, "0") + "-" +
+      String(Math.min(day, lastDay)).padStart(2, "0")
   }
   return (
     dt.getFullYear() + "-" +
@@ -123,8 +161,11 @@ function splitMeta(text: string) {
   let priority: 0 | 1 | 2 | 3 = 0
   let repeat: RepeatRule | undefined
 
-  const added = ADDED.exec(title)?.[1]
-  const completed = DONE.exec(title)?.[1]
+  const addedRaw = ADDED.exec(title)?.[1]
+  const completedRaw = DONE.exec(title)?.[1]
+  const added = addedRaw && isValidDateStr(addedRaw) ? addedRaw : undefined
+  const completed = completedRaw && isValidDateStr(completedRaw)
+    ? completedRaw : undefined
   title = title.replace(ADDED, "").replace(DONE, "")
   const level = DIFFICULTY.exec(title)
   const difficulty = level ? Number(level[1]) as Difficulty : undefined
@@ -132,7 +173,8 @@ function splitMeta(text: string) {
 
   const hit = DUE.exec(title)
   if (hit) {
-    due = hit[1]
+    // Невозможная дата (2027-02-30) сроком не считается.
+    if (isValidDateStr(hit[1])) due = hit[1]
     title = title.replace(DUE, "")
   }
   const repHit = REPEAT.exec(title)
@@ -190,8 +232,11 @@ export function tasksFromNote(note: {
     if (!match) return
 
     const seriesId = text.match(seriesMarker)?.[1].toLowerCase()
+    const rep = parseRepeatMarker(text)
     const meta = splitMeta((match[2] ?? "")
-      .replace(marker, "").replace(seriesMarker, "").trim())
+      .replace(marker, "").replace(seriesMarker, "")
+      .replace(repeatMarker, "")
+      .replace(repeatMarker, "").trim())
 
     tasks.push({
       id: text.match(marker)?.[1].toLowerCase()
@@ -207,7 +252,9 @@ export function tasksFromNote(note: {
       added: meta.added,
       completed: meta.completed,
       sub: /^\s/.test(match[0]),
-      ...(seriesId ? { seriesId } : {})
+      ...(seriesId ? { seriesId } : {}),
+      ...(rep.anchor ? { repeatAnchor: rep.anchor } : {}),
+      ...(rep.mode ? { repeatMode: rep.mode } : {})
     })
   })
 
@@ -307,10 +354,18 @@ export function toggleTask(
   const seriesId = task.seriesId ??
     (!task.done && task.repeat ? uuid().toLowerCase() : undefined)
   const seriesTail = seriesId ? " " + seriesComment(seriesId) : ""
+  // Якорь ежемесячного повтора фиксируем при первом выполнении.
+  const anchor = task.repeatAnchor ??
+    (task.repeat === "monthly" && task.due
+      ? Number(task.due.slice(8, 10)) : undefined)
+  const mode = task.repeatMode ?? "schedule"
+  const repeatTail = task.repeat && (anchor || task.repeatMode)
+    ? " " + repeatComment(anchor, task.repeatMode) : ""
   const withoutSeries = text.replace(seriesMarker, "")
+    .replace(repeatMarker, "")
   const tailAt = withoutSeries.length - tail.length
   lines[task.line] = withoutSeries.slice(0, tailAt) +
-    stamp + seriesTail + tail + cr
+    stamp + repeatTail + seriesTail + tail + cr
 
   // Если завершена повторяющаяся задача — создаём следующий экземпляр
   if (!task.done && task.repeat) {
@@ -320,15 +375,28 @@ export function toggleTask(
       now.getFullYear() + "-" +
       String(now.getMonth() + 1).padStart(2, "0") + "-" +
       String(now.getDate()).padStart(2, "0")
-    const baseDate = task.due && task.due >= fallbackToday
-      ? task.due
-      : fallbackToday
-    const nextDue = nextRepeatDate(baseDate, task.repeat)
+    // 1.0.32 (Т4): schedule — следующий срок от планового,
+    // пропущенные периоды не копятся и день не сдвигается;
+    // done — от дня выполнения, как раньше.
+    let nextDue: string
+    if (mode === "done" || !task.due) {
+      const baseDate = task.due && task.due >= fallbackToday
+        ? task.due
+        : fallbackToday
+      nextDue = nextRepeatDate(baseDate, task.repeat, anchor)
+    } else {
+      nextDue = nextRepeatDate(task.due, task.repeat, anchor)
+      let guard = 0
+      while (nextDue <= fallbackToday && guard++ < 400)
+        nextDue = nextRepeatDate(nextDue, task.repeat, anchor)
+    }
     const prefixMatch = /^(\s*[-*+]\s+)\[/.exec(cleanLine)
     const prefix = prefixMatch ? prefixMatch[1] : "- "
     const nextLine =
       buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat,
         " ➕ " + (today ?? localDay()) +
+        (anchor || task.repeatMode
+          ? " " + repeatComment(anchor, task.repeatMode) : "") +
         (seriesId ? " " + seriesComment(seriesId) : ""), task.difficulty) +
       cr
     // Не дублировать после «выполнить → снять → выполнить» и при
@@ -363,6 +431,7 @@ export interface TaskPatch {
   due?: string | null
   priority?: 0 | 1 | 2 | 3
   repeat?: RepeatRule | null
+  repeatMode?: RepeatMode | null
   difficulty?: Difficulty | null
 }
 
@@ -393,6 +462,13 @@ export function updateTask(
   const nextPriority = patch.priority !== undefined ? patch.priority : task.priority
   const nextRepeat =
     patch.repeat === undefined ? task.repeat : (patch.repeat || undefined)
+  const nextMode = patch.repeatMode === undefined
+    ? task.repeatMode : (patch.repeatMode || undefined)
+  const nextAnchor = nextRepeat === "monthly"
+    ? (patch.due ? Number(nextDue?.slice(8, 10)) || task.repeatAnchor
+      : task.repeatAnchor ??
+        (nextDue ? Number(nextDue.slice(8, 10)) : undefined))
+    : undefined
 
   lines[task.line] =
     buildTaskLine(
@@ -406,6 +482,8 @@ export function updateTask(
         (task.completed ? " ✅ " + task.completed : "") +
         // 1.0.31 (Т3): серия сохраняется при правке; повторяющейся
         // задаче без серии назначается при первой правке.
+        (nextRepeat && (nextAnchor || nextMode)
+          ? " " + repeatComment(nextAnchor, nextMode) : "") +
         (seriesMatch
           ? " " + seriesMatch[0].trim()
           : nextRepeat ? " " + seriesComment(uuid().toLowerCase()) : "") +
@@ -416,14 +494,45 @@ export function updateTask(
   return lines.join("\n")
 }
 
+// 1.0.32 (Т6): блок задачи — подзадачи и описание с отступом.
+export function taskBlockInfo(
+  note: { id: string; body: string }, taskId: string
+): { childLines: number; childTasks: number } {
+  const task = tasksFromNote(note).find(t => t.id === taskId)
+  if (!task) return { childLines: 0, childTasks: 0 }
+  const lines = note.body.split("\n")
+  const end = blockEnd(lines, task.line)
+  const childTasks = tasksFromNote(note).filter(
+    t => t.line > task.line && t.line < end).length
+  return { childLines: end - task.line - 1, childTasks }
+}
+
 export function deleteTask(
   note: { id: string; body: string },
-  taskId: string
+  taskId: string,
+  mode: "block" | "keep-children" = "block"
 ): string {
   const task = tasksFromNote(note).find(t => t.id === taskId)
   if (!task) return note.body
   const lines = note.body.split("\n")
-  lines.splice(task.line, blockEnd(lines, task.line) - task.line)
+  const end = blockEnd(lines, task.line)
+  if (mode === "keep-children" && end > task.line + 1) {
+    // Дети поднимаются на уровень родителя: снимаем один уровень
+    // отступа (разницу с первой дочерней строкой, минимум 2 пробела
+    // или один таб), текст описания сохраняется.
+    const indentOf = (s: string) => /^\s*/.exec(s)?.[0] ?? ""
+    const parentIndent = indentOf(lines[task.line])
+    const childIndent = indentOf(lines[task.line + 1])
+    const strip = childIndent.startsWith(parentIndent)
+      ? childIndent.slice(parentIndent.length) : "  "
+    const kept = lines.slice(task.line + 1, end).map(line =>
+      line.startsWith(parentIndent + strip)
+        ? parentIndent + line.slice(parentIndent.length + strip.length)
+        : line.startsWith(strip) ? line.slice(strip.length) : line)
+    lines.splice(task.line, end - task.line, ...kept)
+  } else {
+    lines.splice(task.line, end - task.line)
+  }
   return lines.join("\n")
 }
 
@@ -436,10 +545,13 @@ export function appendTaskToBody(body: string, title: string): string {
 
 export function rescheduleOverdueInNote(
   note: { id: string; body: string },
-  today: string
+  today: string,
+  onlyIds?: ReadonlySet<string>
 ): { body: string; moved: number } {
+  // 1.0.32 (Т7): массовый перенос трогает только видимые задачи.
   const overdue = tasksFromNote(note).filter(
-    t => !t.done && t.due && t.due < today
+    t => !t.done && t.due && t.due < today &&
+      (!onlyIds || onlyIds.has(t.id))
   )
   if (!overdue.length) return { body: note.body, moved: 0 }
   let body = note.body

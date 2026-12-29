@@ -3577,3 +3577,8 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .pairing-qr svg{width:min(280px,80vw);height:auto;border-radius:12px}
 .pairing-code{display:block;overflow-wrap:anywhere;user-select:all;font-family:var(--mono);font-size:12px;padding:8px}
 .pairing-confirm{border:1px solid var(--accent);border-radius:var(--radius);padding:12px;margin:12px 0}
+
+/* 1.0.32 (В3): экранная PIN-блокировка поверх интерфейса. */
+.screen-lock{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;background:var(--bg)}
+.screen-lock .gate-box{display:flex;flex-direction:column;gap:12px;align-items:stretch;text-align:center}
+.screen-lock form{display:flex;flex-direction:column;gap:12px}

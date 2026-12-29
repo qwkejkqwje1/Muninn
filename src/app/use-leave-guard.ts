@@ -15,6 +15,9 @@ type Deps =
   {
     trusted: boolean
     lock: () => void | Promise<void>
+    // 1.0.32 (В3): PIN-блокировка доверенного устройства.
+    pinMinutes?: number
+    pinLock?: () => void
   }
 
 // 1.0.7: блокировать уход только ради черновика/записи, но не
@@ -28,18 +31,22 @@ export function shouldBlockLeave(
 }
 
 export function useLeaveGuard({
-  trusted, minutes, writing, unsavedRef, lock, editor
+  trusted, minutes, writing, unsavedRef, lock, editor,
+  pinMinutes = 0, pinLock
 }: Deps) {
   useEffect(() => {
-    // Доверенное устройство не блокируется по таймеру: блокировка
-    // перезагрузкой тут же вошла бы снова, а толку не дала бы.
-    if (trusted) return
+    // Доверенное устройство полной блокировкой по таймеру не
+    // закрывается: перезагрузка тут же вошла бы снова. Если
+    // владелец задал PIN и таймер (В3) — экран закрывается PIN-ом.
+    if (trusted && !(pinMinutes > 0 && pinLock)) return
+    const effectiveMinutes = trusted ? pinMinutes : minutes
+    const effectiveLock = trusted ? pinLock! : lock
 
     let last = Date.now()
 
     const activity = () => {
-      if (Date.now() - last >= minutes * 60000) {
-        if (!writing.current) lock()
+      if (Date.now() - last >= effectiveMinutes * 60000) {
+        if (!writing.current) effectiveLock()
         return
       }
 
@@ -48,10 +55,10 @@ export function useLeaveGuard({
 
     const check = () => {
       if (
-        Date.now() - last >= minutes * 60000 &&
+        Date.now() - last >= effectiveMinutes * 60000 &&
         !writing.current
       ) {
-        lock()
+        effectiveLock()
       }
     }
 
@@ -81,7 +88,7 @@ export function useLeaveGuard({
       document.removeEventListener("visibilitychange", check)
       window.removeEventListener("pageshow", check)
     }
-  }, [minutes, lock, trusted, writing])
+  }, [minutes, lock, trusted, writing, pinMinutes, pinLock])
 
   useEffect(() => {
     const block = (e: BeforeUnloadEvent) => {

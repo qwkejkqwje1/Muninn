@@ -25,6 +25,9 @@ import {
 import { confirmDialog } from "./ConfirmDialog"
 import { deviceIdentity as thisDevice } from "../core/devices"
 import { clearTrust } from "../core/trust"
+import {
+  clearPin, loadPinRecord, setPin, setPinLockMinutes
+} from "../core/pin-lock"
 import { StorageMeter } from "./StorageMeter"
 import { UsagePanel } from "./UsagePanel"
 import BackendsPanel from "./BackendsPanel"
@@ -64,6 +67,10 @@ export interface SettingsViewProps {
   minutes: number
   setMinutes: (m: number) => void
   lock: () => void | Promise<void>
+  // 1.0.32 (В3): экранная блокировка доверенного устройства.
+  setScreenLock: (v: "none" | "hidden" | "pin") => void
+  pinMinutes: number
+  setPinMinutes: (m: number) => void
   setError: (msg: string) => void
   busy: boolean
   cloudStats: CloudStorageStats | null
@@ -114,6 +121,9 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
 ]
 
 export default function SettingsView(props: SettingsViewProps) {
+  const [pinDraft, setPinDraft] = useState("")
+  const [pinSet, setPinSet] = useState(() => Boolean(loadPinRecord()))
+  const [pinMsg, setPinMsg] = useState("")
   const linkPreviews = useLinkPreviewsEnabled()
   const [imageQuality, setImageQualityState] =
     useState<ImageQuality>(getImageQuality)
@@ -603,6 +613,65 @@ export default function SettingsView(props: SettingsViewProps) {
                   ))}
                 </select>
               </label>
+            )}
+
+            {props.trusted && (
+              <div className="setting">
+                <span>PIN-блокировка экрана (необязательно)</span>
+                <p className="muted">
+                  «Скрыть» прячет содержимое до нажатия, «Заблокировать»
+                  требует PIN, «Забыть устройство» отзывает токен.
+                  PIN защищает от случайных рук в открытом браузере,
+                  а не от того, у кого есть профиль браузера.
+                </p>
+                <div className="row wrap">
+                  <input type="password" inputMode="numeric"
+                    autoComplete="off" placeholder="PIN, 4–8 цифр"
+                    value={pinDraft}
+                    onChange={e => setPinDraft(e.target.value)} />
+                  <button type="button" className="outlined"
+                    onClick={async () => {
+                      try {
+                        await setPin(pinDraft)
+                        setPinSet(true); setPinDraft("")
+                        setPinMsg("PIN задан.")
+                      } catch (e) {
+                        setPinMsg(e instanceof Error ? e.message : "Ошибка")
+                      }
+                    }}>{pinSet ? "Сменить PIN" : "Задать PIN"}</button>
+                  {pinSet && <button type="button" className="outlined"
+                    onClick={() => {
+                      clearPin(); setPinSet(false)
+                      props.setPinMinutes(0); setPinMsg("PIN убран.")
+                    }}>Убрать PIN</button>}
+                </div>
+                {pinSet && (
+                  <label className="setting">
+                    <span>Автоблокировка PIN-ом по бездействию</span>
+                    <select value={props.pinMinutes}
+                      onChange={e => {
+                        const v = Number(e.target.value)
+                        props.setPinMinutes(v)
+                        setPinLockMinutes(v)
+                      }}>
+                      <option value={0}>Выключена</option>
+                      {[1, 5, 15, 30, 60].map(m => (
+                        <option key={m} value={m}>{m} мин.</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {pinMsg && <p className="muted">{pinMsg}</p>}
+                <div className="row wrap">
+                  <button type="button" className="outlined"
+                    onClick={() => props.setScreenLock("hidden")}>
+                    Скрыть содержимое</button>
+                  <button type="button" className="outlined"
+                    disabled={!pinSet}
+                    onClick={() => props.setScreenLock("pin")}>
+                    Заблокировать PIN-ом</button>
+                </div>
+              </div>
             )}
 
             <div className="row wrap">

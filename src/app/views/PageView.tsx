@@ -109,6 +109,9 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
                   minutes={minutes}
                   setMinutes={setMinutes}
                   lock={lock}
+                  setScreenLock={app.setScreenLock}
+                  pinMinutes={app.pinMinutes}
+                  setPinMinutes={app.setPinMinutes}
                   setError={setError}
                   busy={busy}
                   cloudStats={cloudStats}

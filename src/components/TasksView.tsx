@@ -2,7 +2,10 @@ import { useState } from "react"
 import Chronicle from "./Chronicle"
 import TasksBoard, { TaskInlineEditor } from "./TasksBoard"
 import { type Note, noteTitle } from "../core/models"
-import { DIFFICULTY_LABEL, TASKS_FOLDER, type Task, type TaskGroups, type TaskPatch } from "../core/tasks"
+import {
+  DIFFICULTY_LABEL, TASKS_FOLDER, taskBlockInfo, tasksFromNote,
+  type Task, type TaskGroups, type TaskPatch
+} from "../core/tasks"
 import { buildCapture } from "../core/quick-parse"
 
 interface TasksViewProps {
@@ -10,7 +13,8 @@ interface TasksViewProps {
   addTaskToNote: (noteId: string, raw: string) => void
   busy: boolean
   addSubtask: (noteId: string, taskId: string, raw: string) => void
-  removeTask: (noteId: string, taskId: string) => void
+  removeTask: (noteId: string, taskId: string,
+    mode?: "block" | "keep-children") => void
   updateList: (id: string, patch: { title?: string; deleted?: boolean }) => void
   createList: (name: string, folder?: string, body?: string) => string
   doneTasks: Task[]
@@ -30,21 +34,28 @@ interface TasksViewProps {
   setShowImportChecklists: (value: boolean) => void
   showImportChecklists: boolean
   setTaskFilter: (value: "all" | "today" | "overdue" | "upcoming" | "none" | "priority" | "done") => void
-  setTasksView: (value: "list" | "kanban" | "calendar") => void
+  setTasksView: (value: "list" | "kanban" | "calendar" | "chronicle") => void
   showDoneTasks: boolean
   taskFilter: "all" | "today" | "overdue" | "upcoming" | "none" | "priority" | "done"
   taskGroups: TaskGroups
   tasks: Task[]
-  tasksView: "list" | "kanban" | "calendar"
+  tasksView: "list" | "kanban" | "calendar" | "chronicle"
   todayStr: string
   toggleTask: (noteId: string, taskId: string) => void
 }
 
 export function TasksView({
   addSubtask, addTaskToNote, taskGroups, doneTasks, setQuick, busy, createList,
-  updateList, removeTask, editTask, notesById, openNote, tasks, todayStr, toggleTask
+  updateList, removeTask, editTask, notesById, openNote, tasks, todayStr,
+  toggleTask, tasksView, setTasksView, rescheduleAllOverdue
 }: TasksViewProps) {
-  const [tab, setTab] = useState<"lists" | "kanban" | "history">("lists")
+  // 1.0.32 (Т8): вид хранится в use-tasks/localStorage и переживает
+  // перезапуск; календарь по срокам и хроника — разные вкладки.
+  const tab = tasksView === "list" ? "lists" : tasksView
+  const setTab = (v: "lists" | "kanban" | "calendar" | "chronicle") =>
+    setTasksView(v === "lists" ? "list" : v)
+  const [deleting, setDeleting] = useState<Task | null>(null)
+  const [reschedulePreview, setReschedulePreview] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [level, setLevel] = useState<Record<string, number>>({})
   const [due, setDue] = useState<Record<string, string>>({})
@@ -109,7 +120,7 @@ export function TasksView({
           aria-label="Добавить подзадачу"
           onClick={() => { setParent(parent === keyOf(t) ? "" : keyOf(t)); setSubDraft("") }}>↳</button>}
         <button type="button" className="gt-icon" aria-label="Удалить задачу" title="Удалить"
-          onClick={() => { if (t.sub || window.confirm("Удалить задачу и её подзадачи?")) removeTask(t.noteId, t.id) }}>✕</button>
+          onClick={() => setDeleting(t)}>✕</button>
         {!t.done && <button type="button" className={"gt-icon" + (t.priority ? " is-star" : "")}
           aria-label="Отметить важной" aria-pressed={t.priority > 0}
           onClick={() => editTask(t.noteId, t.id, { priority: t.priority ? 0 : 2 })}>{t.priority ? "★" : "☆"}</button>}
@@ -148,7 +159,8 @@ export function TasksView({
     <div className="page-head">
       <div className="page-head-title"><h1>Задачи</h1></div>
       <div className="view-toggle" role="group" aria-label="Вид">
-        {([["lists", "Списки"], ["kanban", "Канбан"], ["history", "Календарь"]] as const).map(([id, label]) => (
+        {([["lists", "Списки"], ["kanban", "Канбан"],
+          ["calendar", "Календарь"], ["chronicle", "Хроника"]] as const).map(([id, label]) => (
           <button type="button" key={id} className={tab === id ? "is-active" : ""} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
@@ -164,8 +176,54 @@ export function TasksView({
         {naming.id ? "Переименовать" : "Создать"}</button>
       <button type="button" onClick={() => setNaming(null)}>Отмена</button>
     </div>}
-    {tab === "history" ? (
+    {deleting && (() => {
+      const note = notesById.get(deleting.noteId)
+      const info = note ? taskBlockInfo(note, deleting.id)
+        : { childLines: 0, childTasks: 0 }
+      return <div className="gt-dialog" role="alertdialog"
+        aria-label="Удаление задачи">
+        <span>Удалить «{deleting.title || "Без текста"}»?
+          {info.childLines > 0 &&
+            ` Внутри ${info.childTasks} подзадач, ${info.childLines} дочерних строк.`}
+        </span>
+        {info.childLines > 0 && <>
+          <button type="button" className="gt-main" disabled={busy}
+            onClick={() => { removeTask(deleting.noteId, deleting.id, "keep-children"); setDeleting(null) }}>
+            Оставить детей</button>
+          <button type="button" disabled={busy}
+            onClick={() => { removeTask(deleting.noteId, deleting.id, "block"); setDeleting(null) }}>
+            Удалить весь блок</button>
+        </>}
+        {info.childLines === 0 &&
+          <button type="button" className="gt-main" disabled={busy}
+            onClick={() => { removeTask(deleting.noteId, deleting.id); setDeleting(null) }}>
+            Удалить</button>}
+        <button type="button" onClick={() => setDeleting(null)}>Отмена</button>
+      </div>
+    })()}
+    {reschedulePreview && (() => {
+      const visible = taskGroups.overdue.length
+      const total = notes.filter(n => !n.deleted && !n.archived)
+        .flatMap(tasksFromNote)
+        .filter(t => !t.done && t.due && t.due < todayStr).length
+      return <div className="gt-dialog" role="alertdialog"
+        aria-label="Перенос просроченных">
+        <span>Перенести на сегодня {visible} из {total} просроченных
+          задач? Скрытые чек-листы не трогаем.</span>
+        <button type="button" className="gt-main" disabled={busy || !visible}
+          onClick={() => { rescheduleAllOverdue(); setReschedulePreview(false) }}>
+          Перенести {visible}</button>
+        <button type="button" onClick={() => setReschedulePreview(false)}>
+          Отмена</button>
+      </div>
+    })()}
+    {tab === "chronicle" ? (
       <Chronicle notes={notes} openNote={openNote} addNote={text => createList("", "Входящие", text)} />
+    ) : tab === "calendar" ? (
+      <TasksBoard mode="calendar" tasks={tasks} groups={taskGroups}
+        doneTasks={doneTasks} notesById={notesById} todayStr={todayStr}
+        busy={busy} onToggle={toggleTask} onUpdate={editTask}
+        onOpenNote={openNote} onPickDate={date => setQuick(date)} />
     ) : tab === "kanban" ? (
       <TasksBoard mode="kanban" tasks={tasks} groups={taskGroups} doneTasks={doneTasks}
         notesById={notesById} todayStr={todayStr} busy={busy} onToggle={toggleTask}
@@ -178,6 +236,12 @@ export function TasksView({
           {nav("star", "★ Важные", starred.length)}
           {lists.map(l => nav(l.id, noteTitle(l), open(tasks.filter(t => t.noteId === l.id))))}
           {loose.length > 0 && nav("loose", "Из заметок", open(loose))}
+          {taskGroups.overdue.length > 0 &&
+            <button type="button" disabled={busy}
+              onClick={() => setReschedulePreview(true)}>
+              <span>Перенести просроченные</span>
+              <small>{taskGroups.overdue.length}</small>
+            </button>}
         </nav>
         <div className="gt-board">
           {shown.map(list => (

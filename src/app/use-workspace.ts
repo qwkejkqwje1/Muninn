@@ -1,4 +1,7 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
+import {
+  loadPinRecord, pinLockMinutes, verifyPin
+} from "../core/pin-lock"
 import { useHashRoute } from "../components/use-hash-route"
 import type { Session } from "../core/crypto"
 import { useOcrIndex } from "../core/use-ocr-index"
@@ -60,7 +63,16 @@ export function useWorkspace(
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   useAppShortcuts({ ...parts, paletteOpen, setPaletteOpen, setHelpOpen })
-  useLeaveGuard({ ...parts, lock, trusted })
+  // 1.0.32 (В3): экранная блокировка. hidden — просто скрыть до
+  // нажатия, pin — до ввода PIN; «забыть устройство» — отдельный
+  // путь в настройках с отзывом токена.
+  const [screenLock, setScreenLock] =
+    useState<"none" | "hidden" | "pin">("none")
+  const [pinMinutes, setPinMinutes] = useState(pinLockMinutes)
+  const pinLock = useCallback(() => {
+    if (loadPinRecord()) setScreenLock("pin")
+  }, [])
+  useLeaveGuard({ ...parts, lock, trusted, pinMinutes, pinLock })
 
   const { page, setPage, folder, setFolder, setQuery, setDrawer, pageRef, folderRef } = parts
   const { bulk, setSelectMode, create, openDaily, restoreListScroll, isDesktop, notesLayout } = parts
@@ -124,6 +136,16 @@ export function useWorkspace(
     initial,
     lock,
     trusted,
+    screenLock,
+    setScreenLock,
+    pinMinutes,
+    setPinMinutes,
+    pinLock,
+    unlockPin: async (pin: string) => {
+      const ok = await verifyPin(pin)
+      if (ok) setScreenLock("none")
+      return ok
+    },
     paletteOpen,
     setPaletteOpen,
     calendarOpen,

@@ -27,9 +27,11 @@ export function useTasks({
   const [taskFilter, setTaskFilter] = useState<
     "all" | "today" | "overdue" | "upcoming" | "none" | "priority" | "done"
   >("all")
-  const [tasksView, setTasksView] = useState<"list" | "kanban" | "calendar">(() => {
+  const [tasksView, setTasksView] = useState<
+    "list" | "kanban" | "calendar" | "chronicle">(() => {
     const v = localStorage.getItem("muninn.tasksView")
-    return v === "kanban" || v === "calendar" ? v : "list"
+    return v === "kanban" || v === "calendar" || v === "chronicle"
+      ? v : "list"
   })
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [inlineTaskDraft, setInlineTaskDraft] = useState<Record<string, string>>({})
@@ -152,7 +154,10 @@ export function useTasks({
     setEditingTaskId(null)
   }
 
-  function removeTask(noteId: string, taskId: string) {
+  function removeTask(
+    noteId: string, taskId: string,
+    mode: "block" | "keep-children" = "block"
+  ) {
     run(
       change(v => ({
         ...v,
@@ -160,7 +165,7 @@ export function useTasks({
           n.id === noteId
             ? {
                 ...n,
-                body: deleteTaskBody(n, taskId),
+                body: deleteTaskBody(n, taskId, mode),
                 updated: Date.now()
               }
             : n
@@ -211,22 +216,39 @@ export function useTasks({
     return note.id
   }
 
+  // 1.0.32 (Т7): перенос только видимых просроченных (tasks уже
+  // отфильтрованы от чек-листов импорта/шаблонов), с отменой.
   function rescheduleAllOverdue() {
+    const visible = new Map<string, Set<string>>()
+    for (const t of taskGroups.overdue) {
+      const set = visible.get(t.noteId) ?? new Set<string>()
+      set.add(t.id)
+      visible.set(t.noteId, set)
+    }
+    if (!visible.size) return
+    const before = new Map<string, string>()
     let totalMoved = 0
     run(
       change(v => ({
         ...v,
         notes: v.notes.map(n => {
-          if (n.deleted || n.archived) return n
-          const res = rescheduleOverdueInNote(n, todayStr)
+          const ids = visible.get(n.id)
+          if (!ids || n.deleted || n.archived) return n
+          const res = rescheduleOverdueInNote(n, todayStr, ids)
           if (!res.moved) return n
+          before.set(n.id, n.body)
           totalMoved += res.moved
           return { ...n, body: res.body, updated: Date.now() }
         })
       }))
     )
     setToast({
-      text: `Просроченные задачи перенесены на сегодня (${totalMoved || taskGroups.overdue.length})`
+      text: `Просроченные задачи перенесены на сегодня (${totalMoved || taskGroups.overdue.length})`,
+      undo: () => run(change(v => ({
+        ...v,
+        notes: v.notes.map(n => before.has(n.id)
+          ? { ...n, body: before.get(n.id)!, updated: Date.now() } : n)
+      })))
     })
   }
 
