@@ -34,6 +34,12 @@ export function useQuickCapture({
   setPage, folder, vault, put, setError, setToast, editor, run
 }: Deps) {
   const [quick, setQuick] = useState("")
+  // 1.0.24: брошенные файлы не сохраняются сразу заметкой, а
+  // ждут в поле быстрого ввода чипами: можно дописать текст и
+  // сохранить всё одной заметкой (Enter или кнопка +).
+  const [pendingFiles, setPendingFiles] = useState<FileAttachment[]>([])
+  const removePendingFile = (id: string) =>
+    setPendingFiles(list => list.filter(f => f.id !== id))
 
   // Несохранённый текст быстрого ввода (вручную или от клиппера)
   // запрещает автообновление вкладки: перезагрузка стёрла бы его.
@@ -94,7 +100,20 @@ export function useQuickCapture({
   const activeFolder = place.folder
 
   async function addQuick(mode: "note" | "task" | "checklist" = "note") {
-    if (!quick.trim()) return
+    if (!quick.trim() && !pendingFiles.length) return
+    if (!quick.trim() && pendingFiles.length) {
+      const n = newNote("")
+      n.title = pendingFiles.length === 1
+        ? pendingFiles[0].name
+        : `Файлы (${pendingFiles.length})`
+      n.folder = activeFolder
+      n.tags = [...place.tags]
+      n.files = pendingFiles
+      setPendingFiles([])
+      await put(n)
+      setToast({ text: "Файл сохранён в новую заметку", note: n })
+      return
+    }
 
     // Срок, приоритет и @папка разбираются прямо из текста:
     // «Купить молоко завтра @Дом !!».
@@ -110,8 +129,10 @@ export function useQuickCapture({
     n.title = capture.title
     n.folder = capture.folder || activeFolder
     if (!capture.folder) n.tags = [...new Set([...n.tags, ...place.tags])]
+    if (pendingFiles.length) n.files = pendingFiles
 
     setQuick("")
+    setPendingFiles([])
     await put(n)
   }
 
@@ -226,7 +247,6 @@ export function useQuickCapture({
     const images = files.filter(f => f.type.startsWith("image/"))
     const rest = files.filter(f => !f.type.startsWith("image/"))
     if (images.length && rest.length) {
-      // Смешанный набор: одна заметка с картинками и вложениями.
       await addQuickImages(images)
       await addQuickFiles(rest)
       return
@@ -251,25 +271,20 @@ export function useQuickCapture({
       })
     }
     if (!attachments.length) return
-    const n = newNote("")
-    n.title = attachments.length === 1
-      ? attachments[0].name
-      : `Файлы (${attachments.length})`
-    n.folder = activeFolder
-    n.tags = [...place.tags]
-    n.files = attachments
-    await put(n)
+    setPendingFiles(list =>
+      [...list, ...attachments].slice(0, 10))
+    setPage("home")
     setToast({
-      text: attachments.length > 1
-        ? `Сохранено файлов: ${attachments.length}`
-        : "Файл сохранён в новую заметку",
-      note: n
+      text: "Файл добавлен к быстрой заметке: напишите текст " +
+        "и нажмите Enter, или Enter сразу для сохранения файла"
     })
   }
 
   return {
     quick,
     setQuick,
+    pendingFiles,
+    removePendingFile,
     activeFolder,
     addQuick,
     addQuickImages,

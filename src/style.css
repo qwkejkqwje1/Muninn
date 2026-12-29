@@ -3517,3 +3517,8 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .gt-card details{padding:6px 0 0}.gt-card summary{padding:0 16px;color:var(--muted);cursor:pointer}
 .is-done .gt-title{text-decoration:line-through;color:var(--muted)}
 .gt-level.l1{color:var(--ok)}.gt-level.l2{color:#d89614}.gt-level.l3,.gt-late{color:var(--danger)}
+
+.pending-files{display:flex;flex-wrap:wrap;gap:6px;padding:6px 2px 2px}
+.pending-file-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface);font-size:12px;animation:pending-file-in .28s ease-out}
+.pending-file-chip button{background:none;border:0;padding:0;color:var(--muted);min-height:0;display:inline-flex}
+@keyframes pending-file-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}

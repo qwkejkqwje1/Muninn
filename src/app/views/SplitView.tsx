@@ -20,6 +20,7 @@ export default function SplitView({ app }: { app: WorkspaceModel }) {
     notesScopeTabs, activeScopeId, setFolder, setPage, busy, quick, setQuick,
     run, addQuick, sortField, setSortField, sortDir, setSortDir,
     listScrollRef, onListScroll, selection, editor, openEditor, error,
+    pendingFiles, removePendingFile,
     pendingOffer, conflict, showConflicts, active, openTasks, pinnedCount,
     create, openDaily, setPaletteOpen, go, renderTask
   } = app
@@ -118,16 +119,19 @@ export default function SplitView({ app }: { app: WorkspaceModel }) {
                   disabled={busy}
                   value={quick}
                   spellCheck={false}
-                  placeholder="+ Быстрая заметка или задача (Enter)…"
+                  placeholder={pendingFiles.length
+                    ? "Текст к файлу (Enter — сохранить)…"
+                    : "+ Быстрая заметка или задача (Enter)…"}
                   onChange={e => setQuick(e.target.value)}
                   onKeyDown={e => {
-                    if (e.key === "Enter" && !e.shiftKey && quick.trim()) {
+                    if (e.key === "Enter" && !e.shiftKey &&
+                        (quick.trim() || pendingFiles.length)) {
                       e.preventDefault()
                       run(addQuick("note"))
                     }
                   }}
                 />
-                {quick.trim() && (
+                {(quick.trim() || pendingFiles.length > 0) && (
                   <>
                     <button
                       type="button"
@@ -148,6 +152,22 @@ export default function SplitView({ app }: { app: WorkspaceModel }) {
                   </>
                 )}
               </div>
+              {pendingFiles.length > 0 && (
+                <div className="pending-files">
+                  {pendingFiles.map(file => (
+                    <span key={file.id} className="pending-file-chip">
+                      📎 {file.name}
+                      <button
+                        type="button"
+                        aria-label={"Убрать файл " + file.name}
+                        onClick={() => removePendingFile(file.id)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {(filtersOpen || activeFilterCount > 0) && (
                 <div className="pane-controls-drawer">
