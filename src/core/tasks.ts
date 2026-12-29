@@ -192,7 +192,7 @@ export function tasksFromNote(note: {
       difficulty: meta.difficulty,
       added: meta.added,
       completed: meta.completed,
-      sub: /^\s/.test(match[1])
+      sub: /^\s/.test(match[0])
     })
   })
 

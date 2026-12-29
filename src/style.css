@@ -3488,3 +3488,32 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .chron{max-width:none}
 .cal-wide{width:min(900px,96vw)}
 .cal-head{display:flex;gap:12px;align-items:center}
+
+/* 1.0.22: задачи v4 — Google Tasks вид списков */
+.page-body:has(.gt-board){max-width:none}
+.gt-board{display:flex;gap:8px;align-items:flex-start;overflow-x:auto;padding-bottom:12px}
+.gt-card{flex:0 0 300px;background:var(--surface);border-radius:16px;padding:8px 0}
+.gt-card header{display:flex;justify-content:space-between;align-items:center;padding:4px 8px 4px 16px}
+.gt-card h3{margin:0;font-size:16px;font-weight:500}
+.gt-card header button,.gt-icon{background:none;border:0;padding:0 4px;color:var(--muted);min-height:0}
+.gt-card>.gt-add{width:100%;box-sizing:border-box;border:0;background:none;padding:8px 16px}
+.gt-card>.gt-add::placeholder{color:var(--accent);opacity:1}
+.gt-card>.primary{margin:4px 16px}
+.gt-levels{display:none;gap:4px;padding:0 16px 6px}
+.gt-card:focus-within .gt-levels{display:flex}
+.gt-levels button{font-size:12px;padding:2px 8px;min-height:0}
+.gt-levels [aria-pressed=true]{outline:1px solid currentColor}
+.gt-row{display:flex;gap:12px;align-items:flex-start;padding:5px 8px 5px 16px}
+.gt-row:hover{background:var(--hover)}
+.gt-row input[type=checkbox]{appearance:none;flex:none;box-sizing:border-box;width:18px;height:18px;min-width:0;min-height:0;padding:0;margin:1px 0 0;border:2px solid var(--muted);border-radius:50%;cursor:pointer}
+.gt-row input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
+.gt-row.d1 input{border-color:var(--ok)}.gt-row.d2 input{border-color:#d89614}.gt-row.d3 input{border-color:var(--danger)}
+.gt-row.is-sub{padding-left:45px}
+.gt-add.is-sub{margin:0 16px 4px 45px;width:calc(100% - 61px);box-sizing:border-box}
+.gt-title,.chron-item{display:block;width:100%;text-align:left;background:none;border:0;padding:0;min-height:0;height:auto}
+.gt-title{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.4}
+.gt-title small{display:flex;gap:8px;color:var(--muted);font-size:11px}
+.gt-icon.is-star{color:var(--accent)}
+.gt-card details{padding:6px 0 0}.gt-card summary{padding:0 16px;color:var(--muted);cursor:pointer}
+.is-done .gt-title{text-decoration:line-through;color:var(--muted)}
+.gt-level.l1{color:var(--ok)}.gt-level.l2{color:#d89614}.gt-level.l3,.gt-late{color:var(--danger)}
