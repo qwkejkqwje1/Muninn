@@ -3533,3 +3533,32 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .pending-folder-name small{font-weight:400;color:var(--muted);font-size:11px}
 .pending-folder-body button{background:none;border:0;padding:2px;color:var(--muted);min-height:0;display:inline-flex;flex:none}
 .pending-folder-body button:hover{color:var(--danger)}
+
+/* 1.0.27: задачи v5 — боковая навигация списков */
+.page-body:has(.gt-page){max-width:none}
+.gt-page{--accent:#8ab4f8;--gt-sel:#004a77;--gt-card:#1b1b1d;--gt-on:#062e6f}
+[data-theme="paper"] .gt-page{--accent:#1a73e8;--gt-sel:#c2e7ff;--gt-card:#fff;--gt-on:#fff}
+.gt-layout{display:flex;gap:16px;align-items:flex-start}
+.gt-side{flex:0 0 220px;display:flex;flex-direction:column;gap:2px}
+.gt-side button{display:flex;justify-content:space-between;text-align:left;background:none;border:0;border-radius:99px;padding:8px 16px}
+.gt-side button.is-active{background:var(--gt-sel)}
+.gt-side .gt-create{justify-content:center;background:var(--gt-card);border:1px solid var(--border);border-radius:16px;padding:14px;margin-bottom:12px;color:var(--accent);font-weight:600}
+.gt-board{flex:1;min-width:0;display:flex;gap:12px;align-items:flex-start;overflow-x:auto;padding-bottom:160px}
+.gt-card{flex:0 0 310px;background:var(--gt-card);border:1px solid var(--border);border-radius:16px;padding:8px 0}
+.gt-card header{display:flex;justify-content:space-between;align-items:center;padding:4px 12px 4px 16px}
+.gt-card h3{margin:0;font-size:16px;font-weight:500}
+.gt-menu{position:relative;padding:0!important}.gt-menu summary{list-style:none;padding:2px 8px!important}
+.gt-menu>div{position:absolute;right:0;z-index:5;display:flex;flex-direction:column;width:200px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px}
+.gt-menu>div button{background:none;border:0;text-align:left}
+.gt-new>.gt-add{width:100%;box-sizing:border-box;border:0;background:none;padding:8px 16px}
+.gt-new>.gt-add::placeholder{color:var(--accent);opacity:1}
+.gt-chips{display:none;flex-wrap:wrap;gap:3px;padding:0 10px 8px}
+.gt-new:focus-within .gt-chips{display:flex}
+.gt-chips button{font-size:11px;padding:2px 6px;min-height:0;border-radius:99px;background:none;border:1px solid var(--border)}
+.gt-chips [aria-pressed=true]{background:var(--gt-sel);border-color:var(--accent)}
+.gt-icon{background:none;border:0;padding:0 4px;min-height:0;color:var(--muted)}
+@media(hover:hover){.gt-row .gt-icon:not(.is-star){opacity:0}.gt-row:hover .gt-icon,.gt-row:focus-within .gt-icon{opacity:1}}
+.gt-empty{color:var(--muted);padding:0 16px;font-size:13px}
+.gt-dialog{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.gt-main{background:var(--accent);color:var(--gt-on);border:0}
+@media(max-width:700px){.gt-layout{flex-direction:column;align-items:stretch}.gt-side{flex:none;flex-direction:row;overflow-x:auto}.gt-side button{white-space:nowrap;gap:8px}.gt-side .gt-create{margin:0}.gt-card{flex-basis:85vw}}

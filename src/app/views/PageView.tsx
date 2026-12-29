@@ -12,7 +12,7 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
     quick, renderTask, rescheduleAllOverdue, run, setEditor,
     setInlineTaskDraft, setQuick, setShowDoneTasks, setShowImportChecklists,
     showImportChecklists, setTaskFilter, setTasksView, showDoneTasks,
-    taskFilter, taskGroups, tasks, tasksView, todayStr, toggleTask, createList, vault,
+    taskFilter, taskGroups, tasks, tasksView, todayStr, toggleTask, createList, updateList, removeTask, vault,
     showTemplates, openEditor, settingsTab, setSettingsTab, theme, setTheme,
     start, setStart, notesLayout, setNotesLayout, editorNumbers,
     setEditorNumbers, editorFont, setEditorFont, dailyFormat, setDailyFormat,
@@ -63,6 +63,8 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
   todayStr={todayStr}
   toggleTask={toggleTask}
   createList={createList}
+  updateList={updateList}
+  removeTask={removeTask}
 />}
 
               {page === "graph" && (

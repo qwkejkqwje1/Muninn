@@ -198,6 +198,13 @@ export function useTasks({
   }
 
   // Список задач — обычная заметка в папке «Задачи».
+  function updateList(id: string, patch: { title?: string; deleted?: boolean }) {
+    run(change(v => ({
+      ...v,
+      notes: v.notes.map(n => n.id === id ? { ...n, ...patch, updated: Date.now() } : n)
+    })))
+  }
+
   function createList(name: string, folder = TASKS_FOLDER, body = ""): string {
     const note = { ...newNote(body), title: name.trim().slice(0, 300), folder }
     run(change(v => ({ ...v, notes: [note, ...v.notes] })))
@@ -247,6 +254,7 @@ export function useTasks({
     addTaskToNote,
     addSubtask,
     createList,
+    updateList,
     rescheduleAllOverdue
   }
 }
