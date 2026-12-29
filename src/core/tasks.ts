@@ -22,6 +22,7 @@ export interface Task {
   difficulty?: Difficulty
   added?: string
   completed?: string
+  sub?: boolean
 }
 
 export type Difficulty = 1 | 2 | 3
@@ -190,7 +191,8 @@ export function tasksFromNote(note: {
       repeat: meta.repeat,
       difficulty: meta.difficulty,
       added: meta.added,
-      completed: meta.completed
+      completed: meta.completed,
+      sub: /^\s/.test(match[1])
     })
   })
 
@@ -491,4 +493,17 @@ export function taskReminderText(
   if (overdue) parts.push(`просрочено: ${overdue}`)
   if (today) parts.push(`на сегодня: ${today}`)
   return "Задачи — " + parts.join(", ")
+}
+
+// Подзадача встаёт в конец блока родителя с отступом в два пробела.
+export function appendSubtask(note: { id: string; body: string }, taskId: string, raw: string): string {
+  const task = tasksFromNote(note).find(t => t.id === taskId)
+  const clean = raw.replace(/\s+/g, " ").trim()
+  if (!task || !clean) return note.body
+  const lines = note.body.split("\n")
+  const indent = /^\s*/.exec(lines[task.line])?.[0] ?? ""
+  const cr = lines[task.line].endsWith("\r") ? "\r" : ""
+  lines.splice(blockEnd(lines, task.line), 0,
+    `${indent}  - [ ] ${clean} ➕ ${localDay()}${cr}`)
+  return lines.join("\n")
 }

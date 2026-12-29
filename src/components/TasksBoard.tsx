@@ -134,6 +134,8 @@ export default function TasksBoard({
                       </button>
                     </div>
                     <div className="kanban-card-meta">
+                      {task.difficulty && <span className={"gt-level l" + task.difficulty}>
+                        {"●".repeat(task.difficulty)} {DIFFICULTY_LABEL[task.difficulty]}</span>}
                       {task.priority > 0 && (
                         <span className={"task-prio prio-" + task.priority}>
                           {["", "!", "!!", "!!!"][task.priority]}

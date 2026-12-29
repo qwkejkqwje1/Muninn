@@ -6,7 +6,7 @@ import {
   notesForTasks, groupTasks, taskReminderText,
   toggleTask as toggleTaskBody, type TaskPatch,
   updateTask as updateTaskBody, deleteTask as deleteTaskBody,
-  appendTaskToBody, rescheduleOverdueInNote, TASKS_FOLDER
+  appendTaskToBody, appendSubtask, rescheduleOverdueInNote, TASKS_FOLDER
 } from "../core/tasks"
 import { useVaultStore } from "./sync/use-vault-store"
 import { useNotesIndex } from "./use-notes-index"
@@ -189,6 +189,14 @@ export function useTasks({
     setInlineTaskDraft(prev => ({ ...prev, [noteId]: "" }))
   }
 
+  function addSubtask(noteId: string, taskId: string, raw: string) {
+    run(change(v => ({
+      ...v,
+      notes: v.notes.map(n => n.id === noteId
+        ? { ...n, body: appendSubtask(n, taskId, raw), updated: Date.now() } : n)
+    })))
+  }
+
   // Список задач — обычная заметка в папке «Задачи».
   function createList(name: string, folder = TASKS_FOLDER, body = ""): string {
     const note = { ...newNote(body), title: name.trim().slice(0, 300), folder }
@@ -237,6 +245,7 @@ export function useTasks({
     editTask,
     removeTask,
     addTaskToNote,
+    addSubtask,
     createList,
     rescheduleAllOverdue
   }

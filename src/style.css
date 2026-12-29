@@ -3481,3 +3481,10 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 .section-row:hover .section-more-btn,
 .section-row:focus-within .section-more-btn { opacity: 1; }
 @media (hover: none) { .section-more-btn { opacity: .65; } }
+
+.gt-row.d1{border-color:var(--ok)}.gt-row.d2{border-color:#d89614}.gt-row.d3{border-color:var(--danger)}
+.is-sub{margin-left:30px;width:auto}
+.gt-subadd{background:none;border:0;color:var(--muted);font-size:12px;white-space:nowrap;cursor:pointer}
+.chron{max-width:none}
+.cal-wide{width:min(900px,96vw)}
+.cal-head{display:flex;gap:12px;align-items:center}

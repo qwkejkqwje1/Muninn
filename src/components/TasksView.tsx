@@ -1,6 +1,6 @@
 import { useState } from "react"
 import Chronicle from "./Chronicle"
-import { TaskInlineEditor } from "./TasksBoard"
+import TasksBoard, { TaskInlineEditor } from "./TasksBoard"
 import { type Note, noteTitle } from "../core/models"
 import { DIFFICULTY_LABEL, TASKS_FOLDER, type Task, type TaskGroups, type TaskPatch } from "../core/tasks"
 import { buildCapture } from "../core/quick-parse"
@@ -9,6 +9,7 @@ interface TasksViewProps {
   addQuick: (mode?: "note" | "task" | "checklist") => Promise<void>
   addTaskToNote: (noteId: string, raw: string) => void
   busy: boolean
+  addSubtask: (noteId: string, taskId: string, raw: string) => void
   createList: (name: string, folder?: string, body?: string) => string
   doneTasks: Task[]
   editTask: (noteId: string, taskId: string, patch: TaskPatch) => void
@@ -38,14 +39,16 @@ interface TasksViewProps {
 }
 
 export function TasksView({
-  addTaskToNote, busy, createList, editTask, notesById, openNote,
+  addSubtask, addTaskToNote, taskGroups, doneTasks, setQuick, busy, createList, editTask, notesById, openNote,
   tasks, todayStr, toggleTask
 }: TasksViewProps) {
-  const [tab, setTab] = useState<"lists" | "history">("lists")
+  const [tab, setTab] = useState<"lists" | "kanban" | "history">("lists")
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [level, setLevel] = useState<Record<string, number>>({})
   const [editing, setEditing] = useState("")
   const [newList, setNewList] = useState("")
+  const [parent, setParent] = useState("")
+  const [subDraft, setSubDraft] = useState("")
 
   const notes = [...notesById.values()]
   const lists = notes.filter(n => n.folder === TASKS_FOLDER && !n.deleted && !n.archived)
@@ -73,19 +76,31 @@ export function TasksView({
         onSave={patch => { editTask(t.noteId, t.id, patch); setEditing("") }} />
     )
     return (
-      <div key={t.id} className={"gt-row" + (t.done ? " is-done" : "")}>
+      <div key={t.id}>
+      <div className={"gt-row d" + (t.difficulty ?? 0) + (t.sub ? " is-sub" : "") + (t.done ? " is-done" : "")}>
         <input type="checkbox" checked={t.done} disabled={busy} aria-label={t.title}
           onChange={() => toggleTask(t.noteId, t.id)} />
         <button type="button" className="gt-title" onClick={() => setEditing(t.id)}>
           {t.title || "Без текста"}
           <small>
-            {t.difficulty && <span className={"gt-level l" + t.difficulty}>{DIFFICULTY_LABEL[t.difficulty]}</span>}
+            {t.difficulty && <span className={"gt-level l" + t.difficulty}>{"●".repeat(t.difficulty)}{"○".repeat(3 - t.difficulty)} {DIFFICULTY_LABEL[t.difficulty]}</span>}
             {t.due && <span className={!t.done && t.due < todayStr ? "gt-late" : ""}>
               {t.due === todayStr ? "Сегодня" : t.due.split("-").reverse().join(".")}</span>}
             {t.priority > 0 && <span>⭐</span>}
             {t.repeat && <span>🔁</span>}
           </small>
         </button>
+        {!t.sub && !t.done && <button type="button" className="gt-subadd"
+          onClick={() => { setParent(parent === t.id ? "" : t.id); setSubDraft("") }}>+ подзадача</button>}
+      </div>
+      {parent === t.id && <input className="gt-add is-sub" autoFocus placeholder="Подзадача и Enter"
+        value={subDraft} onChange={e => setSubDraft(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === "Escape") setParent("")
+          if (e.key !== "Enter" || !subDraft.trim()) return
+          addSubtask(t.noteId, t.id, subDraft)
+          setSubDraft("")
+        }} />}
       </div>
     )
   }
@@ -103,12 +118,18 @@ export function TasksView({
       <div className="page-head-title"><h1>Задачи</h1></div>
       <div className="view-toggle" role="group" aria-label="Вид">
         <button type="button" className={tab === "lists" ? "is-active" : ""} onClick={() => setTab("lists")}>Списки</button>
-        <button type="button" className={tab === "history" ? "is-active" : ""} onClick={() => setTab("history")}>Хроника</button>
+        <button type="button" className={tab === "kanban" ? "is-active" : ""} onClick={() => setTab("kanban")}>Канбан</button>
+        <button type="button" className={tab === "history" ? "is-active" : ""} onClick={() => setTab("history")}>Календарь</button>
       </div>
     </div>
     {tab === "history" ? (
       <Chronicle notes={notes} openNote={openNote}
         addNote={text => createList("", "Входящие", text)} />
+    ) : tab === "kanban" ? (
+      <TasksBoard mode="kanban" tasks={tasks} groups={taskGroups} doneTasks={doneTasks}
+        notesById={notesById} todayStr={todayStr} busy={busy} onToggle={toggleTask}
+        onUpdate={editTask} onOpenNote={openNote}
+        onPickDate={date => setQuick(date)} />
     ) : (
       <div className="gt-board">
         {lists.map(list => (
@@ -120,7 +141,7 @@ export function TasksView({
             <input className="gt-add" placeholder="+ Добавить задачу" value={drafts[list.id] ?? ""}
               onChange={e => setDrafts({ ...drafts, [list.id]: e.target.value })}
               onKeyDown={e => { if (e.key === "Enter") add(list) }} />
-            {drafts[list.id] && <div className="gt-levels">
+            <div className="gt-levels"><span className="muted">Сложность:</span>
               {([1, 2, 3] as const).map(n => (
                 <button type="button" key={n} aria-pressed={level[list.id] === n}
                   className={"gt-level l" + n}
@@ -128,8 +149,8 @@ export function TasksView({
                   {DIFFICULTY_LABEL[n]}
                 </button>
               ))}
-              <button type="button" className="primary" onClick={() => add(list)}>Добавить</button>
-            </div>}
+              {drafts[list.id] && <button type="button" className="primary" onClick={() => add(list)}>Добавить</button>}
+            </div>
             {body(tasks.filter(t => t.noteId === list.id))}
           </section>
         ))}

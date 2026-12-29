@@ -7,7 +7,7 @@ import StatusBanners from "./StatusBanners"
 export default function PageView({ app }: { app: WorkspaceModel }) {
   const {
     listScrollRef, onListScroll, isNotesSection,
-    page, addQuick, addTaskToNote, busy,
+    page, addQuick, addTaskToNote, addSubtask, busy,
     doneTasks, editTask, inlineTaskDraft, notesById, openNote, openTasks,
     quick, renderTask, rescheduleAllOverdue, run, setEditor,
     setInlineTaskDraft, setQuick, setShowDoneTasks, setShowImportChecklists,
@@ -35,6 +35,7 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
               {page === "tasks" && <TasksView
   addQuick={addQuick}
   addTaskToNote={addTaskToNote}
+  addSubtask={addSubtask}
   busy={busy}
   doneTasks={doneTasks}
   editTask={editTask}
