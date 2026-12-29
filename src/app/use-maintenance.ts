@@ -711,6 +711,8 @@ export function useMaintenance({
             : ""
         )
       })
+      let backupVerified = true
+      let backupWarning = ""
       try {
         const fresh = await encryptVault(session, hydrated)
         backup(fresh.envelope)
@@ -719,13 +721,22 @@ export function useMaintenance({
         // автоматически собираем пообъектный зашифрованный .muninn.zip.
         if (err instanceof Error && /16|размер|лимит|size|limit/i.test(err.message)) {
           setDataTask("Упаковка пообъектного E2EE-архива .muninn.zip…")
-          await backupChunkedZip(session, hydrated, (stage, done, total) =>
-            setDataTask(stage + ": " + done + " / " + total))
+          const result = await backupChunkedZip(
+            session, hydrated, (stage, done, total) =>
+              setDataTask(stage + ": " + done + " / " + total))
+          backupVerified = result.verified
+          if (!result.verified)
+            backupWarning = "Экспорт предложен для скачивания, но " +
+              "копия не проверена: " + (result.reason ?? "архив не читается") +
+              " Отметка о резервной копии не поставлена." 
         } else {
           throw err
         }
       }
-      markBackupDownloaded()
+      // 1.0.30: отметка только для проверенной копии.
+      if (backupVerified) markBackupDownloaded()
+      if (backupWarning)
+        await alertDialog(backupWarning, "Резервная копия")
       const damaged = session.v2?.damaged?.length ?? 0
       if (damaged) {
         await alertDialog("Копия неполная: не вошли повреждённые заметки (" +

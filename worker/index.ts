@@ -1677,7 +1677,7 @@ async function api(
   if (url.pathname === "/api/v1/inbox" && request.method === "POST")
     return addInboxItem(request, env, access)
   if (url.pathname === "/api/v1/inbox" && request.method === "GET")
-    return listInboxItems(env)
+    return listInboxItems(env, url)
   if (url.pathname === "/api/v1/inbox/ack" && request.method === "POST")
     return ackInboxItems(request, env)
 

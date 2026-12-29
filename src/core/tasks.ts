@@ -301,6 +301,17 @@ export function toggleTask(
   return lines.join("\n")
 }
 
+// 1.0.30 (Т1): единое выполнение из редактора — та же операция,
+// что из списка/канбана/виджета: дата завершения и следующий
+// повтор. Работает по номеру строки текущего черновика.
+export function toggleTaskAtLine(
+  body: string, line: number, today?: string
+): string {
+  const task = tasksFromNote({ id: "", body }).find(t => t.line === line)
+  if (!task) return body
+  return toggleTask({ id: "", body }, task.id, today)
+}
+
 export interface TaskPatch {
   title?: string
   due?: string | null

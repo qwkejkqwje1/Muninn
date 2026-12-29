@@ -15,6 +15,31 @@ import { decryptObject, encryptObject, type RestoredObject } from "./vault-v2"
 // Предел выбора архива на экране восстановления.
 export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
+// 1.0.30: структурная проверка готовых байтов копии без пароля:
+// размер в пределах восстановления, ZIP читается, header и
+// манифест на месте и разбираются. Полная проверка с паролем —
+// readBackup («Проверить копию»).
+export async function verifyBackupBytes(
+  zipBytes: Uint8Array
+): Promise<{ ok: boolean; oversize: boolean; reason?: string }> {
+  if (zipBytes.byteLength > MAX_RESTORE_BYTES)
+    return { ok: false, oversize: true,
+      reason: "Архив больше 512 МиБ: восстановление такой файл не примет." }
+  try {
+    const entries = await unzipChunked(zipBytes)
+    if (!entries["header.json"] || !entries["manifest.json"])
+      return { ok: false, oversize: false, reason: "В архиве нет header.json или manifest.json." }
+    envelopeSchema.parse(JSON.parse(strFromU8(entries["header.json"])))
+    const manifest = JSON.parse(strFromU8(entries["manifest.json"])) as
+      { format?: unknown }
+    if (manifest.format !== "muninn-backup-v2-zip")
+      return { ok: false, oversize: false, reason: "Манифест копии не распознан." }
+    return { ok: true, oversize: false }
+  } catch {
+    return { ok: false, oversize: false, reason: "Архив не читается." }
+  }
+}
+
 export interface BackupHistory {
   notes: Record<string, VersionEntry[]>
   // objectId версии → id текущего вложения с теми же байтами.

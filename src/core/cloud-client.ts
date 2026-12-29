@@ -673,10 +673,31 @@ export interface InboxItem {
 }
 
 export async function fetchInbox(): Promise<InboxItem[]> {
-  const data = await request<{ ok: boolean; items: InboxItem[] }>(
-    "/api/v1/inbox"
-  )
-  return Array.isArray(data.items) ? data.items : []
+  // 1.0.30: идём по страницам курсором до конца, дубли по id
+  // отбрасываем. Отложенные записи первой страницы не блокируют
+  // вторую: клиент видит всю очередь за один опрос.
+  const all: InboxItem[] = []
+  const seen = new Set<string>()
+  let cursor: { afterCreated: number; afterId: string } | null = null
+  for (let page = 0; page < 50; page++) {
+    const query: string = cursor
+      ? "?afterCreated=" + cursor.afterCreated +
+        "&afterId=" + encodeURIComponent(cursor.afterId)
+      : ""
+    const data: {
+      ok: boolean; items: InboxItem[]; hasMore?: boolean
+      nextCursor?: { afterCreated: number; afterId: string } | null
+    } = await request<{
+      ok: boolean; items: InboxItem[]; hasMore?: boolean
+      nextCursor?: { afterCreated: number; afterId: string } | null
+    }>("/api/v1/inbox" + query)
+    const items = Array.isArray(data.items) ? data.items : []
+    for (const item of items)
+      if (!seen.has(item.id)) { seen.add(item.id); all.push(item) }
+    if (!data.hasMore || !data.nextCursor || !items.length) break
+    cursor = data.nextCursor
+  }
+  return all
 }
 
 export async function ackInbox(ids: string[]): Promise<number> {

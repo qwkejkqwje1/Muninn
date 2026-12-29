@@ -105,14 +105,25 @@ export async function addInboxItem(
   return json({ ok: true, id, mode, createdAt: now }, 201)
 }
 
-export async function listInboxItems(env: Env): Promise<Response> {
+export async function listInboxItems(
+  env: Env, url?: URL
+): Promise<Response> {
   // 1.0.28 (В2): нерасшифрованные записи не копятся вечно — TTL 30 дней.
   await env.DB.prepare(
     "DELETE FROM inbox_items WHERE created_at < ?"
   ).bind(Date.now() - 30 * 86400000).run().catch(() => {})
+  // 1.0.30: курсор (created_at, id) — отложенная первая страница
+  // не блокирует вторую.
+  const afterCreated = Number(url?.searchParams.get("afterCreated") ?? 0)
+  const afterId = url?.searchParams.get("afterId") ?? ""
   const { results } = await env.DB.prepare(
     "SELECT id, device_id, kind, title, body, folder, tags, created_at " +
-    "FROM inbox_items ORDER BY created_at ASC LIMIT 200"
+    "FROM inbox_items WHERE created_at > ? OR " +
+    "(created_at = ? AND id > ?) " +
+    "ORDER BY created_at ASC, id ASC LIMIT 200"
+  ).bind(
+    Number.isFinite(afterCreated) ? afterCreated : 0,
+    Number.isFinite(afterCreated) ? afterCreated : 0, afterId
   ).all<{
     id: string; device_id: string | null; kind: string; title: string
     body: string; folder: string; tags: string; created_at: number
@@ -131,6 +142,10 @@ export async function listInboxItems(env: Env): Promise<Response> {
   return json({
     ok: true,
     hasMore: page.length < (results ?? []).length,
+    nextCursor: page.length ? {
+      afterCreated: page[page.length - 1].created_at,
+      afterId: page[page.length - 1].id
+    } : null,
     items: page.map(row => {
       let parsedTags: string[] = []
       try {

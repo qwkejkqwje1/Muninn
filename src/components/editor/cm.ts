@@ -42,9 +42,9 @@ import { textChanges } from "../../core/merge-text"
 import {
   headingOf,
   inlineTokens,
-  taskLineOf,
-  toggleTaskLine
+  taskLineOf
 } from "../../core/editor/markdown-tokens"
+import { toggleTaskAtLine } from "../../core/tasks"
 import {
   normalizeTitle,
   parseWikiLinks
@@ -116,13 +116,12 @@ class CheckWidget extends WidgetType {
       // Переключение меняет только символ состояния: текст и
       // маркер muninn-task в конце строки сохраняются.
       const line = view.state.doc.lineAt(view.posAtDOM(input))
-      view.dispatch({
-        changes: {
-          from: line.from,
-          to: line.to,
-          insert: toggleTaskLine(line.text)
-        }
-      })
+      // 1.0.30 (Т1): то же выполнение, что из списка: дата и
+      // следующий повтор, одной операцией по всему черновику.
+      const body = view.state.doc.toString()
+      const next = toggleTaskAtLine(body, line.number - 1)
+      if (next !== body)
+        view.dispatch({ changes: { from: 0, to: body.length, insert: next } })
     })
     return input
   }

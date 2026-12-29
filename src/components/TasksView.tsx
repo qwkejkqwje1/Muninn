@@ -83,17 +83,20 @@ export function TasksView({
     setNaming(null)
   }
 
+  // 1.0.30 (Т5): идентичность задачи — пара (noteId, taskId):
+  // скопированная в другую заметку строка не путается с оригиналом.
+  const keyOf = (t: Task) => t.noteId + ":" + t.id
   function row(t: Task) {
-    if (editing === t.id) return (
-      <TaskInlineEditor key={t.id} task={t} busy={busy} onCancel={() => setEditing("")}
+    if (editing === keyOf(t)) return (
+      <TaskInlineEditor key={keyOf(t)} task={t} busy={busy} onCancel={() => setEditing("")}
         onSave={patch => { editTask(t.noteId, t.id, patch); setEditing("") }} />
     )
     return (
-      <div key={t.id}>
+      <div key={keyOf(t)}>
       <div className={"gt-row d" + (t.difficulty ?? 0) + (t.sub ? " is-sub" : "") + (t.done ? " is-done" : "")}>
         <input type="checkbox" checked={t.done} disabled={busy} aria-label={t.title}
           onChange={() => toggleTask(t.noteId, t.id)} />
-        <button type="button" className="gt-title" onClick={() => setEditing(t.id)}>
+        <button type="button" className="gt-title" onClick={() => setEditing(keyOf(t))}>
           {t.title || "Без текста"}
           <small>
             {t.difficulty && <span className={"gt-level l" + t.difficulty}>{"●".repeat(t.difficulty)}{"○".repeat(3 - t.difficulty)} {DIFFICULTY_LABEL[t.difficulty]}</span>}
@@ -104,14 +107,14 @@ export function TasksView({
         </button>
         {!t.sub && !t.done && <button type="button" className="gt-icon" title="Добавить подзадачу"
           aria-label="Добавить подзадачу"
-          onClick={() => { setParent(parent === t.id ? "" : t.id); setSubDraft("") }}>↳</button>}
+          onClick={() => { setParent(parent === keyOf(t) ? "" : keyOf(t)); setSubDraft("") }}>↳</button>}
         <button type="button" className="gt-icon" aria-label="Удалить задачу" title="Удалить"
           onClick={() => { if (t.sub || window.confirm("Удалить задачу и её подзадачи?")) removeTask(t.noteId, t.id) }}>✕</button>
         {!t.done && <button type="button" className={"gt-icon" + (t.priority ? " is-star" : "")}
           aria-label="Отметить важной" aria-pressed={t.priority > 0}
           onClick={() => editTask(t.noteId, t.id, { priority: t.priority ? 0 : 2 })}>{t.priority ? "★" : "☆"}</button>}
       </div>
-      {parent === t.id && <input className="gt-add is-sub" autoFocus placeholder="Подзадача и Enter"
+      {parent === keyOf(t) && <input className="gt-add is-sub" autoFocus placeholder="Подзадача и Enter"
         value={subDraft} onChange={e => setSubDraft(e.target.value)}
         onKeyDown={e => {
           if (e.key === "Escape") setParent("")
@@ -217,11 +220,15 @@ export function TasksView({
               {!tasks.some(t => t.noteId === list.id) && <p className="gt-empty">Пока пусто</p>}
             </section>
           ))}
+          {only === "" && loose.length > 0 && <section className="gt-card">
+            <header><h3>Из заметок</h3></header>
+            {body(loose)}
+          </section>}
           {(only === "star" || only === "loose") && <section className="gt-card">
             <header><h3>{only === "star" ? "Важные" : "Из заметок"}</h3></header>
             {body(only === "star" ? starred : loose)}
           </section>}
-          {!lists.length && only === "" && <p className="gt-empty">Нажмите «Создать список», чтобы начать.</p>}
+          {!lists.length && !loose.length && only === "" && <p className="gt-empty">Нажмите «Создать список», чтобы начать.</p>}
         </div>
       </div>
     )}

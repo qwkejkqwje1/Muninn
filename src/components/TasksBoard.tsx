@@ -50,8 +50,11 @@ export default function TasksBoard({
 
   // Drop карточки в колонку: срок/отметка пишутся в Markdown
   // задачи теми же onUpdate/onToggle, что и кнопки.
-  function dropOn(column: KanbanColumn, taskId: string) {
-    const task = [...tasks, ...doneTasks].find(t => t.id === taskId)
+  function dropOn(column: KanbanColumn, packed: string) {
+    // 1.0.30 (Т5): пара (noteId, taskId) в drag-данных.
+    const [noteId, taskId] = packed.split("\n")
+    const task = [...tasks, ...doneTasks].find(
+      t => t.id === taskId && t.noteId === noteId)
     if (!task || busy) return
     const drop = kanbanDrop(task, column, todayStr)
     if (drop.patch) onUpdate(task.noteId, task.id, drop.patch)
@@ -109,11 +112,12 @@ export default function TasksBoard({
                 if (!note) return null
                 return (
                   <div
-                    key={task.id}
+                    key={task.noteId + ":" + task.id}
                     className={"kanban-card" + (task.done ? " is-done" : "")}
                     draggable={!busy}
                     onDragStart={e => {
-                      e.dataTransfer.setData("text/muninn-task", task.id)
+                      e.dataTransfer.setData("text/muninn-task",
+                        task.noteId + "\n" + task.id)
                       e.dataTransfer.effectAllowed = "move"
                     }}
                     onDragEnd={() => setDragOver(null)}

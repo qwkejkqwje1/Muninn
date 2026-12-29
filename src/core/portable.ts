@@ -12,7 +12,8 @@ import { CloudError, getObject } from "./cloud-client"
 import { logDiag } from "./diag-log"
 import type { VersionEntry } from "./history"
 import {
-  journal, readBackup, type BackupHistory, type BackupReport
+  journal, readBackup, verifyBackupBytes,
+  type BackupHistory, type BackupReport
 } from "./backup-read"
 
 export function downloadBlob(
@@ -208,10 +209,16 @@ export async function backupChunkedZip(
   const archive = await buildChunkedZipBytes(
     session, hydratedVault, journal("Копия .muninn.zip", onProgress))
   logDiag("info", "Копия .muninn.zip: финиш, байт " + archive.byteLength)
+  // 1.0.30: проверяем готовые байты до скачивания. Аварийный
+  // экспорт не запрещаем, но честно сообщаем результат: отметку
+  // «копия сделана» ставит вызывающий только при verified.
+  const check = await verifyBackupBytes(archive)
   downloadBlob(
     new Blob([archive.slice().buffer], { type: "application/zip" }),
     "Muninn-" + dateName() + ".muninn.zip"
   )
+  return { bytes: archive.byteLength, verified: check.ok,
+    oversize: check.oversize, reason: check.reason }
 }
 
 /**
