@@ -164,6 +164,22 @@ export function useMaintenance({
       }
     }
     const current = sessionRef.current
+    // 1.0.21: новую recovery-фразу показываем и подтверждаем ДО
+    // публикации. Если сеть пропадёт в момент записи, фраза уже
+    // у владельца, а не потеряна вместе с ответом сервера.
+    const confirmRecoverySaved = async (recovery?: string) => {
+      if (!recovery) return
+      const saved = await confirmDialog({
+        title: "Сохраните новый ключ восстановления",
+        message: recovery + "\n\nЗапишите фразу в надёжном месте " +
+          "прямо сейчас. После смены старая фраза перестанет " +
+          "работать, а эту мы больше не покажем.",
+        confirmLabel: "Сохранил, продолжить",
+        cancelLabel: "Отмена",
+        danger: true
+      })
+      if (!saved) throw new Error("Смена отменена: ключ восстановления не сохранён.")
+    }
     if (fullKeyRotation && current.v2?.damaged?.length) {
       throw new Error("Есть повреждённые заметки: смена ключа потеряла бы их.")
     }
@@ -174,6 +190,7 @@ export function useMaintenance({
         nextPass,
         rotateRecovery
       )
+      await confirmRecoverySaved(recovery)
       let sealed: typeof nextEnvelope
       let headerDigest: string
       try {
@@ -258,6 +275,7 @@ export function useMaintenance({
       // переоборачиваем под новый, иначе виджет и inbox молча умрут.
       // При отзыве сами ключи меняются (1.0.15): виджет отключается,
       // пара inbox новая, подключённые клиенты настраиваются заново.
+      await confirmRecoverySaved(recovery)
       const rewrappedVault = await rotateVaultKeys(
         current.key, rotated.key, strippedVault, revokeAccess)
       let persisted: Awaited<ReturnType<typeof persistV2>>

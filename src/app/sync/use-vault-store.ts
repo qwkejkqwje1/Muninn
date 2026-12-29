@@ -133,7 +133,16 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     return result
   }
 
-  const clearQueue = (vaultId: string) => serial(() => clearPending(vaultId))
+  const clearQueue = (vaultId: string) => {
+    // 1.0.21: непрочитанную старую очередь не стирает и первая
+    // успешная отправка: она остаётся на устройстве до разбора.
+    if (queueRestoreFailedRef.current) {
+      return Promise.reject(new Error(
+        "Офлайн-очередь не прочиталась при запуске и сохранена " +
+        "на устройстве. Перезапустите приложение и проверьте заметки."))
+    }
+    return serial(() => clearPending(vaultId))
+  }
 
   function beginHold() {
     const hold = createHold(true)

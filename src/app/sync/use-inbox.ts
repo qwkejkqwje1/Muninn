@@ -203,7 +203,7 @@ export function useInbox({
         // значит сохранена. Пока есть несохранённое, дубли не
         // подтверждаем: сначала повторяем сохранение текущего
         // состояния и ждём durable.
-        if (unsavedRef?.current && handled.length) {
+        if (unsavedRef?.current) {
           const retry = commit(v => ({ ...v }))
           if (!(await retry.durable)) return 0
         }

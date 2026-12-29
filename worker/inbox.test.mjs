@@ -222,7 +222,7 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     ["GET", "/api/v1/mirror/registry"], ["GET", "/api/v1/mirror/list"],
     ["POST", "/api/v1/signal/ticket"], ["POST", "/api/v1/publish"],
     ["POST", "/api/v1/rekey"], ["POST", "/api/v1/cleanup"],
-    ["GET", "/api/v1/storage"],
+    ["GET", "/api/v1/storage"], ["GET", "/api/v1/access"],
     // 1.0 внешний контур: управление только полным доступом.
     ["POST", "/api/v1/public"], ["GET", "/api/v1/public"],
     ["DELETE", "/api/v1/public/AbCdEfGhIjKlMnOpQrStUv"],
