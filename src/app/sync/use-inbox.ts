@@ -5,6 +5,7 @@ import {
   issueWidgetToken, revokeWidgetToken, fetchInbox, ackInbox,
   type InboxItem, type StuckInboxItem
 } from "../../core/cloud-client"
+import { toImage } from "../../core/clip-image"
 import { base64 } from "../../core/crypto"
 import { logDiag } from "../../core/diag-log"
 import { SEALED_PREFIX, unsealInboxPayload, generateInboxKeyPair } from "../../core/inbox-crypto"
@@ -151,6 +152,8 @@ export function useInbox({
         let itemFolder = item.folder
         let tags = item.tags
         let mode = item.mode
+        let clip = false
+        let image = ""
 
         if (
           body.startsWith(SEALED_PREFIX) &&
@@ -167,6 +170,8 @@ export function useInbox({
             itemFolder = opened.folder ?? itemFolder
             tags = opened.tags ?? tags
             mode = opened.kind ?? mode
+            clip = opened.clip === true
+            image = opened.image ?? ""
           } catch {
             // Не расшифровалось: оставляем в ящике, не подтверждаем.
             stuck.push(stuckOf(item, "undecryptable"))
@@ -175,7 +180,8 @@ export function useInbox({
         }
 
         const raw = body || title
-        const capture = buildCapture(
+        // Вырезку не разбираем как быстрый ввод: даты и @ остаются в тексте.
+        const capture = clip ? null : buildCapture(
           mode,
           raw,
           new Date(item.createdAt || Date.now()),
@@ -195,6 +201,10 @@ export function useInbox({
         if (item.createdAt > 0) {
           n.created = item.createdAt
           n.updated = item.createdAt
+        }
+        if (image) {
+          try { n.images = [await toImage(image)] }
+          catch { n.body = (n.body + "\n\n(картинку прочитать не удалось)").trim() }
         }
         addedNotes.push(n)
       }

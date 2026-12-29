@@ -22,6 +22,7 @@ import {
 import {
   ackInboxItems, addInboxItem, listInboxItems, widgetTasks, widgetToken
 } from "./inbox-widget.js"
+import { clipperTargets } from "./clipper.js"
 import {
   approvePairing, cancelPairing, claimPairing, createPairing,
   pairingResult, pairingStatus
@@ -1636,8 +1637,12 @@ async function api(
 
   // Расширению браузера открыты только приём во входящие и фид задач,
   // и только с токеном виджета.
-  const extension =
+  const clipper =
     (origin?.startsWith("chrome-extension://") ?? false) &&
+    (request.headers.get("Authorization") ?? "").startsWith("Bearer mwt_") &&
+    ((url.pathname === "/api/v1/inbox" && request.method === "POST") ||
+     (url.pathname === "/api/v1/clipper/targets" && request.method === "GET"))
+  const extension = clipper || (origin?.startsWith("chrome-extension://") ?? false) &&
     (request.headers.get("Authorization") ?? "").startsWith("Bearer mwt_") &&
     ((url.pathname === "/api/v1/inbox" && request.method === "POST") ||
      (url.pathname === "/api/v1/widget/tasks" && request.method === "GET"))
@@ -1701,6 +1706,8 @@ async function api(
   }
 
   const limitedAllowed =
+    (access.scope === "inbox" &&
+      url.pathname === "/api/v1/clipper/targets" && request.method === "GET") ||
     (url.pathname === "/api/v1/inbox" && request.method === "POST") ||
     (access.scope === "widget" &&
       url.pathname === "/api/v1/widget/tasks" &&
@@ -1709,6 +1716,10 @@ async function api(
     return failure(403, "SCOPE_DENIED", "Этому доступу действие запрещено.")
   }
 
+  if (url.pathname === "/api/v1/clipper/targets" &&
+      (request.method === "GET" || request.method === "PUT")) {
+    return clipperTargets(request, env)
+  }
   if (
     url.pathname === "/api/v1/widget/token" &&
     (request.method === "POST" || request.method === "DELETE")

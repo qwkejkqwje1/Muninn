@@ -26,6 +26,8 @@ export interface SealedInboxData {
   folder?: string
   tags?: string[]
   kind?: "note" | "task"
+  clip?: boolean
+  image?: string
 }
 
 function spkiToPem(spki: ArrayBuffer): string {

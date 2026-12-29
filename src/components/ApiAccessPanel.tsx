@@ -45,6 +45,21 @@ export default function ApiAccessPanel({
       ? window.location.origin + "/api/v1/inbox"
       : "https://<ваш-домен>/api/v1/inbox"
 
+  // Строка подключения: адрес, токен «только добавление» и открытый ключ.
+  async function connectClipper() {
+    setStatus("")
+    try {
+      const publicKey = inboxPublicPem ?? await onEnableSealedInbox()
+      const { token } = await issueApiKey("Расширение Chrome")
+      const config = JSON.stringify({ url: location.origin, token, publicKey })
+      setToken(config)
+      await navigator.clipboard.writeText(config)
+      setStatus("Строка подключения скопирована. Вставьте её в расширение.")
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Не удалось подключить расширение.")
+    }
+  }
+
   async function createKey(e: React.FormEvent) {
     e.preventDefault()
     const clean = name.trim()
@@ -263,6 +278,8 @@ export default function ApiAccessPanel({
           до отправки, открытый текст сервер отклоняет.
         </p>
         <div className="row wrap" style={{ gap: 8 }}>
+          <button type="button" className="outlined" disabled={disabled || sealBusy}
+            onClick={connectClipper}>Подключить расширение Chrome</button>
           <button
             type="button"
             className="outlined"

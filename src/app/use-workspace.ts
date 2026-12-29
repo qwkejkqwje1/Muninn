@@ -12,6 +12,7 @@ import { useVaultStore } from "./sync/use-vault-store"
 import { useAppShortcuts } from "./use-app-shortcuts"
 import { useCardRenderer } from "./use-card-renderer"
 import { useEditorTabs } from "./use-editor-tabs"
+import { useExtensionClip } from "./use-extension-clip"
 import { useFilters } from "./use-filters"
 import { useLayout } from "./use-layout"
 import { useLeaveGuard } from "./use-leave-guard"
@@ -54,6 +55,7 @@ export function useWorkspace(
   const maintenance = useMaintenance({ ...store, ...tabs, trusted })
   const capture = useQuickCapture({ ...store, ...toasts, ...nav, ...tabs })
   const inbox = useInbox({ ...store, ...toasts })
+  useExtensionClip(store)
   const parts = {
     ...prefs, ...layoutState, ...store, ...toasts, ...nav, ...filters, ...index,
     ...tabs, ...tasks, ...actions, ...maintenance, ...capture, ...inbox

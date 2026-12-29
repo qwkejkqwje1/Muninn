@@ -12,7 +12,7 @@ import { BASE64_PATTERN, UUID_PATTERN, failure, json } from "./shared.js"
 const INBOX_MAX_ITEMS = 200
 // Лимиты в байтах UTF-8. Команда виджета может нести сжатую
 // картинку, поэтому её предел выше предела вырезки.
-const INBOX_MAX_SEALED_BYTES = 64_000
+const INBOX_MAX_SEALED_BYTES = 900_000
 const INBOX_MAX_WIDGET_BYTES = 900_000
 const INBOX_MAX_REQUEST_BYTES = 1_000_000
 // D1 принимает не больше 100 параметров в запросе.

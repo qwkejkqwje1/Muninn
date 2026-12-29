@@ -1100,3 +1100,9 @@ export async function getPairingResult(
 ): Promise<{ status: string; expiresAt?: number; payload?: string }> {
   return pairingPublic("/api/v1/pairing/result", { id, claimSecret })
 }
+
+export async function putClipperTargets(payload: string): Promise<void> {
+  await request<{ ok: boolean }>("/api/v1/clipper/targets", {
+    method: "PUT", headers: { "Content-Type": "text/plain" }, body: payload
+  })
+}

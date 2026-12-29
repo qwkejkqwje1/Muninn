@@ -33,6 +33,13 @@ function db() {
           if (sql.includes("COUNT(*) AS cnt FROM inbox_items")) {
             return { cnt: inbox.size }
           }
+          if (sql.includes("COUNT(*) AS n FROM inbox_items")) {
+            return { n: inbox.size }
+          }
+          if (sql.includes("FROM clipper_targets")) {
+            return globalThis.__clipperPayload
+              ? { payload: globalThis.__clipperPayload } : null
+          }
           return null
         },
         async all() {
@@ -53,6 +60,8 @@ function db() {
             for (const [k, v] of tokens) if (v.device_id === args[0]) tokens.delete(k)
           } else if (sql.startsWith("INSERT INTO devices")) {
             devices.set(args[0], { id: args[0], name: args[1], created: args[2], last_seen: args[3] })
+          } else if (sql.startsWith("INSERT INTO clipper_targets")) {
+            globalThis.__clipperPayload = args[0]
           } else if (sql.startsWith("INSERT INTO inbox_items")) {
             const [id, device_id, kind, body, created_at, max] = args
             if (inbox.size >= max) return { meta: { changes: 0 } }
@@ -185,9 +194,31 @@ describe("Лимиты и запросы inbox (0.2)", () => {
     expect(inbox.size).toBe(200)
   })
 
+  it("клиппер: список папок читает inbox-токен, пишет только полный доступ", async () => {
+    globalThis.__clipperPayload = undefined
+    const put = await call("/api/v1/clipper/targets", {
+      method: "PUT", body: "iv:cipher"
+    })
+    expect(put.status).toBe(200)
+    const issuedRes = await call("/api/v1/devices/trust", {
+      method: "POST",
+      body: JSON.stringify({ id: DEVICE, name: "Расширение Chrome", scope: "inbox" })
+    })
+    const { token: apiKey } = await issuedRes.json()
+    const get = await call("/api/v1/clipper/targets", { method: "GET" }, apiKey)
+    expect(get.status).toBe(200)
+    const data = await get.json()
+    expect(data.payload).toBe("iv:cipher")
+    expect(data.pending).toBe(0)
+    const putDenied = await call("/api/v1/clipper/targets", {
+      method: "PUT", body: "x:y"
+    }, apiKey)
+    expect(putDenied.status).toBe(403)
+  })
+
   it("предел считается в байтах, а не в символах", async () => {
-    // 40 000 символов кириллицы — это 80 000 байт.
-    const res = await post({ body: "MUNINN-SEALED-V1:" + "я".repeat(40_000) })
+    // 460 000 символов кириллицы — это 920 000 байт.
+    const res = await post({ body: "MUNINN-SEALED-V1:" + "я".repeat(460_000) })
     expect(res.status).toBe(413)
   })
 
@@ -223,7 +254,7 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     ["GET", "/api/v1/mirror/registry"], ["GET", "/api/v1/mirror/list"],
     ["POST", "/api/v1/signal/ticket"], ["POST", "/api/v1/publish"],
     ["POST", "/api/v1/rekey"], ["POST", "/api/v1/cleanup"],
-    ["GET", "/api/v1/storage"], ["GET", "/api/v1/access"],
+    ["GET", "/api/v1/storage"], ["PUT", "/api/v1/clipper/targets"], ["GET", "/api/v1/access"],
     // 1.0 внешний контур: управление только полным доступом.
     ["POST", "/api/v1/public"], ["GET", "/api/v1/public"],
     ["DELETE", "/api/v1/public/AbCdEfGhIjKlMnOpQrStUv"],
