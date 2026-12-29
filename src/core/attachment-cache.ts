@@ -4,6 +4,7 @@ import { base64, type Session } from "./crypto"
 import type { FileAttachment, ImageData, Vault } from "./models"
 import { createThumbnailSafe } from "./thumbnails"
 import { decryptObject } from "./vault-v2"
+import { decryptCachedBlob } from "./object-cache"
 
 // Полные вложения живут только в этом кэше (и в открытых заметках),
 // а не во всём хранилище: openV2 их не скачивает.
@@ -64,12 +65,9 @@ export async function loadAttachment(
   const full = await cache.load(
     objectId,
     async () => {
-      const bytes = await decryptObject(
-        session.key,
-        objectId,
-        "attachment",
-        await getObject(objectId)
-      )
+      const bytes = await decryptCachedBlob(objectId,
+        () => getObject(objectId),
+        raw => decryptObject(session.key, objectId, "attachment", raw))
       const image: ImageData = {
         ...ref,
         data: base64(bytes),
@@ -111,12 +109,10 @@ export async function loadFileAttachment(
   if (!file.objectId) {
     throw new Error("Нет ссылки на зашифрованный файл.")
   }
-  const bytes = await decryptObject(
-    session.key,
-    file.objectId,
-    "attachment",
-    await getObject(file.objectId)
-  )
+  const objectId = file.objectId
+  const bytes = await decryptCachedBlob(objectId,
+    () => getObject(objectId),
+    raw => decryptObject(session.key, objectId, "attachment", raw))
   return new Blob([bytes.slice().buffer], {
     type: file.type || "application/octet-stream"
   })

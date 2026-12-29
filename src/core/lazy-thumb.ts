@@ -4,6 +4,7 @@ import { getObject } from "./cloud-client"
 import { base64 } from "./crypto"
 import type { ImageData } from "./models"
 import { decryptObject } from "./vault-v2"
+import { decryptCachedBlob } from "./object-cache"
 
 let key: CryptoKey | null = null
 
@@ -49,8 +50,9 @@ export async function loadThumb(image: ImageData): Promise<void> {
     return
   }
   try {
-    image.thumb = base64(await decryptObject(
-      key, id, "attachment", await getObject(id)))
+    image.thumb = base64(await decryptCachedBlob(id,
+      () => getObject(id),
+      raw => decryptObject(key!, id, "attachment", raw)))
     rememberThumb(id, image.thumb)
   } catch {
     // остаётся плейсхолдер
@@ -74,8 +76,9 @@ export function useLazyThumb(image: ImageData) {
     const load = async () => {
       try {
         if (!key) return
-        image.thumb = base64(await decryptObject(
-          key, id, "attachment", await getObject(id)))
+        image.thumb = base64(await decryptCachedBlob(id,
+          () => getObject(id),
+          raw => decryptObject(key!, id, "attachment", raw)))
         rememberThumb(id, image.thumb)
         if (alive) redraw(n => n + 1)
       } catch {

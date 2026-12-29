@@ -6,6 +6,7 @@
 // и добавляет все их ссылки в живой набор; не удалось прочитать
 // точку — чистка не запускается (fail closed), а не удаляет вслепую.
 import { getObject, listObjects, requestRestorePoints } from "./cloud-client"
+import { decryptCachedBlob } from "./object-cache"
 import { historyObjectIds } from "./history"
 import {
   checkManifest, chunkedRootSchema, manifestPartSchema, manifestSchema
@@ -94,7 +95,8 @@ async function readManifest(
   key: CryptoKey, manifestId: string
 ): Promise<{ manifest: Manifest; chunks: string[] }> {
   const read = async (id: string) => decodeManifestBytes(
-    await decryptObject(key, id, "manifest", await getObject(id)))
+    await decryptCachedBlob(id, () => getObject(id),
+      raw => decryptObject(key, id, "manifest", raw)))
   const root = await read(manifestId)
   let chunks: string[] = []
   let joined: unknown = root

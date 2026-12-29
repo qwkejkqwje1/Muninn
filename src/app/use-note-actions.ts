@@ -109,8 +109,11 @@ export function useNoteActions({
 
   async function putNow(n: Note) {
     if (removedIdsRef.current.has(n.id)) {
-      setError("Заметка удалена навсегда: эта правка не сохранена.")
-      return
+      // Отклоняем, а не резолвимся: редактор по ошибке покажет
+      // «Ошибка сохранения», а не «Сохранено» рядом с баннером.
+      const message = "Заметка удалена навсегда: эта правка не сохранена."
+      setError(message)
+      throw new Error(message)
     }
     const { stored, synced } = commit(v => {
       const notes = applyDraft(v.notes, n)
@@ -124,8 +127,11 @@ export function useNoteActions({
   // Переименование и обновление [[ссылок]] одним атомарным изменением.
   async function renameNow(n: Note, renamed: { id: string; body: string }[]) {
     if (removedIdsRef.current.has(n.id)) {
-      setError("Заметка удалена навсегда: эта правка не сохранена.")
-      return
+      // Отклоняем, а не резолвимся: редактор по ошибке покажет
+      // «Ошибка сохранения», а не «Сохранено» рядом с баннером.
+      const message = "Заметка удалена навсегда: эта правка не сохранена."
+      setError(message)
+      throw new Error(message)
     }
     const bodies = new Map(renamed.map(item => [item.id, item.body]))
     const { stored, synced } = commit(v => ({

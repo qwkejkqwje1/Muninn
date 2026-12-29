@@ -1,24 +1,41 @@
 import { useState } from "react"
 import { Copy, Check, KeyRound, RefreshCw } from "lucide-react"
-import { issueApiKey } from "../core/cloud-client"
+import {
+  issueApiKey, type StuckInboxItem
+} from "../core/cloud-client"
+import { confirmDialog } from "./ConfirmDialog"
 
 interface ApiAccessPanelProps {
   disabled: boolean
   onPullNow: () => Promise<number>
   inboxPublicPem?: string
   onEnableSealedInbox: () => Promise<string>
+  // Нерасшифрованные записи очереди входящих (шифротекст):
+  // счётчик, скачивание и удаление — см. use-inbox.
+  inboxStuck?: StuckInboxItem[]
+  onDeleteStuckInbox?: () => Promise<number>
+}
+
+const STUCK_REASONS: Record<StuckInboxItem["reason"], string> = {
+  "no-key": "нет ключа E2EE Inbox на этом устройстве",
+  "undecryptable": "не расшифровывается текущим ключом Inbox",
+  "widget-no-key": "команда виджета, а виджет не подключён",
+  "widget-undecryptable": "команда виджета не расшифровывается"
 }
 
 export default function ApiAccessPanel({
   disabled,
   onPullNow,
   inboxPublicPem,
-  onEnableSealedInbox
+  onEnableSealedInbox,
+  inboxStuck = [],
+  onDeleteStuckInbox
 }: ApiAccessPanelProps) {
   const [name, setName] = useState("")
   const [busy, setBusy] = useState(false)
   const [pullBusy, setPullBusy] = useState(false)
   const [sealBusy, setSealBusy] = useState(false)
+  const [stuckBusy, setStuckBusy] = useState(false)
   const [token, setToken] = useState("")
   const [copied, setCopied] = useState(false)
   const [status, setStatus] = useState("")
@@ -69,7 +86,7 @@ export default function ApiAccessPanel({
       setStatus(
         count > 0
           ? `Загружено и зашифровано записей из API: ${count}.`
-          : "Во входящем API сейчас нет новых записей."
+          : "Новых записей для импорта во входящем API нет."
       )
     } catch (err) {
       setStatus(
@@ -77,6 +94,52 @@ export default function ApiAccessPanel({
       )
     } finally {
       setPullBusy(false)
+    }
+  }
+
+  function downloadStuck() {
+    const payload = JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      note: "Нерасшифрованные записи очереди входящих Muninn " +
+        "(шифротекст как на сервере).",
+      items: inboxStuck
+    }, null, 2)
+    const url = URL.createObjectURL(
+      new Blob([payload], { type: "application/json" }))
+    const a = document.createElement("a")
+    a.href = url
+    a.download = "muninn-inbox-undecryptable.json"
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  async function deleteStuck() {
+    if (!onDeleteStuckInbox || !inboxStuck.length) return
+    const ok = await confirmDialog({
+      title: "Удалить нерасшифрованные записи?",
+      message:
+        "С сервера будут удалены записи очереди входящих, " +
+        "которые это устройство не смогло расшифровать: " +
+        inboxStuck.length + ". Восстановить их после удаления " +
+        "нельзя. Если ключ мог прийти с другого устройства " +
+        "позже, сначала синхронизируйтесь и нажмите " +
+        "«Проверить входящие». Скачать копии можно кнопкой рядом.",
+      confirmLabel: "Удалить записи",
+      danger: true
+    })
+    if (!ok) return
+    setStuckBusy(true)
+    setStatus("")
+    try {
+      const deleted = await onDeleteStuckInbox()
+      setStatus("Удалено нерасшифрованных записей: " + deleted + ".")
+    } catch (err) {
+      setStatus(err instanceof Error
+        ? err.message : "Не удалось удалить записи.")
+    } finally {
+      setStuckBusy(false)
     }
   }
 
@@ -138,6 +201,49 @@ export default function ApiAccessPanel({
       )}
 
       {status && <p className="muted">{status}</p>}
+
+      {inboxStuck.length > 0 && (
+        <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+          <strong>
+            Нерасшифрованные записи входящих: {inboxStuck.length}
+          </strong>
+          <p className="muted">
+            Эти записи лежат в серверной очереди и не импортируются:
+            {" "}{[...new Set(inboxStuck.map(
+              item => STUCK_REASONS[item.reason]))].join("; ")}.
+            Очередь вмещает 200 записей: когда она заполнится,
+            новые записи будут отклоняться (INBOX_FULL). Скачайте
+            записи как есть (шифротекст) или удалите их, если ключ
+            для них уже не появится.
+          </p>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <button type="button" className="outlined"
+              onClick={downloadStuck}>
+              Скачать записи (JSON)
+            </button>
+            {onDeleteStuckInbox && (
+              <button type="button" className="outlined"
+                disabled={disabled || stuckBusy}
+                onClick={() => void deleteStuck()}>
+                {stuckBusy ? "Удаление…" : "Удалить с сервера"}
+              </button>
+            )}
+          </div>
+          <ul className="muted">
+            {inboxStuck.slice(0, 10).map(item => (
+              <li key={item.id}>
+                {item.createdAt
+                  ? new Date(item.createdAt).toLocaleString("ru-RU")
+                  : "без даты"}
+                {" · "}{STUCK_REASONS[item.reason]}
+              </li>
+            ))}
+            {inboxStuck.length > 10 && (
+              <li>…и ещё {inboxStuck.length - 10}</li>
+            )}
+          </ul>
+        </div>
+      )}
 
       <details className="import-details">
         <summary>Как отправить запись</summary>

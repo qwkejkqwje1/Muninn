@@ -4,7 +4,13 @@ import { describe, expect, it, vi } from "vitest"
 // не сохранена (unsaved). Дубликат на следующем опросе нельзя
 // ack-нуть, пока повторное сохранение не станет durable.
 
-vi.mock("react", () => ({ useRef: (current: unknown) => ({ current }) }))
+vi.mock("react", () => ({
+  useRef: (current: unknown) => ({ current }),
+  useState: (init: unknown) => [
+    typeof init === "function" ? (init as () => unknown)() : init,
+    () => {}
+  ]
+}))
 
 const ack = vi.hoisted(() => vi.fn(async (_ids: string[]) => {}))
 vi.mock("../../core/cloud-client", () => ({

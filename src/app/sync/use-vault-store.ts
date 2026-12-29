@@ -15,7 +15,9 @@ import {
 } from "../../core/merge"
 import { mergeMeta } from "../../core/merge-meta"
 import type { Vault, Note } from "../../core/models"
-import { savePendingDelta, clearPending } from "../../core/queue"
+import {
+  savePendingDelta, clearPending, quarantinePending
+} from "../../core/queue"
 import { backgroundPaused } from "../../core/quota"
 import { reconcile } from "../../core/reconcile"
 import { markTasks } from "../../core/tasks"
@@ -78,9 +80,12 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   const holdRef = useRef<ReturnType<typeof createHold> | null>(initialHold)
   // Правка есть только в памяти: на диск не легла и не отправлена.
   const unsavedRef = useRef(false)
-  // 1.0.19 (F): офлайн-очередь не прочиталась при запуске.
-  // Пока флаг стоит, queueSnapshot не перезаписывает старую
-  // очередь новой: неотправленные правки не теряются молча.
+  // 1.0.19 (F): офлайн-очередь не прочиталась при запуске и её
+  // не удалось увести в карантин. Пока флаг стоит, queueSnapshot
+  // не перезаписывает старую очередь новой: неотправленные
+  // правки не теряются молча. Но флаг не вечный: каждая запись
+  // сначала повторяет карантин (сбой мог быть временным), и при
+  // успехе новые правки снова пишутся на диск без перезапуска.
   const queueRestoreFailedRef = useRef(false)
   function markQueueRestoreFailed() {
     queueRestoreFailedRef.current = true
@@ -133,15 +138,23 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     return result
   }
 
+  // Повторить карантин непрочитанной очереди. Успех снимает
+  // блокировку записи: старые байты сохранены в карантине,
+  // новая очередь пишется рядом. Неудача честно пробрасывается:
+  // перезаписывать непрочитанную очередь нельзя.
+  async function ensureQueueWritable(vaultId: string): Promise<void> {
+    if (!queueRestoreFailedRef.current) return
+    await quarantinePending(vaultId)
+    queueRestoreFailedRef.current = false
+  }
+
   const clearQueue = (vaultId: string) => {
     // 1.0.21: непрочитанную старую очередь не стирает и первая
-    // успешная отправка: она остаётся на устройстве до разбора.
-    if (queueRestoreFailedRef.current) {
-      return Promise.reject(new Error(
-        "Офлайн-очередь не прочиталась при запуске и сохранена " +
-        "на устройстве. Перезапустите приложение и проверьте заметки."))
-    }
-    return serial(() => clearPending(vaultId))
+    // успешная отправка: она уводится в карантин, а не удаляется.
+    return serial(async () => {
+      await ensureQueueWritable(vaultId)
+      await clearPending(vaultId)
+    })
   }
 
   function beginHold() {
@@ -356,16 +369,11 @@ export function useVaultStore(initial: Session, trusted: boolean) {
   // всего хранилища: buildDelta внутри savePendingDelta заодно
   // считает изменённые заметки для индикатора синхронизации.
   function queueSnapshot(localVault: Vault) {
-    if (queueRestoreFailedRef.current) {
-      return Promise.reject(new Error(
-        "Офлайн-очередь не прочиталась при запуске и не " +
-        "перезаписывается. Перезапустите приложение; если ошибка " +
-        "повторится, проверьте заметки вручную."))
-    }
     pendingRef.current = true
     return serial(async () => {
       const current = sessionRef.current
       if (!current.v2) return
+      await ensureQueueWritable(current.vault.id)
       const delta = await savePendingDelta(current.key, {
         vault: localVault,
         base: current.v2,
@@ -661,6 +669,21 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     await commit(transform).synced
   }
 
+  // Как change, но честно падает, если правка не легла ни на
+  // устройство, ни в облако. synced ошибку записи глотает (баннер,
+  // но resolve), поэтому импорт по change писал «Импорт завершён»
+  // даже когда ничего не сохранилось. durable=true — очередь на
+  // устройстве или успешная отправка в облако.
+  async function changeDurable(
+    transform: (v: Vault) => Vault
+  ) {
+    if (!(await commit(transform).durable)) {
+      throw new Error(
+        "Не удалось сохранить ни на устройстве, ни в облаке. " +
+        "Проверьте свободное место и соединение.")
+    }
+  }
+
   // Решение принимается по снимку, а применяется к тому, что есть
   // сейчас: заново читаем облако и сливаем с текущим хранилищем.
   async function applyConflicts() {
@@ -755,8 +778,11 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     // устройства) заметку stale-снимок не воскрешает вставкой.
     if (removedIdsRef.current.has(n.id) &&
         !sessionRef.current.vault.notes.some(x => x.id === n.id)) {
-      setError("Заметка удалена навсегда: эта правка не сохранена.")
-      return
+      // Отклоняем, а не резолвимся: вызывающий не должен показать
+      // успех («Сохранено»/тост) рядом с этой ошибкой.
+      const message = "Заметка удалена навсегда: эта правка не сохранена."
+      setError(message)
+      throw new Error(message)
     }
     await change(v => ({
       ...v,
@@ -801,6 +827,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     registerThisDevice,
     withWriting,
     change,
+    changeDurable,
     commit,
     removedIdsRef,
     applyConflicts,

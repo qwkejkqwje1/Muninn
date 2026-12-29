@@ -9,6 +9,34 @@ export function imageFiles(list: FileList | null | undefined): File[] {
   return [...(list ?? [])].filter(file => file.type.startsWith("image/"))
 }
 
+export function splitFiles(files: File[]): {
+  images: File[]
+  rest: File[]
+} {
+  return {
+    images: files.filter(file => file.type.startsWith("image/")),
+    rest: files.filter(file => !file.type.startsWith("image/"))
+  }
+}
+
+// Куда девать брошенные в открытый редактор файлы: не-картинки —
+// во вложения, картинки в тексте — в позицию бросания (это делает
+// сам текстовый редактор), картинки вне текста — в позицию курсора.
+export function editorDropRoute(files: File[], inText: boolean): {
+  images: File[]
+  rest: File[]
+  imagesAt: "drop-position" | "cursor" | "none"
+} {
+  const { images, rest } = splitFiles(files)
+  return {
+    images,
+    rest,
+    imagesAt: !images.length
+      ? "none"
+      : inText ? "drop-position" : "cursor"
+  }
+}
+
 // onFiles возвращает false, если не берёт события на себя (например,
 // открыта заметка и картинку примет редактор): тогда событие остаётся
 // для следующего обработчика. Любое другое значение — принято.
@@ -36,8 +64,13 @@ export function installImagePaste(
     // заметка из файла.
     const types = event.dataTransfer?.types ?? []
     if (types.some(t => t.startsWith("application/x-muninn-"))) return
+    const all = [...(event.dataTransfer?.files ?? [])]
     const files = imageFiles(event.dataTransfer?.files)
     if (!files.length) return
+    // Смешанный набор (картинка+PDF) не забираем: иначе событие
+    // поглотится здесь и не-картинки молча пропадут. Весь набор
+    // примет installFileDrop и разложит по видам файлов сам.
+    if (files.length !== all.length) return
     if (onFiles(files) === false) return
     event.preventDefault()
   }

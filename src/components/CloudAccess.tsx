@@ -20,6 +20,7 @@ import {
 import { clearTrust, loadTrust } from "../core/trust"
 import PairingJoin from "./PairingJoin"
 import { clearFastSnapshot, loadFastSnapshot } from "../core/fast-cache"
+import { clearPublicLinks } from "../core/external"
 
 interface Props {
   children: ReactNode
@@ -66,6 +67,7 @@ export default function CloudAccess({
             ) {
               await clearTrust()
               await clearFastSnapshot()
+              clearPublicLinks()
               location.reload()
               return
             }
@@ -87,6 +89,7 @@ export default function CloudAccess({
             // Устройство отозвано или токен истёк.
             await clearTrust()
             await clearFastSnapshot()
+            clearPublicLinks()
           } else if (active) {
             setError(
               "Нет связи с сервером. Доверенное устройство войдёт " +

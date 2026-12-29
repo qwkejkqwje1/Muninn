@@ -173,6 +173,21 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         value={props.value}
         spellCheck={false}
         onChange={e => props.onChange(e.target.value)}
+        onDrop={e => {
+          // Резервный редактор: картинка встаёт в текст в позицию
+          // курсора, как в CodeMirror, а не открывается браузером.
+          const files = [...e.dataTransfer.files]
+            .filter(f => f.type.startsWith("image/"))
+          if (!files.length || !propsRef.current.onImageFiles) return
+          e.preventDefault()
+          e.stopPropagation()
+          void propsRef.current.onImageFiles(files).then(snippets => {
+            if (snippets.length) {
+              propsRef.current.handleRef.current
+                ?.insertText(snippets.join("\n\n"))
+            }
+          })
+        }}
       />
       <div ref={hostRef} hidden={status !== "ready"} />
     </div>

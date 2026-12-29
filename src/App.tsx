@@ -1,4 +1,5 @@
 import { clearLinkPreviews } from "./core/link-preview"
+import { clearPublicLinks } from "./core/external"
 import { useState, useEffect } from "react"
 import { deferred } from "./components/lazy"
 import Unlock from "./components/Unlock"
@@ -97,6 +98,7 @@ export default function App() {
         ) {
           await clearTrust()
           await clearFastSnapshot()
+          clearPublicLinks()
         }
       }
     })()
@@ -137,6 +139,9 @@ export default function App() {
       setExisting(null)
       setExistingDigest(null)
       disconnectCloud()
+      // Реестр публичных ссылок содержит ключи расшифровки открытым
+      // текстом: при отзыве устройства он не должен переживать сессию.
+      clearPublicLinks()
       void Promise.allSettled([
         clearTrust(), clearFastSnapshot(),
         clearObjectCache(), clearLinkPreviews()
@@ -196,6 +201,8 @@ export default function App() {
         await clearFastSnapshot()
         await clearObjectCache()
         await clearLinkPreviews()
+        // Ключи публичных ссылок в localStorage не переживают блокировку.
+        clearPublicLinks()
         document.documentElement.style.visibility = "hidden"
         location.reload()
       }}

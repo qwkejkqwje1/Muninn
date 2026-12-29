@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest"
 
-vi.mock("react", () => ({ useRef: (current: unknown) => ({ current }) }))
+vi.mock("react", () => ({
+  useRef: (current: unknown) => ({ current }),
+  useState: (init: unknown) => [
+    typeof init === "function" ? (init as () => unknown)() : init,
+    () => {}
+  ]
+}))
 const ack = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock("../../core/cloud-client", () => ({
   fetchInbox: async () => [{

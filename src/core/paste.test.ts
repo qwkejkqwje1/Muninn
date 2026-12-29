@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { imageFiles, installImagePaste } from "./paste"
+import {
+  editorDropRoute, imageFiles, installFileDrop, installImagePaste
+} from "./paste"
 
 const png = () => new File([new Uint8Array([1])], "a.png", { type: "image/png" })
 const txt = () => new File(["x"], "a.txt", { type: "text/plain" })
@@ -55,9 +57,50 @@ describe("вставка картинок на уровне страницы", (
   it("перетаскивание картинки на страницу", () => {
     const onFiles = vi.fn()
     cleanup = installImagePaste(onFiles)
-    const event = dropEvent([png(), txt()])
+    const event = dropEvent([png()])
     document.body.dispatchEvent(event)
     expect(onFiles.mock.calls[0][0].map((f: File) => f.name)).toEqual(["a.png"])
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it("смешанный набор картинка+PDF не поглощается обработчиком картинок", () => {
+    const onImages = vi.fn()
+    const onAll = vi.fn()
+    const stopImages = installImagePaste(onImages)
+    const stopAll = installFileDrop(onAll)
+    const pdf = new File(["x"], "a.pdf", { type: "application/pdf" })
+    const event = dropEvent([png(), pdf])
+    document.body.dispatchEvent(event)
+    // Главный экран: весь набор уходит общему обработчику файлов,
+    // PDF не теряется за картинкой.
+    expect(onImages).not.toHaveBeenCalled()
+    expect(onAll).toHaveBeenCalledTimes(1)
+    expect(onAll.mock.calls[0][0].map((f: File) => f.name))
+      .toEqual(["a.png", "a.pdf"])
+    expect(event.defaultPrevented).toBe(true)
+    stopImages(); stopAll()
+  })
+
+  it("чистый PDF на главном экране берёт обработчик файлов", () => {
+    const onImages = vi.fn()
+    const onAll = vi.fn()
+    const stopImages = installImagePaste(onImages)
+    const stopAll = installFileDrop(onAll)
+    const pdf = new File(["x"], "a.pdf", { type: "application/pdf" })
+    document.body.dispatchEvent(dropEvent([pdf]))
+    expect(onImages).not.toHaveBeenCalled()
+    expect(onAll.mock.calls[0][0].map((f: File) => f.name)).toEqual(["a.pdf"])
+    stopImages(); stopAll()
+  })
+
+  it("маршрут броска в редактор: текст, мимо текста, только файлы", () => {
+    const pdf = new File(["x"], "a.pdf", { type: "application/pdf" })
+    expect(editorDropRoute([png(), pdf], true).imagesAt)
+      .toBe("drop-position")
+    expect(editorDropRoute([png(), pdf], true).rest).toEqual([pdf])
+    expect(editorDropRoute([png(), pdf], false).imagesAt).toBe("cursor")
+    expect(editorDropRoute([pdf], true).imagesAt).toBe("none")
+    expect(editorDropRoute([png()], false).images).toHaveLength(1)
   })
 
   it("внутренний drag карточки с картинкой не создаёт заметку из файла", () => {

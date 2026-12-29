@@ -86,7 +86,7 @@ import HistoryPanel from "./HistoryPanel"
 import { LinkPreviews } from "./LinkPreviews"
 import { noteLinks } from "../core/link-preview"
 import { loadThumb } from "../core/lazy-thumb"
-import { installImagePaste } from "../core/paste"
+import { editorDropRoute, installImagePaste, splitFiles } from "../core/paste"
 import { markCheckpoint } from "../core/history"
 import {
   imageIdFromSrc,
@@ -197,6 +197,46 @@ export function isEmpty(n: Note): boolean {
     && (n.files?.length ?? 0) === 0
 }
 
+// Escape закрывает редактор, только когда поверх него нет холста
+// рисования или загрузчика картинок: иначе несохранённый рисунок
+// или выбранные картинки пропали бы без вопроса.
+export function shouldFinishOnEscape(
+  inline: boolean,
+  overlayOpen: boolean
+): boolean {
+  return !inline && !overlayOpen
+}
+
+// Восстановление версии возвращает и её вложения, а не только
+// текст: иначе картинки и файлы версии терялись при откате.
+export function restoreVersionDraft(old: Note, version: Note): Note {
+  return {
+    ...old,
+    title: version.title,
+    body: version.body,
+    tags: version.tags,
+    images: [...version.images],
+    files: [...(version.files ?? [])]
+  }
+}
+
+// Слияние вложений с лимитом по актуальному списку: два быстрых
+// добавления не затирают друг друга, а не влезшее честно видно
+// вызывающему (kept короче added), а не считается добавленным.
+export function mergeAttachments<T>(
+  current: T[],
+  added: T[],
+  limit = 10
+): { items: T[]; kept: T[]; dropped: number } {
+  const room = Math.max(0, limit - current.length)
+  const kept = added.slice(0, room)
+  return {
+    items: [...current, ...kept],
+    kept,
+    dropped: added.length - kept.length
+  }
+}
+
 export default function Editor({
   session,
   note,
@@ -241,6 +281,13 @@ export default function Editor({
   const [newPropValue, setNewPropValue] = useState("")
 
   const draftRef = useRef(draft)
+  // Синхронные зеркала списков вложений: добавление обновляет их
+  // сразу, не дожидаясь рендера, поэтому второе быстрое добавление
+  // видит результат первого и не затирает его. Внешние изменения
+  // черновика (удаление, восстановление версии, чужая правка)
+  // подтягиваются в зеркала при рендере ниже.
+  const imagesRef = useRef(draft.images)
+  const filesRef = useRef(draft.files ?? [])
   useEffect(() => {
     onDraftTitle?.(draft.id, draft.title)
   }, [draft.id, draft.title, onDraftTitle])
@@ -249,11 +296,13 @@ export default function Editor({
 
   async function addFiles(list: FileList | File[] | null) {
     if (!list?.length) return
-    const current = draftRef.current.files ?? []
     const added: FileAttachment[] = []
+    let truncated = false
     for (const raw of Array.from(list)) {
-      if (current.length + added.length >= 10) {
-        setError("Не более 10 файлов в одной заметке.")
+      // Больше лимита в заметку не влезет в любом случае: лишние
+      // файлы не читаем в память, но честно сообщаем о лимите.
+      if (added.length >= 10) {
+        truncated = true
         break
       }
       if (raw.size > 10 * 1024 * 1024) {
@@ -269,8 +318,20 @@ export default function Editor({
         data: base64(bytes)
       })
     }
-    if (added.length) {
-      update({ files: [...current, ...added] })
+    if (!added.length) return
+    // Список перечитываем после await по синхронному зеркалу:
+    // параллельное добавление, успевшее раньше, не затирается.
+    const merged = mergeAttachments(filesRef.current, added)
+    filesRef.current = merged.items
+    if (merged.kept.length) {
+      const kept = merged.kept
+      setDraft(old => ({
+        ...old,
+        files: mergeAttachments(old.files ?? [], kept).items
+      }))
+    }
+    if (merged.dropped || truncated) {
+      setError("Не более 10 файлов в одной заметке.")
     }
   }
 
@@ -346,6 +407,12 @@ export default function Editor({
 
   draftRef.current = draft
   tagsRef.current = tags
+  if (draft.images !== imagesRef.current) {
+    imagesRef.current = draft.images
+  }
+  if ((draft.files ?? []) !== filesRef.current) {
+    filesRef.current = draft.files ?? []
+  }
 
   const persist = useCallback(async (): Promise<boolean> => {
     if (savingRef.current) {
@@ -519,7 +586,10 @@ export default function Editor({
         void persist()
       }
 
-      if (e.key === "Escape" && !inline) {
+      // Открытый холст рисования или загрузчик картинок: Escape
+      // не закрывает заметку под ними, рисунок не теряется молча.
+      if (e.key === "Escape" &&
+          shouldFinishOnEscape(inline, ink || uploader)) {
         // Esc в панели поиска CodeMirror и в автодополнении
         // закрывает их, а не редактор целиком.
         const target = e.target as HTMLElement | null
@@ -536,7 +606,7 @@ export default function Editor({
     window.addEventListener("keydown", key)
 
     return () => window.removeEventListener("keydown", key)
-  }, [persist, finish, inline])
+  }, [persist, finish, inline, ink, uploader])
 
   function update(value: Partial<Note>) {
     setDraft(old => ({ ...old, ...value }))
@@ -628,7 +698,7 @@ export default function Editor({
   }
 
   async function addImage(file: File): Promise<ImageData[]> {
-    if (draftRef.current.images.length >= 10) {
+    if (imagesRef.current.length >= 10) {
       setError("Не более 10 изображений в заметке.")
       return []
     }
@@ -667,12 +737,24 @@ export default function Editor({
       }
       added.push(image)
     }
-    setDraft(old => ({
-      ...old,
-      images: [...old.images, ...added].slice(0, 10)
-    }))
-    setError("")
-    return added
+    // Возвращаем только реально влезшие: вызывающий (холст
+    // рисования, загрузчик) по пустому результату понимает, что
+    // ничего не добавилось, и не закрывается с потерей работы.
+    const merged = mergeAttachments(imagesRef.current, added)
+    imagesRef.current = merged.items
+    if (merged.kept.length) {
+      const kept = merged.kept
+      setDraft(old => ({
+        ...old,
+        images: mergeAttachments(old.images, kept).items
+      }))
+    }
+    if (merged.dropped) {
+      setError("Не более 10 изображений в заметке.")
+    } else {
+      setError("")
+    }
+    return merged.kept
   }
 
   // Ctrl+V / перетаскивание в поле заметки: картинка сохраняется
@@ -685,26 +767,25 @@ export default function Editor({
   // Ctrl+V сразу после открытия заметки, без клика в текст: общий
   // обработчик страницы. Если вставку уже принял CodeMirror или блок
   // редактора, defaultPrevented не даёт добавить файлы дважды.
-  const pasteRef = useRef(insertImageFiles)
-  pasteRef.current = insertImageFiles
-  useEffect(() => installImagePaste(files => {
-    void pasteRef.current(files).then(snippets => {
+  const pasteRef = useRef<(files: File[]) => boolean>(() => false)
+  pasteRef.current = files => {
+    // Поверх редактора холст или загрузчик: вставка под ними
+    // не должна молча менять заметку (и занимать лимит картинок).
+    if (ink || uploader) return false
+    void insertImageFiles(files).then(snippets => {
       if (snippets.length) {
         editorHandleRef.current?.insertText(snippets.join("\n\n"))
       }
     })
-  }), [])
+    return true
+  }
+  useEffect(() => installImagePaste(files => pasteRef.current(files)), [])
 
   // Восстановление версии из истории. Текущее состояние уйдёт в
   // историю принудительно, поэтому откат можно отменить.
   function restoreVersion(version: Note) {
     markCheckpoint(draftRef.current.id)
-    setDraft(old => ({
-      ...old,
-      title: version.title,
-      body: version.body,
-      tags: version.tags
-    }))
+    setDraft(old => restoreVersionDraft(old, version))
     setTags(version.tags.join(", "))
     setStatus("dirty")
     setShowHistory(false)
@@ -732,25 +813,50 @@ export default function Editor({
         const all = [...e.clipboardData.files]
         if (!all.length) return
         e.preventDefault()
-        const images = all.filter(f => f.type.startsWith("image/"))
-        const rest = all.filter(f => !f.type.startsWith("image/"))
+        // Холст/загрузчик поверх: вставка под ними заметку не меняет.
+        if (ink || uploader) return
+        const { images, rest } = splitFiles(all)
         if (images.length) void addImages(images)
         if (rest.length) void addFiles(rest)
       }}
       onDragOver={e => e.preventDefault()}
       onDropCapture={e => {
-        // 1.0.23: перехватываем только не-картинки во вложения.
-        // Картинки идут дальше в CodeMirror и вставляются в текст
-        // в месте курсора; смешанный набор не теряет ни то, ни то.
-        const rest = [...e.dataTransfer.files]
-          .filter(f => !f.type.startsWith("image/"))
-        if (!rest.length) return
-        void addFiles(rest)
-        const hasImages = [...e.dataTransfer.files]
-          .some(f => f.type.startsWith("image/"))
-        if (!hasImages) {
+        const all = [...e.dataTransfer.files]
+        if (!all.length) return
+        if (ink || uploader) {
+          // Не даём браузеру открыть файл и унести холст с рисунком.
           e.preventDefault()
           e.stopPropagation()
+          return
+        }
+        const inText = Boolean(
+          (e.target as HTMLElement).closest?.(
+            ".cm-editor, textarea.editor-body"))
+        const route = editorDropRoute(all, inText)
+        if (route.rest.length) void addFiles(route.rest)
+        if (route.imagesAt === "drop-position") {
+          // Картинки идут дальше в текстовый редактор и встают
+          // в текст в месте бросания; не-картинки уже во вложениях.
+          return
+        }
+        e.preventDefault()
+        e.stopPropagation()
+        if (route.imagesAt === "cursor") {
+          // Бросили мимо текста: картинка встаёт в позицию курсора,
+          // а не только во вложения. В предпросмотре курсора нет —
+          // вставка уходит в конец текста.
+          void insertImageFiles(route.images).then(snippets => {
+            if (!snippets.length) return
+            if (editorHandleRef.current) {
+              editorHandleRef.current.insertText(snippets.join("\n\n"))
+            } else {
+              setDraft(old => ({
+                ...old,
+                body: [old.body, snippets.join("\n\n")]
+                  .filter(Boolean).join("\n\n")
+              }))
+            }
+          })
         }
       }}
     >
@@ -849,6 +955,7 @@ export default function Editor({
               key={image.id}
               session={session}
               image={image}
+              drawDisabled={draft.images.length >= 10}
               onOpen={() => setGalleryIndex(index)}
               onDraw={async () => {
                 try {
@@ -1135,6 +1242,7 @@ export default function Editor({
           <>
           <FormattingToolbar
             handleRef={editorHandleRef}
+            imagesFull={draft.images.length >= 10}
             onDraw={() => { setInkBase(undefined); setInk(true) }}
             onImage={() => setUploader(true)}
           />
@@ -1195,7 +1303,9 @@ export default function Editor({
                   ...other,
                   body: linkMention(other.body, draft.title.trim()),
                   updated: Date.now()
-                })}>
+                }).catch(e => setError(
+                  e instanceof Error ? e.message : "Ошибка сохранения."
+                ))}>
                   Связать
                 </button>
               </div>
@@ -1447,7 +1557,15 @@ export default function Editor({
             onSave={async (_doc, preview) => {
               const file = new File([preview], "drawing.png",
                 { type: "image/png" })
-              await addImage(file)
+              const added = await addImage(file)
+              if (!added.length) {
+                // Холст остаётся открытым с рисунком: InkEditor
+                // покажет эту ошибку и не закроется как успешный.
+                throw new Error(
+                  "Рисунок не добавлен: в заметке уже 10 изображений " +
+                  "или картинку не удалось обработать. Рисунок остался " +
+                  "на холсте.")
+              }
               setInk(false)
             }}
           />
@@ -1466,7 +1584,12 @@ export default function Editor({
             availableSlots={10 - draft.images.length}
             onClose={() => setUploader(false)}
             onConfirm={async images => {
-              await addProcessed(images)
+              const added = await addProcessed(images)
+              if (!added.length) {
+                throw new Error(
+                  "Изображения не добавлены: в заметке уже " +
+                  "10 изображений.")
+              }
               setUploader(false)
             }}
           />
@@ -1496,7 +1619,8 @@ function EditorImage({
   onOpen,
   onDraw,
   onDelete,
-  large
+  large,
+  drawDisabled = false
 }: {
   large: boolean
   session: Session
@@ -1504,6 +1628,7 @@ function EditorImage({
   onOpen: () => void
   onDraw: () => Promise<void>
   onDelete: () => void
+  drawDisabled?: boolean
 }) {
   // Полный размер догружается при открытии заметки; до этого
   // видна миниатюра и индикатор загрузки.
@@ -1535,7 +1660,10 @@ function EditorImage({
       <button
         type="button"
         className="image-draw"
-        title="Разметить"
+        title={drawDisabled
+          ? "Не более 10 изображений в заметке: удалите лишнее, чтобы разметить"
+          : "Разметить"}
+        disabled={drawDisabled}
         onClick={() => void onDraw()}
       >✎</button>
       <small className="image-size">

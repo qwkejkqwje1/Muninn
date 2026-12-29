@@ -13,6 +13,9 @@ interface FormattingToolbarProps {
   handleRef: MutableRefObject<MarkdownEditorHandle | null>
   onDraw: () => void
   onImage: () => void
+  // Лимит картинок исчерпан: рисовать и добавлять некуда, кнопки
+  // честно выключены с подсказкой вместо потери рисунка при сохранении.
+  imagesFull?: boolean
 }
 
 const BUTTONS: {
@@ -37,7 +40,8 @@ const BUTTONS: {
 export function FormattingToolbar({
   handleRef,
   onDraw,
-  onImage
+  onImage,
+  imagesFull = false
 }: FormattingToolbarProps) {
   return (
     <div
@@ -90,8 +94,11 @@ export function FormattingToolbar({
 
       <button
         type="button"
-        title="Добавить изображение"
+        title={imagesFull
+          ? "Не более 10 изображений в заметке"
+          : "Добавить изображение"}
         aria-label="Добавить изображение"
+        disabled={imagesFull}
         onClick={onImage}
       >
         🖼
@@ -99,8 +106,11 @@ export function FormattingToolbar({
 
       <button
         type="button"
-        title="Нарисовать"
+        title={imagesFull
+          ? "Не более 10 изображений в заметке: удалите лишнее, чтобы рисовать"
+          : "Нарисовать"}
         aria-label="Нарисовать"
+        disabled={imagesFull}
         onClick={onDraw}
       >
         ✎

@@ -136,3 +136,26 @@ export async function clearObjectCache(): Promise<void> {
     // ignore
   }
 }
+
+// Расшифровать объект из кэша шифротекста с одним перечитыванием
+// из сети: битые/обрезанные байты в кэше не должны давать вечную
+// ошибку (манифест и заметки так уже перечитывались, вложения и
+// миниатюры — нет). fetchBytes обычно getObject: первый вызов
+// может отдать кэш, после deleteCachedObject второй идёт в сеть
+// и кладёт свежие байты обратно в кэш. Сбой самой загрузки
+// (сеть, 404) пробрасывается как есть, без повтора.
+export async function decryptCachedBlob<T>(
+  objectId: string,
+  fetchBytes: () => Promise<Uint8Array>,
+  decrypt: (bytes: Uint8Array) => Promise<T>
+): Promise<T> {
+  const bytes = await fetchBytes()
+  try {
+    return await decrypt(bytes)
+  } catch (error) {
+    await deleteCachedObject(objectId).catch(() => {})
+    const fresh = await fetchBytes().catch(() => null)
+    if (!fresh) throw error
+    return decrypt(fresh)
+  }
+}

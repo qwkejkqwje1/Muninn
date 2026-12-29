@@ -18,10 +18,10 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
     setEditorNumbers, editorFont, setEditorFont, dailyFormat, setDailyFormat,
     setShowTemplates, trusted, minutes, setMinutes, lock, setError,
     cloudStats, size, imagesCount, imagesBytes, trashBytes, dataTask,
-    makeBackup, verifyVault, makeExport, change, importFolderCount,
+    makeBackup, verifyVault, makeExport, changeDurable, importFolderCount,
     emptyNoteCount, cleanImportFolders, trashEmptyNotes, reportGarbage, collectGarbage,
     cleanupMessage, autoGcEnabled, setAutoGcEnabled, syncInfo, session,
-    enableSealedInbox, pullInbox,
+    enableSealedInbox, pullInbox, inboxStuck, deleteStuckInbox,
     connectWidget, disableWidget, performRekey
   } = app
 
@@ -125,7 +125,12 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
                   verifyVault={verifyVault}
                   makeExport={makeExport}
                   onImport={added =>
-                    change(v => ({ ...v, notes: [...v.notes, ...added] }))
+                    // Не change: импорт обязан узнать, если запись
+                    // не легла ни на устройство, ни в облако, и не
+                    // писать «Импорт завершён» впустую.
+                    changeDurable(v => ({
+                      ...v, notes: [...v.notes, ...added]
+                    }))
                   }
                   importFolderCount={importFolderCount}
                   emptyNoteCount={emptyNoteCount}
@@ -143,6 +148,8 @@ export default function PageView({ app }: { app: WorkspaceModel }) {
                   session={session}
                   onEnableSealedInbox={enableSealedInbox}
                   pullInbox={pullInbox}
+                  inboxStuck={inboxStuck}
+                  onDeleteStuckInbox={deleteStuckInbox}
                   widgetEnabled={Boolean(vault.widgetKey)}
                   onConnectWidget={connectWidget}
                   onReissueWidget={connectWidget}

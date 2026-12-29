@@ -1,4 +1,7 @@
-import { add, attempt, draft, read, report, resolve, time, type Files } from "./types"
+import {
+  add, attempt, draft, read, report, resolve, time,
+  MAX_FILE_BYTES, type Files
+} from "./types"
 import { noteSchema } from "../models"
 function scalar(s: string): string {
   const v = s.trim()
@@ -8,15 +11,15 @@ function scalar(s: string): string {
 }
 export function markdown(files: Files) {
   const r = report()
+  // Вложения, на которые сослалась хоть одна заметка: их не
+  // показываем в «пропущено» вторым проходом ниже.
+  const referenced = new Set<string>()
   for (const [name, bytes] of files) {
     if (/(^|\/)\.(obsidian|muninn)\//i.test(name)) {
       r.skipped.push(`${name}: служебный файл`)
       continue
     }
-    if (!/\.md$/i.test(name)) {
-      if (!/\.(png|jpe?g|gif|webp)$/i.test(name)) r.skipped.push(`${name}: не Markdown`)
-      continue
-    }
+    if (!/\.md$/i.test(name)) continue
     attempt(r, name, () => {
       const raw = read(bytes),
         head = /^---\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(raw)
@@ -39,7 +42,7 @@ export function markdown(files: Files) {
                     .map(scalar)
                     .filter(Boolean),
                 )
-            } else if (/^(title|created|updated|folder|color|pinned|muninn_\w+)$/.test(key))
+            } else if (/^(title|created|updated|folder|color|pinned|remindAt|remind_at|muninn_\w+)$/.test(key))
               meta.set(key, scalar(value))
           } else if (key === "tags" && /^\s*-\s+/.test(line))
             tags.push(scalar(line.replace(/^\s*-\s+/, "")))
@@ -59,35 +62,84 @@ export function markdown(files: Files) {
       else warnings.push("Неизвестный цвет")
       n.pinned = (meta.get("muninn_pinned") ?? meta.get("pinned")) === "true"
       n.archived = meta.get("muninn_archived") === "true"
+      const remind =
+        meta.get("muninn_remind_at") ?? meta.get("remindAt") ??
+        meta.get("remind_at")
+      if (remind) {
+        try {
+          const at = time(remind)
+          if (at) n.remindAt = at
+          else warnings.push("Неверная дата напоминания")
+        } catch {
+          warnings.push("Неверная дата напоминания")
+        }
+      }
       const id = meta.get("muninn_id"),
         valid = id && noteSchema.shape.id.safeParse(id).success
       if (id && !valid) warnings.push("Неверный muninn_id")
+      const filePaths: string[] = []
       const body = head?.index === 0 ? raw.slice(head[0].length) : raw
+      // Встраивания ![[…]]/![…](…) и файловые ссылки [[Attachments/…]]:
+      // картинки — в images, прочие файлы — в note.files. Ссылка на
+      // заметку ([[Название]] без расширения или .md) остаётся текстом.
       n.body = body.replace(
-        /!\[\[([^\]]+)\]\]|!\[[^\]]*\]\(([^)]+)\)/g,
-        (full: string, wiki: string, url: string) => {
+        /(!?)\[\[([^\]]+)\]\]|!\[([^\]]*)\]\(([^)]+)\)/g,
+        (full: string, bang: string, wiki: string,
+         _alt: string, url: string) => {
+          const embed = bang === "!" || url !== undefined
           const ref = (wiki || url).replace(/^<|>$/g, "")
           if (/^https?:/i.test(ref)) {
-            warnings.push(`${ref}: внешние ссылки не загружаются`)
+            if (embed) {
+              warnings.push(`${ref}: внешние ссылки не загружаются`)
+            }
             return full
           }
+          const target = ref.split("|")[0].split("#")[0]
+          const ext = /\.([a-z0-9]+)$/i.exec(target)?.[1].toLowerCase()
+          if (!embed && (!ext || ext === "md")) return full
           const p = resolve(files, name, ref, warnings)
-          if (!p) return full
-          if (paths.length >= 10) {
-            warnings.push(`${ref}: лимит вложений`)
+          if (!p || /\.md$/i.test(p)) return full
+          referenced.add(p)
+          if (/\.(png|jpe?g|gif|webp)$/i.test(p)) {
+            if (paths.length >= 10) {
+              warnings.push(`${ref}: лимит вложений`)
+              return full
+            }
+            paths.push(p)
+            return ""
+          }
+          if (filePaths.includes(p)) return ""
+          if (filePaths.length >= 10) {
+            warnings.push(`${ref}: лимит файловых вложений`)
             return full
           }
-          paths.push(p)
+          if ((files.get(p)?.byteLength ?? 0) > MAX_FILE_BYTES) {
+            warnings.push(`${ref}: файл больше 10 МиБ, не импортирован`)
+            return full
+          }
+          filePaths.push(p)
           return ""
         },
       )
       // Удаляем разделители экспорта, но сохраняем пробелы в блоках кода.
       if (valid) {
         n.body = n.body.replace(/^\r?\n/, "")
-        if (paths.length) n.body = n.body.replace(/(?:\r?\n)+$/, "")
+        if (paths.length || filePaths.length) {
+          n.body = n.body.replace(/(?:\r?\n)+$/, "")
+        }
       }
-      add(r, name, n, paths, warnings, valid ? id : undefined)
+      add(r, name, n, paths, warnings, valid ? id : undefined, filePaths)
     })
+  }
+  // Файлы архива, не связанные ни с одной заметкой, не теряем
+  // молча. Несвязанные картинки по-прежнему пропускаем тихо:
+  // в чужих хранилищах их бывает много.
+  for (const name of files.keys()) {
+    if (/\.md$/i.test(name)) continue
+    if (/(^|\/)\.(obsidian|muninn)\//i.test(name)) continue
+    if (referenced.has(name)) continue
+    if (/\.(png|jpe?g|gif|webp)$/i.test(name)) continue
+    r.skipped.push(`${name}: вложение не связано ни с одной заметкой`)
   }
   return r
 }

@@ -1,7 +1,10 @@
-import { useRef } from "react"
+import { useRef, useState } from "react"
 import { z } from "zod"
 import { copyTextDialog } from "../../components/ConfirmDialog"
-import { issueWidgetToken, revokeWidgetToken, fetchInbox, ackInbox } from "../../core/cloud-client"
+import {
+  issueWidgetToken, revokeWidgetToken, fetchInbox, ackInbox,
+  type InboxItem, type StuckInboxItem
+} from "../../core/cloud-client"
 import { base64 } from "../../core/crypto"
 import { logDiag } from "../../core/diag-log"
 import { SEALED_PREFIX, unsealInboxPayload, generateInboxKeyPair } from "../../core/inbox-crypto"
@@ -54,6 +57,36 @@ export function useInbox({
   // навсегда и молча.
   const reportedNotFoundRef = useRef(new Set<string>())
 
+  // Нерасшифрованные записи очереди: раньше они молча копились
+  // на сервере, пока очередь из 200 не заполнялась и новые
+  // записи не начинали получать INBOX_FULL, невидимый в
+  // приложении. Теперь счётчик и сами записи (шифротекст)
+  // видны в настройках: скачать или удалить — выбор владельца.
+  const [inboxStuck, setInboxStuckState] =
+    useState<StuckInboxItem[]>([])
+  const inboxStuckRef = useRef<StuckInboxItem[]>([])
+  function setInboxStuck(items: StuckInboxItem[]) {
+    inboxStuckRef.current = items
+    setInboxStuckState(items)
+  }
+  const stuckOf = (
+    item: InboxItem, reason: StuckInboxItem["reason"]
+  ): StuckInboxItem => ({
+    id: item.id, mode: item.mode, body: item.body,
+    createdAt: item.createdAt, reason
+  })
+
+  // Удалить нерасшифрованные записи с сервера тем же ack, что и
+  // обработанные: протокол сервера не меняется. Ошибка ack
+  // пробрасывается, список на экране остаётся.
+  async function deleteStuckInbox(): Promise<number> {
+    const ids = inboxStuckRef.current.map(item => item.id)
+    if (!ids.length) return 0
+    await ackInbox(ids)
+    setInboxStuck([])
+    return ids.length
+  }
+
   // Забор очереди внешнего API (/api/v1/inbox): записи расшифровывать
   // не нужно — мы шифруем их локально в хранилище v2 и сразу удаляем
   // из серверной очереди.
@@ -65,7 +98,11 @@ export function useInbox({
     try {
       await restored
       const items = await fetchInbox()
-      if (!items.length) return 0
+      if (!items.length) {
+        setInboxStuck([])
+        return 0
+      }
+      const stuck: StuckInboxItem[] = []
 
       const addedNotes: Note[] = []
       // Команды расширения и виджета расшифровываются отдельно от вырезок.
@@ -82,7 +119,10 @@ export function useInbox({
         ? await unwrapWidgetKey(sessionRef.current.key, widgetKey).catch(() => null)
         : null
       for (const item of items.filter(i => i.body.startsWith(WIDGET_PREFIX))) {
-        if (!raw) continue
+        if (!raw) {
+          stuck.push(stuckOf(item, "widget-no-key"))
+          continue
+        }
         try {
           commandItems.push({
             itemId: item.id,
@@ -90,6 +130,7 @@ export function useInbox({
           })
         } catch {
           // чужой ключ: оставляем в ящике, мусорную заметку не создаём
+          stuck.push(stuckOf(item, "widget-undecryptable"))
         }
       }
       const folderPaths = allFolderPaths({
@@ -101,7 +142,10 @@ export function useInbox({
         // Ключ мог прийти с другого устройства позже очереди: без него
         // запись остаётся на сервере до следующей синхронизации.
         if (item.body.startsWith(SEALED_PREFIX) &&
-            !sessionRef.current.vault.inboxKey) continue
+            !sessionRef.current.vault.inboxKey) {
+          stuck.push(stuckOf(item, "no-key"))
+          continue
+        }
         let title = item.title
         let body = item.body
         let itemFolder = item.folder
@@ -125,6 +169,7 @@ export function useInbox({
             mode = opened.kind ?? mode
           } catch {
             // Не расшифровалось: оставляем в ящике, не подтверждаем.
+            stuck.push(stuckOf(item, "undecryptable"))
             continue
           }
         }
@@ -154,6 +199,7 @@ export function useInbox({
         addedNotes.push(n)
       }
 
+      setInboxStuck(stuck)
       if (!handled.length && !commandItems.length) return 0
       addedNotes.reverse()
 
@@ -306,6 +352,8 @@ export function useInbox({
     connectWidget,
     disableWidget,
     pullInbox,
-    enableSealedInbox
+    enableSealedInbox,
+    inboxStuck,
+    deleteStuckInbox
   }
 }

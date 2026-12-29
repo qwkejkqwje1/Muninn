@@ -692,6 +692,19 @@ export interface InboxItem {
   createdAt: number
 }
 
+// Запись очереди, которую это устройство не смогло расшифровать
+// (нет ключа или ключ не тот): она остаётся на сервере, занимает
+// место в очереди из 200 и видна владельцу в настройках, где её
+// можно скачать как есть (шифротекст) или удалить через ack.
+export interface StuckInboxItem {
+  id: string
+  mode: InboxItem["mode"]
+  body: string
+  createdAt: number
+  reason: "no-key" | "undecryptable" |
+    "widget-no-key" | "widget-undecryptable"
+}
+
 export async function fetchInbox(): Promise<InboxItem[]> {
   // 1.0.30: идём по страницам курсором до конца, дубли по id
   // отбрасываем. Отложенные записи первой страницы не блокируют

@@ -72,13 +72,16 @@ self.onmessage = async ({
       }
     if (skippedFiles)
       r.skipped.push(
-        `Пропущено неподдерживаемых файлов: ${skippedFiles} (видео, аудио и служебные файлы не импортируются)`,
+        `Пропущено неподдерживаемых файлов: ${skippedFiles} (видео и аудио вне папки Attachments, а также служебные файлы не импортируются)`,
       )
     if (!r.candidates.length && !r.skipped.length) r.skipped.push("Не найдены файлы выбранного формата")
     self.postMessage({ progress: `Проверка дубликатов: ${r.candidates.length}` })
     await dedupe(notes, r.candidates)
+    // Байты всех вложений кандидатов: картинок и файлов.
     const images: Files = new Map()
-    for (const c of r.candidates) for (const path of c.paths) images.set(path, files.get(path)!)
+    for (const c of r.candidates)
+      for (const path of [...c.paths, ...c.filePaths])
+        images.set(path, files.get(path)!)
     self.postMessage({ result: r, images })
   } catch (e) {
     self.postMessage({ error: e instanceof Error ? e.message : "Ошибка чтения архива" })

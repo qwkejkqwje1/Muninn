@@ -9,6 +9,7 @@ import {
 import { noteTitle, type Vault } from "./models"
 import { decryptObject, encryptObject, type RestoredSession } from "./vault-v2"
 import { CloudError, getObject } from "./cloud-client"
+import { decryptCachedBlob } from "./object-cache"
 import { logDiag } from "./diag-log"
 import type { VersionEntry } from "./history"
 import {
@@ -81,8 +82,12 @@ async function addHistory(
     if (!result) {
       result = (async () => {
         try {
-          const bytes = await getObject(id)
-          await decryptObject(session.key, id, kind, bytes)
+          const bytes = await decryptCachedBlob(id,
+            () => getObject(id),
+            async raw => {
+              await decryptObject(session.key, id, kind, raw)
+              return raw
+            })
           files[`history/${id}.bin`] = bytes
           return true
         } catch (error) {
@@ -320,6 +325,10 @@ export function buildObsidianZip(vault: Vault): Uint8Array {
       "muninn_pinned: " + n.pinned,
       "muninn_archived: " + n.archived,
       "muninn_folder: " + JSON.stringify(n.folder),
+      // Напоминание: иначе round-trip экспорт→импорт его терял.
+      ...(n.remindAt
+        ? ["muninn_remind_at: " + new Date(n.remindAt).toISOString()]
+        : []),
       "---",
       ""
     ].join("\n")

@@ -9,16 +9,17 @@ import {
   X
 } from "lucide-react"
 import ImportWorker from "../import.worker?worker"
-import type {
-  Files,
-  ImportReport,
-  Mode,
-  Source
+import {
+  fileAttachment,
+  type Files,
+  type ImportReport,
+  type Mode,
+  type Source
 } from "../core/import/types"
 import { getImageQuality, processImage } from "../core/image-processing"
 import { createThumbnailSafe } from "../core/thumbnails"
 import { base64 } from "../core/crypto"
-import type { ImageData, Note } from "../core/models"
+import type { FileAttachment, ImageData, Note } from "../core/models"
 
 // Импорт 0.2.0: разбор архива — в воркере локально, запись —
 // только после предпросмотра и подтверждения, одним persistV2
@@ -68,6 +69,7 @@ interface Result {
   skipped: string[]
   warnings: string[]
   images: number
+  files: number
 }
 
 function Details({
@@ -196,6 +198,7 @@ export default function ImportPanel({
     c.warnings.map(w => `${c.origin}: ${w}`)
   )
   const total = selected.reduce((a, c) => a + c.paths.length, 0)
+  const totalFiles = selected.reduce((a, c) => a + c.filePaths.length, 0)
 
   async function commit() {
     setError("")
@@ -211,6 +214,7 @@ export default function ImportPanel({
       const extraWarnings = [...warnings]
       let i = 0
       let count = 0
+      let fileCount = 0
 
       for (const c of selected) {
         if (added.length + notes.length >= 20000) {
@@ -259,9 +263,23 @@ export default function ImportPanel({
           }
         }
 
+        const fileAttachments: FileAttachment[] = []
+        for (const p of c.filePaths) {
+          const bytes = images.current.get(p)
+          if (!bytes) {
+            extraWarnings.push(
+              `${c.origin}: файл ${p} не найден в архиве`
+            )
+            continue
+          }
+          fileAttachments.push(fileAttachment(p, bytes))
+          fileCount++
+        }
+
         if (
           !attachments.length &&
-          c.paths.length &&
+          !fileAttachments.length &&
+          (c.paths.length || c.filePaths.length) &&
           !c.note.title &&
           !c.note.body.trim()
         ) {
@@ -281,7 +299,10 @@ export default function ImportPanel({
           folder: folder.trim() || c.note.folder,
           created: c.note.created ?? 0,
           updated: c.note.updated ?? c.note.created ?? 0,
-          images: attachments
+          images: attachments,
+          ...(fileAttachments.length
+            ? { files: fileAttachments }
+            : {})
         })
       }
 
@@ -295,7 +316,8 @@ export default function ImportPanel({
         count: added.length,
         skipped,
         warnings: extraWarnings,
-        images: count
+        images: count,
+        files: fileCount
       })
     } catch (e) {
       setError(
@@ -358,6 +380,7 @@ export default function ImportPanel({
           </h3>
           <p>
             Добавлено заметок: {done.count} · Изображений: {done.images}
+            {done.files ? ` · Файлов: ${done.files}` : ""}
           </p>
           <Details title="Пропущено" items={done.skipped} />
           <Details title="Предупреждения" items={done.warnings} />
@@ -399,6 +422,7 @@ export default function ImportPanel({
           )}
           <p>
             К добавлению: {selected.length} · Изображений: {total}
+            {totalFiles ? ` · Файлов: ${totalFiles}` : ""}
           </p>
           <Details title="Дубликаты" items={dups} />
           <Details title="Пропущено при разборе" items={preview.skipped} />
@@ -495,8 +519,9 @@ export default function ImportPanel({
       <p className="muted import-privacy">
         <ShieldCheck size={18} />
         Файлы обрабатываются локально и не отправляются на сервер.
-        Лимит импорта — 1 ГиБ; видео и прочие неподдерживаемые файлы
-        внутри ZIP пропускаются и в лимит не входят. Архив больше
+        Лимит импорта — 1 ГиБ; видео и аудио вне папки Attachments и
+        прочие неподдерживаемые файлы внутри ZIP пропускаются и в
+        лимит не входят, о пропущенных импорт сообщает в результате. Архив больше
         1 ГиБ разбей на части и импортируй по очереди — дубликаты
         пропустятся. На телефоне большие архивы лучше делить мельче.
       </p>

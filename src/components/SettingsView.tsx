@@ -100,6 +100,8 @@ export interface SettingsViewProps {
   session?: Session
   onEnableSealedInbox: () => Promise<string>
   pullInbox: () => Promise<number>
+  inboxStuck?: import("../core/cloud-client").StuckInboxItem[]
+  onDeleteStuckInbox?: () => Promise<number>
   widgetEnabled?: boolean
   onConnectWidget?: () => Promise<void>
   onReissueWidget?: () => Promise<void>
@@ -543,6 +545,8 @@ export default function SettingsView(props: SettingsViewProps) {
               onPullNow={props.pullInbox}
               inboxPublicPem={props.inboxPublicPem}
               onEnableSealedInbox={props.onEnableSealedInbox}
+              inboxStuck={props.inboxStuck}
+              onDeleteStuckInbox={props.onDeleteStuckInbox}
             />
           </section>
 

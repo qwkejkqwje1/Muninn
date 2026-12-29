@@ -314,3 +314,125 @@ it("лимит импорта — 1 ГиБ, видео и служебное в 
   expect(isImportable("Tasks.json", "Tasks")).toBe(true)
   expect(isImportable("photo.png", "Tasks")).toBe(false)
 })
+
+import { fileAttachment } from "./types"
+import { bytes64 } from "../crypto"
+
+it("round-trip: все поля, картинка, файлы и напоминание", async () => {
+  const imageId = "44444444-4444-4444-8444-444444444444"
+  const pdfId = "55555555-5555-4555-8555-555555555555"
+  const videoId = "66666666-6666-4666-8666-666666666666"
+  const pdfBytes = strToU8("%PDF-fake-content")
+  const videoBytes = strToU8("fake-mp4-bytes")
+  const note: Note = {
+    ...newNote("Тело с **разметкой**\n\n- [ ] задача\n\n[[Другая заметка]]"),
+    id: "77777777-7777-4777-8777-777777777777",
+    title: "Полная",
+    folder: "Работа/Проекты",
+    tags: ["дом", "важно"],
+    color: "violet",
+    pinned: true,
+    archived: false,
+    remindAt: 1704153600000,
+    created: 1704067200000,
+    updated: 1704067200100,
+    images: [{
+      id: imageId, name: "photo.png", type: "image/png",
+      data: base64(photo)
+    }],
+    files: [
+      { id: pdfId, name: "отчёт.pdf", type: "application/pdf",
+        size: pdfBytes.length, data: base64(pdfBytes) },
+      { id: videoId, name: "clip.mp4", type: "video/mp4",
+        size: videoBytes.length, data: base64(videoBytes) }
+    ]
+  }
+  const vault: Vault = {
+    schemaVersion: 1,
+    id: "33333333-3333-4333-8333-333333333333",
+    folders: [],
+    notes: [note]
+  }
+  const archive = new Map(
+    Object.entries(unzipSync(buildObsidianZip(vault)))
+  )
+  // Экспорт пишет напоминание во frontmatter.
+  const mdText = new TextDecoder().decode(
+    [...archive.entries()].find(([name]) => name.endsWith(".md"))![1]
+  )
+  expect(mdText).toContain("muninn_remind_at: 2024-01-02T00:00:00.000Z")
+
+  const r = markdown(archive)
+  expect(r.candidates).toHaveLength(1)
+  const c = r.candidates[0]
+  expect(c.sourceId).toBe(note.id)
+  expect(c.note).toMatchObject({
+    title: "Полная",
+    body: note.body,
+    folder: "Работа/Проекты",
+    tags: ["дом", "важно"],
+    color: "violet",
+    pinned: true,
+    archived: false,
+    remindAt: 1704153600000,
+    created: 1704067200000,
+    updated: 1704067200100
+  })
+  expect(c.paths).toEqual([`Attachments/${imageId}.png`])
+  expect(c.filePaths).toEqual([
+    `Attachments/${pdfId}-отчёт.pdf`,
+    `Attachments/${videoId}-clip.mp4`
+  ])
+  // Вложения не попали в «пропущено».
+  expect(r.skipped.join("\n")).not.toContain("Attachments/")
+  // Материализация файлов как в ImportPanel: имя, тип, байты целы.
+  const restored = c.filePaths.map(p => fileAttachment(p, archive.get(p)!))
+  expect(restored.map(f => [f.name, f.type, f.size])).toEqual([
+    ["отчёт.pdf", "application/pdf", pdfBytes.length],
+    ["clip.mp4", "video/mp4", videoBytes.length]
+  ])
+  expect(bytes64(restored[0].data!)).toEqual(pdfBytes)
+  expect(bytes64(restored[1].data!)).toEqual(videoBytes)
+  // Повторный импорт собственного экспорта — дубликат.
+  expect(await dedupe([note], r.candidates)).toHaveLength(0)
+})
+
+it("файловые ссылки Obsidian: вложения, чужие заметки, предупреждения", () => {
+  const r = markdown(new Map<string, Uint8Array>([
+    ["n.md", strToU8(
+      "Текст [[Другая]] и [[Attachments/doc.pdf]]\n" +
+      "![[Attachments/clip.mp4]]\n[[Attachments/gone.pdf]]"
+    )],
+    ["Attachments/doc.pdf", strToU8("pdf")],
+    ["Attachments/clip.mp4", strToU8("mp4")],
+    ["Attachments/orphan.bin", strToU8("bin")]
+  ]))
+  const c = r.candidates[0]
+  expect(c.filePaths).toEqual([
+    "Attachments/doc.pdf", "Attachments/clip.mp4"
+  ])
+  expect(c.note.body).toContain("[[Другая]]")
+  expect(c.note.body).not.toContain("doc.pdf")
+  expect(c.warnings.join("\n")).toContain("gone.pdf")
+  // Несвязанное вложение не теряется молча.
+  expect(r.skipped.join("\n")).toContain("orphan.bin")
+})
+
+it("remindAt из frontmatter, битая дата — предупреждение, не пропуск", () => {
+  const ok = markdown(new Map([
+    ["a.md", strToU8("---\nremindAt: 2024-01-02T00:00:00Z\n---\nТекст")]
+  ])).candidates[0]
+  expect(ok.note.remindAt).toBe(1704153600000)
+  const bad = markdown(new Map([
+    ["a.md", strToU8("---\nmuninn_remind_at: завтра\n---\nТекст")]
+  ]))
+  expect(bad.candidates).toHaveLength(1)
+  expect(bad.candidates[0].note.remindAt).toBeUndefined()
+  expect(bad.candidates[0].warnings.join("\n")).toContain("напоминания")
+})
+
+it("лимит импорта: вложения из Attachments и документы проходят", () => {
+  expect(isImportable("Attachments/video.mp4", "Obsidian")).toBe(true)
+  expect(isImportable("vault/doc.pdf", "Obsidian")).toBe(true)
+  expect(isImportable("vault/video.mp4", "Obsidian")).toBe(false)
+})

@@ -14,7 +14,8 @@ import {
   getObject, putObject, publishHead, publishRekey
 } from "./cloud-client"
 import {
-  deleteCachedObject, getCachedObjects, putCachedObject
+  decryptCachedBlob, deleteCachedObject, getCachedObjects,
+  putCachedObject
 } from "./object-cache"
 import {
   checkNoRollback, clearRollbackWatermark, hydrateRollbackWatermark,
@@ -45,15 +46,8 @@ export {
 // Битые байты в кэше не должны давать вечную ошибку: при сбое
 // расшифровки один раз перечитываем объект из облака.
 async function decryptCached(key: CryptoKey, id: string, kind: string) {
-  const bytes = await getObject(id)
-  try {
-    return await decryptObject(key, id, kind, bytes)
-  } catch (error) {
-    await deleteCachedObject(id).catch(() => {})
-    const fresh = await getObject(id).catch(() => null)
-    if (!fresh) throw error
-    return decryptObject(key, id, kind, fresh)
-  }
+  return decryptCachedBlob(id, () => getObject(id),
+    bytes => decryptObject(key, id, kind, bytes))
 }
 
 // Загрузка одного зашифрованного объекта вложения/миниатюры.
@@ -913,7 +907,7 @@ export async function reencryptHistory(
 ): Promise<Record<string, VersionEntry[]>> {
   const moved = new Map<string, string>()
   const open = async (id: string, kind: string) =>
-    decryptObject(old.key, id, kind, await getObject(id))
+    decryptCached(old.key, id, kind)
   const store = async (
     domain: "note" | "attachment" | "thumb", bytes: Uint8Array
   ) => {
