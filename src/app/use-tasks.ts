@@ -1,4 +1,6 @@
-import { useState, useEffect, useMemo, useRef } from "react"
+import { useState, useEffect, useMemo } from "react"
+import { useDailyReminder } from "./use-daily-reminder"
+import { taskUndoRows, undoTaskDates, type UndoRow } from "../core/task-undo"
 import { newNote, tasksFromNote } from "../core/models"
 import { sortNotes } from "../core/note-display"
 import { formatDate } from "../core/quick-parse"
@@ -96,20 +98,7 @@ export function useTasks({
 
   // Напоминание о задачах при открытии: один тост в день на
   // устройстве, честно внутри приложения — фоновых push нет.
-  const remindedDayRef = useRef("")
-  useEffect(() => {
-    const text = taskReminderText(taskGroups)
-    if (!text || remindedDayRef.current === todayStr) return
-    const key = "muninn.taskReminder." + todayStr
-    if (localStorage.getItem(key)) {
-      remindedDayRef.current = todayStr
-      return
-    }
-    remindedDayRef.current = todayStr
-    localStorage.setItem(key, "1")
-    const timer = window.setTimeout(() => setToast({ text }), 2500)
-    return () => window.clearTimeout(timer)
-  }, [taskGroups, todayStr, setToast])
+  useDailyReminder(todayStr, taskReminderText(taskGroups), setToast)
 
   useEffect(() => {
     const urgent = taskGroups.overdue.length + taskGroups.today.length
@@ -226,7 +215,7 @@ export function useTasks({
       visible.set(t.noteId, set)
     }
     if (!visible.size) return
-    const before = new Map<string, string>()
+    const before = new Map<string, UndoRow[]>()
     let totalMoved = 0
     run(
       change(v => ({
@@ -236,19 +225,30 @@ export function useTasks({
           if (!ids || n.deleted || n.archived) return n
           const res = rescheduleOverdueInNote(n, todayStr, ids)
           if (!res.moved) return n
-          before.set(n.id, n.body)
+          const undo = taskUndoRows(n.id, n.body, res.body)
+          before.set(n.id, undo.rows)
           totalMoved += res.moved
-          return { ...n, body: res.body, updated: Date.now() }
+          return { ...n, body: undo.body, updated: Date.now() }
         })
       }))
     )
     setToast({
       text: `Просроченные задачи перенесены на сегодня (${totalMoved || taskGroups.overdue.length})`,
-      undo: () => run(change(v => ({
-        ...v,
-        notes: v.notes.map(n => before.has(n.id)
-          ? { ...n, body: before.get(n.id)!, updated: Date.now() } : n)
-      })))
+      undo: () => {
+        let restored = 0
+        run(change(v => ({
+          ...v,
+          notes: v.notes.map(n => {
+            const rows = before.get(n.id)
+            if (!rows || n.deleted || n.archived) return n
+            const result = undoTaskDates(n.id, n.body, rows)
+            restored += result.restored
+            return result.restored ? { ...n, body: result.body, updated: Date.now() } : n
+          })
+        })))
+        if (restored < totalMoved) setToast({ text:
+          `Возвращено сроков: ${restored}. Изменённые или удалённые задачи пропущены.` })
+      }
     })
   }
 

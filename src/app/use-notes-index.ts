@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import type { Vault } from "../core/models"
 import { warmSearch, buildSectionList } from "../core/navigation"
 import { allFolderPaths, buildFullTree } from "../core/organization/folder-ops"
-import { collectTagStatistics } from "../core/organization/tags"
+import { NoteIndex } from "../core/note-index"
+import { usePrivateList } from "./use-private-list"
 
 // Производные от хранилища: выборки, дерево папок, разделы, теги.
-export function useNotesIndex(vault: Vault) {
+export function useNotesIndex(vault: Vault, key: CryptoKey) {
   useEffect(() => warmSearch(vault.notes), [vault.notes])
 
   const active = useMemo(
@@ -20,43 +21,24 @@ export function useNotesIndex(vault: Vault) {
   const notesByIdRef = useRef(notesById)
   notesByIdRef.current = notesById
 
-  const [pinnedSections, setPinnedSections] = useState<string[]>(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem("muninn.pinnedSections") || "[]")
-      return Array.isArray(raw) ? raw.filter(x => typeof x === "string") : []
-    } catch {
-      return []
-    }
-  })
-
-  useEffect(() => {
-    localStorage.setItem("muninn.pinnedSections", JSON.stringify(pinnedSections))
-  }, [pinnedSections])
+  const [pinnedSections, setPinnedSections] = usePrivateList(vault.id, key, "pinnedSections", 3000)
+  const [index] = useState(() => new NoteIndex())
+  const { allTagNames, layout } = useMemo(() => index.update(active), [index, active])
 
   const folders = useMemo(
-    () => allFolderPaths({ notes: active, folders: vault.folders }),
-    [active, vault.folders]
+    () => allFolderPaths({ notes: layout, folders: vault.folders }),
+    [layout, vault.folders]
   )
 
   const folderTree = useMemo(
-    () => buildFullTree({ notes: active, folders: vault.folders }),
-    [active, vault.folders]
+    () => buildFullTree({ notes: layout, folders: vault.folders }),
+    [layout, vault.folders]
   )
 
   const { sections: sectionList, inboxCount } = useMemo(
-    () => buildSectionList(active, vault.folders, pinnedSections,
+    () => buildSectionList(layout, vault.folders, pinnedSections,
       vault.sectionPrefs?.empty ?? []),
-    [active, vault.folders, pinnedSections, vault.sectionPrefs?.empty]
-  )
-
-  const tagStats = useMemo(
-    () => collectTagStatistics(active),
-    [active]
-  )
-
-  const allTagNames = useMemo(
-    () => tagStats.map(t => t.name),
-    [tagStats]
+    [layout, vault.folders, pinnedSections, vault.sectionPrefs?.empty]
   )
 
   const pinnedCount = useMemo(

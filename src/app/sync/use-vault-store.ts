@@ -8,7 +8,7 @@ import { deviceIdentity, shouldRegisterDevice, markDeviceRegistered } from "../.
 import { logDiag } from "../../core/diag-log"
 import { saveFastSnapshot } from "../../core/fast-cache"
 import { setThumbKey } from "../../core/lazy-thumb"
-import { withForcedHistory } from "../../core/history"
+import { createHold, forceParents, commitToStorage } from "./sync-engine"
 import {
   type MergeResult, type ConflictChoices, conflictLosers,
   noteDiffFields, resolveConflicts
@@ -25,46 +25,8 @@ import {
   type RemoteState, loadRemoteState, persistV2, loadHeaderWithDigest, updateHeaderV2
 } from "../../core/vault-v2"
 import { createWriteQueue } from "../../core/write-queue"
+import { PublicationTracker, reportStorageFailure } from "./sync-state"
 import { useWidgetPublisher } from "./use-widget-publisher"
-
-// Пока очередь восстанавливается (disk: false) или идёт ротация
-// ключа (disk: true), правки запоминаются и повторяются поверх
-// нового состояния, а не затираются им.
-// 1.0.15: родители слияния и проигравшая версия конфликта
-// форсятся в историю базы публикации независимо от settle:
-// иначе версии младше 10 минут пропадают без отката.
-// Неопубликованного локального родителя в облаке нет — в
-// историю ляжет только запись, чей объект существует.
-function forceParents(
-  remote: RemoteState,
-  entries: { noteId: string; entry?: {
-    objectId: string; hash: string; at?: number
-    persistedAt?: number; refs?: string[]
-  } }[]
-): RemoteState {
-  let history = remote.state.history
-  for (const { noteId, entry } of entries) {
-    if (!entry) continue
-    history = withForcedHistory(history, noteId, [{
-      objectId: entry.objectId, hash: entry.hash,
-      at: entry.at ?? Date.now(),
-      persistedAt: entry.persistedAt,
-      refs: entry.refs ?? []
-    }], Date.now())
-  }
-  return history === remote.state.history
-    ? remote
-    : { ...remote, state: { ...remote.state, history } }
-}
-
-function createHold(disk: boolean) {
-  let done = () => {}
-  const ready = new Promise<void>(resolve => { done = resolve })
-  return { disk, ready, done, transforms: [] as ((v: Vault) => Vault)[] }
-}
-
-const SAVE_FAILED =
-  "Не удалось сохранить на устройстве. Проверьте свободное место."
 
 // Huginn Sync: состояние хранилища и всё, что его меняет или отправляет.
 // Эффекты расписания — отдельно, в use-sync-lifecycle.ts: их порядок
@@ -385,6 +347,14 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     })
   }
 
+  function refreshSnapshot() {
+    return queueSnapshot(sessionRef.current.vault).catch(error => {
+      unsavedRef.current = true
+      setError(reportStorageFailure("refresh", error))
+      return undefined
+    })
+  }
+
   function registerThisDevice() {
     if (!shouldRegisterDevice()) return
     const device = deviceRef.current
@@ -424,9 +394,12 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     // Но её снимок записан со старой базой: после перезапуска наша же
     // публикация выглядела бы чужой правкой. Переписываем с новой.
     if (hasNewerLocal) {
-      await queueSnapshot(sessionRef.current.vault).catch(() => {})
+      await refreshSnapshot()
     } else {
-      await clearQueue(mergedSession.vault.id).catch(() => {})
+      await clearQueue(mergedSession.vault.id).catch(error => {
+        reportStorageFailure("clear", error)
+        setError("Облако обновлено, но старую локальную очередь не удалось очистить.")
+      })
     }
     if (trusted && next.v2) {
       void saveFastSnapshot(mergedSession.key, {
@@ -443,7 +416,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
 
   // Манифесты, отправленные этой вкладкой. Не localStorage: соседняя
   // вкладка приняла бы чужую публикацию за свою и затёрла правку.
-  const sentManifestsRef = useRef(new Set<string>())
+  const [publications] = useState(() => new PublicationTracker())
 
   // Одна попытка синхронизации локального состояния. Повторный 409
   // во время слияния обрабатывается новым витком слияния, выборы
@@ -462,9 +435,18 @@ export function useVaultStore(initial: Session, trusted: boolean) {
           { ...base, vault: vaultToSave },
           vaultToSave,
           deviceRef.current.id,
-          (expected, manifestId, generation) => {
-            sentManifestsRef.current.add(manifestId)
-            return publishHead(expected, manifestId, generation)
+          async (expected, manifestId, generation) => {
+            try {
+              await publishHead(expected, manifestId, generation)
+              publications.observe(manifestId, generation)
+            } catch (failure) {
+              // Даже 409 возможен после повтора запроса с потерянным ответом.
+              if (!(failure instanceof CloudError) || failure.status === 409 ||
+                  failure.status >= 500 || !failure.status) {
+                publications.remember(manifestId, generation)
+              }
+              throw failure
+            }
           }
         )
         await syncSucceeded(next, seqAtStart)
@@ -479,7 +461,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
 
           // Облако держит нашу же публикацию, ответ на которую не
           // дошёл: это новая база, а не чужая правка.
-          if (sentManifestsRef.current.has(remote.manifestId)) {
+          if (publications.observe(remote.manifestId, remote.generation)) {
             vaultToSave = sessionRef.current.vault
             base = {
               ...base,
@@ -556,7 +538,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
           setConflict({ result, remote, choices: keptChoices })
           setShowConflicts(true)
           setSyncInfo({ kind: "conflict" })
-          await queueSnapshot(sessionRef.current.vault).catch(() => {})
+          await refreshSnapshot()
 
           if (remote.deviceId) {
             listDevices()
@@ -573,7 +555,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
           // очередь: локальные правки не должны пропасть при
           // перезапуске, пока владелец чинит серверный ключ.
           setLocalSession({ ...base, vault: sessionRef.current.vault })
-          await queueSnapshot(sessionRef.current.vault).catch(() => {})
+          await refreshSnapshot()
           setSyncInfo({ kind: "error" })
           throw error
         }
@@ -585,8 +567,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
 
         // Сеть или серверная ошибка: офлайн-очередь.
         setLocalSession({ ...base, vault: sessionRef.current.vault })
-        const changed = await queueSnapshot(sessionRef.current.vault)
-          .catch(() => undefined)
+        const changed = await refreshSnapshot()
         setSyncInfo({
           kind: navigator.onLine ? "pending" : "offline",
           changed
@@ -598,7 +579,7 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     // Слишком много повторных конфликтов подряд: локальное
     // состояние сохранено в очередь, владелец решит вручную.
     setLocalSession({ ...base, vault: sessionRef.current.vault })
-    const changed = await queueSnapshot(sessionRef.current.vault).catch(() => undefined)
+    const changed = await refreshSnapshot()
     setSyncInfo({ kind: "pending", changed })
     return false
   }
@@ -631,36 +612,14 @@ export function useVaultStore(initial: Session, trusted: boolean) {
     const write = hold && !hold.disk
       ? hold.ready.then(() => queueSnapshot(sessionRef.current.vault))
       : queueSnapshot(nextVault)
-    let failed = false
-    const stored = write.then(() => {}, () => {
-      failed = true
-      unsavedRef.current = true
-      throw new Error(SAVE_FAILED)
+    return commitToStorage({
+      local: write,
+      enqueue: withWriting,
+      markUnsaved: () => { unsavedRef.current = true },
+      warnIfUnsaved: message => { if (unsavedRef.current) setError(message) },
+      upload: async () => localMutationSeqRef.current === mySeq &&
+        attemptSync(sessionRef.current.vault, conflictRef.current?.choices, mySeq)
     })
-    const settled = stored.catch(() => {})
-
-    let cloudSaved = false
-    const synced = withWriting(async () => {
-      await settled
-      if (localMutationSeqRef.current === mySeq) {
-        cloudSaved = await attemptSync(
-          sessionRef.current.vault,
-          conflictRef.current?.choices,
-          mySeq
-        )
-      }
-      // Ошибка записи видна и тогда, когда вызывающий ждёт только synced.
-      if (failed && unsavedRef.current) setError(SAVE_FAILED)
-    })
-
-    // 1.0.18 (A): durable=true только когда правка на диске или
-    // в облаке. Inbox по нему решает, можно ли ack-нуть серверу.
-    const durable = stored.then(
-      () => true,
-      () => synced.then(() => cloudSaved, () => false)
-    )
-
-    return { stored, synced, durable }
   }
 
   async function change(

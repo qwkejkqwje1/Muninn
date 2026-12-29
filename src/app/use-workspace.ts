@@ -41,8 +41,9 @@ export function useWorkspace(
   const toasts = useToast()
   const nav = useNavigation()
   const filters = useFilters({ ...prefs, ...store, ...nav })
-  const index = useNotesIndex(store.vault)
-  const tabs = useEditorTabs({ ...layoutState, ...nav, ...index })
+  const index = useNotesIndex(store.vault, store.session.key)
+  const tabs = useEditorTabs({ ...layoutState, ...nav, ...index,
+    vaultId: store.vault.id, vaultKey: store.session.key })
 
   // Пока открыт редактор, фон не трогает заметки: черновик затёр бы результат.
   useOcrIndex(store.session.vault, store.session.key, !!tabs.editor || store.busy,

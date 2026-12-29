@@ -1,4 +1,5 @@
 import { APP_VERSION } from "../core/version"
+import { checkInput, BackupLimit } from "../core/backup-archive"
 import { confirmDialog } from "./ConfirmDialog"
 import { useEffect, useState, type FormEvent } from "react"
 import {
@@ -213,9 +214,7 @@ export default function Unlock({
   async function readBackup(file: File) {
     try {
       if (file.name.toLowerCase().endsWith(".zip")) {
-        if (file.size > 512 * 1024 * 1024) { // MAX_RESTORE_BYTES
-          throw new Error("Архив слишком большой (макс. 512 МиБ).")
-        }
+        checkInput(file.size)
         const bytes = new Uint8Array(await file.arrayBuffer())
         setImportedZip(bytes)
         setImported(null)
@@ -234,8 +233,8 @@ export default function Unlock({
       setImportedZip(null)
       setError("")
       setPassword("")
-    } catch {
-      setError("Некорректный архив .muninn или .muninn.zip.")
+    } catch (error) {
+      setError(error instanceof BackupLimit ? error.message : "Некорректный архив .muninn или .muninn.zip.")
     }
   }
 

@@ -57,7 +57,7 @@ export default function Overlays({ app }: { app: WorkspaceModel }) {
         <div className="toast" role="status">
           <span>{toast.text}</span>
           {toast.undo && (
-            <button onClick={() => { toast.undo!(); setToast(null) }}>Вернуть</button>
+            <button onClick={() => { setToast(null); toast.undo!() }}>Вернуть</button>
           )}
           {toast.note && (
             <button

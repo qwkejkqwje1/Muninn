@@ -154,6 +154,31 @@ export function nextRepeatDate(
   )
 }
 
+// Первый срок строго после выполнения. Сразу переходим к нужному
+// периоду: число пропущенных лет не влияет на стоимость расчёта.
+function nextOccurrence(
+  task: Task & { repeat: RepeatRule }, today: string, anchor?: number
+): string {
+  const { due, repeat } = task
+  if (task.repeatMode === "done" || !due) return nextRepeatDate(today, repeat)
+  if (due >= today) return nextRepeatDate(due, repeat, anchor)
+  if (repeat === "monthly") {
+    // В текущем месяце плановая дата может ещё не наступить.
+    const first = new Date(today.slice(0, 7) + "-01T00:00:00Z")
+    first.setUTCMonth(first.getUTCMonth() - 1)
+    const candidate = nextRepeatDate(first.toISOString().slice(0, 10), repeat, anchor)
+    return candidate > today ? candidate : nextRepeatDate(today, repeat, anchor)
+  }
+  if (repeat === "weekly") {
+    // Считаем календарные дни, не локальные интервалы с переходами DST.
+    const day = 86_400_000
+    const elapsed = (Date.parse(today) - Date.parse(due)) / day
+    const delta = 7 - elapsed % 7
+    return new Date(Date.parse(today) + delta * day).toISOString().slice(0, 10)
+  }
+  return nextRepeatDate(today, repeat)
+}
+
 // Срок, приоритет и повтор вынимаются из заголовка, чтобы он читался чисто.
 function splitMeta(text: string) {
   let title = text
@@ -270,30 +295,20 @@ export function markTasks(
   uuid: () => string = () => crypto.randomUUID()
 ): string {
   const seen = new Set<string>()
-  const seenSeries = new Set<string>()
   const lines = body.split("\n")
 
   for (const task of tasksFromNote({ id: "", body })) {
     const raw = lines[task.line].replace(/\r$/, "")
     const existing = raw.match(marker)?.[1].toLowerCase()
-    // 1.0.31: скопированная строка несёт и чужую серию — второй
-    // экземпляр в заметке получает свою, иначе серии склеятся.
-    let line = raw
-    if (task.seriesId) {
-      if (seenSeries.has(task.seriesId)) {
-        line = line.replace(seriesMarker,
-          " " + seriesComment(uuid()))
-      }
-      seenSeries.add(
-        line.match(seriesMarker)?.[1].toLowerCase() ?? task.seriesId)
-    }
-
+    // Общая серия — норма для разных экземпляров. Разделять нужно
+    // только копию строки с тем же идентификатором самой задачи.
     if (existing && !seen.has(existing)) {
       seen.add(existing)
-      if (line !== raw)
-        lines[task.line] = line + (lines[task.line].endsWith("\r") ? "\r" : "")
       continue
     }
+    const line = existing && task.seriesId
+      ? raw.replace(seriesMarker, " " + seriesComment(uuid()))
+      : raw
 
     const next = uuid()
     seen.add(next.toLowerCase())
@@ -358,7 +373,6 @@ export function toggleTask(
   const anchor = task.repeatAnchor ??
     (task.repeat === "monthly" && task.due
       ? Number(task.due.slice(8, 10)) : undefined)
-  const mode = task.repeatMode ?? "schedule"
   const repeatTail = task.repeat && (anchor || task.repeatMode)
     ? " " + repeatComment(anchor, task.repeatMode) : ""
   const withoutSeries = text.replace(seriesMarker, "")
@@ -378,18 +392,7 @@ export function toggleTask(
     // 1.0.32 (Т4): schedule — следующий срок от планового,
     // пропущенные периоды не копятся и день не сдвигается;
     // done — от дня выполнения, как раньше.
-    let nextDue: string
-    if (mode === "done" || !task.due) {
-      const baseDate = task.due && task.due >= fallbackToday
-        ? task.due
-        : fallbackToday
-      nextDue = nextRepeatDate(baseDate, task.repeat, anchor)
-    } else {
-      nextDue = nextRepeatDate(task.due, task.repeat, anchor)
-      let guard = 0
-      while (nextDue <= fallbackToday && guard++ < 400)
-        nextDue = nextRepeatDate(nextDue, task.repeat, anchor)
-    }
+    const nextDue = nextOccurrence({ ...task, repeat: task.repeat }, fallbackToday, anchor)
     const prefixMatch = /^(\s*[-*+]\s+)\[/.exec(cleanLine)
     const prefix = prefixMatch ? prefixMatch[1] : "- "
     const nextLine =
@@ -447,7 +450,15 @@ export function updateTask(
   if (!task) return note.body
 
   const lines = note.body.split("\n")
-  const rawLine = lines[task.line]
+  lines[task.line] = renderTaskEdit(lines[task.line], task, patch, uuid)
+  return lines.join("\n")
+}
+
+// Общая сериализация одиночной и пакетной правок без повторного разбора заметки.
+function renderTaskEdit(
+  rawLine: string, task: Task, patch: TaskPatch,
+  uuid: () => string = () => crypto.randomUUID()
+): string {
   const cr = rawLine.endsWith("\r") ? "\r" : ""
   const cleanLine = rawLine.replace(/\r$/, "")
 
@@ -470,8 +481,7 @@ export function updateTask(
         (nextDue ? Number(nextDue.slice(8, 10)) : undefined))
     : undefined
 
-  lines[task.line] =
-    buildTaskLine(
+  return buildTaskLine(
       prefix,
       task.done,
       nextTitle,
@@ -490,8 +500,6 @@ export function updateTask(
         markerSuffix,
       patch.difficulty === undefined ? task.difficulty : (patch.difficulty || undefined)
     ) + cr
-
-  return lines.join("\n")
 }
 
 // 1.0.32 (Т6): блок задачи — подзадачи и описание с отступом.
@@ -554,11 +562,11 @@ export function rescheduleOverdueInNote(
       (!onlyIds || onlyIds.has(t.id))
   )
   if (!overdue.length) return { body: note.body, moved: 0 }
-  let body = note.body
+  const lines = note.body.split("\n")
   for (const t of overdue) {
-    body = updateTask({ id: note.id, body }, t.id, { due: today })
+    lines[t.line] = renderTaskEdit(lines[t.line], t, { due: today })
   }
-  return { body, moved: overdue.length }
+  return { body: lines.join("\n"), moved: overdue.length }
 }
 
 // Для excerpt карточек и превью конфликтов: маркеры не должны

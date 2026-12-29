@@ -5,6 +5,7 @@ import {
 } from "../core/tabs"
 import { useLayout } from "./use-layout"
 import { useNavigation } from "./use-navigation"
+import { usePrivateList } from "./use-private-list"
 import { useNotesIndex } from "./use-notes-index"
 
 // Открытая заметка: вкладки, «Назад», история переходов и позиция
@@ -18,25 +19,10 @@ type Deps =
     "notesByIdRef" | "notesById">
 
 export function useEditorTabs({
-  pageRef, folderRef, isDesktop, notesByIdRef, notesById
-}: Deps) {
+  pageRef, folderRef, isDesktop, notesByIdRef, notesById, vaultId, vaultKey
+}: Deps & { vaultId: string; vaultKey: CryptoKey }) {
   const [editor, setEditor] = useState<Note | null>(null)
-  // Вкладки открытых заметок (десктоп): id в localStorage, активная —
-  // та, что в редакторе. После перезагрузки вкладки на месте, заметка
-  // открывается кликом по вкладке.
-  const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem("muninn.openTabs") || "[]")
-      return Array.isArray(raw)
-        ? raw.filter(x => typeof x === "string").slice(-20)
-        : []
-    } catch {
-      return []
-    }
-  })
-  useEffect(() => {
-    localStorage.setItem("muninn.openTabs", JSON.stringify(openTabIds))
-  }, [openTabIds])
+  const [openTabIds, setOpenTabIds] = usePrivateList(vaultId, vaultKey, "openTabs", 20)
   const editorRef = useRef<Note | null>(null)
   editorRef.current = editor
 
@@ -73,23 +59,12 @@ export function useEditorTabs({
     }
   }, [pageRef, folderRef])
 
-  const [recentIds, setRecentIds] = useState<string[]>(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem("muninn.recentNotes") || "[]")
-      return Array.isArray(raw) ? raw.filter(x => typeof x === "string").slice(0, 12) : []
-    } catch {
-      return []
-    }
-  })
+  const [recentIds, setRecentIds] = usePrivateList(vaultId, vaultKey, "recentNotes", 12)
 
   const [navHistory, setNavHistory] = useState<{ ids: string[]; index: number }>({
     ids: [],
     index: -1
   })
-
-  useEffect(() => {
-    localStorage.setItem("muninn.recentNotes", JSON.stringify(recentIds))
-  }, [recentIds])
 
   // Единая точка открытия редактора: вкладка на десктопе, запись в
   // истории браузера (Android «Назад» закрывает заметку, а не
@@ -189,7 +164,7 @@ export function useEditorTabs({
         prev, new Set(notesById.keys()), editorRef.current?.id)
       return next.length === prev.length ? prev : next
     })
-  }, [notesById])
+  }, [notesById, openTabIds, setOpenTabIds])
 
   // Android «Назад»: запись истории заметки ушла — закрываем редактор
   // и возвращаемся в список на то же место. Вперёд — открываем снова.

@@ -1,7 +1,9 @@
 // Чтение .muninn.zip целиком в памяти: расшифровка и сверка манифеста,
 // заметок, вложений и истории. Модуль ничего не пишет и не ходит в
 // сеть — им пользуются и «Проверить копию», и восстановление.
-import { strFromU8, Unzip, UnzipInflate, UnzipPassThrough } from "fflate"
+import { strFromU8 } from "fflate"
+import { BackupLimit, MAX_RESTORE_BYTES } from "./backup-archive"
+import { unzipChunked } from "./backup-unpack"
 import {
   base64, envelopeSchema, unwrapVaultKey, type Envelope
 } from "./crypto"
@@ -13,7 +15,7 @@ import {
 import { decryptObject, encryptObject, type RestoredObject } from "./vault-v2"
 
 // Предел выбора архива на экране восстановления.
-export const MAX_RESTORE_BYTES = 512 * 1024 * 1024
+export { MAX_RESTORE_BYTES }
 
 // 1.0.30: структурная проверка готовых байтов копии без пароля:
 // размер в пределах восстановления, ZIP читается, header и
@@ -104,45 +106,6 @@ export function journal(title: string, next?: Progress): Progress {
 
 const pause = () => new Promise<void>(resolve => setTimeout(resolve))
 
-// Распаковка кусками с уступкой UI: один синхронный unzipSync на
-// архиве в десятки мегабайт морозил вкладку целиком.
-async function unzipChunked(
-  zipBytes: Uint8Array, onProgress?: Progress
-): Promise<Record<string, Uint8Array>> {
-  const entries: Record<string, Uint8Array> = {}
-  const unzip = new Unzip(file => {
-    const parts: Uint8Array[] = []
-    let size = 0
-    file.ondata = (error, chunk, final) => {
-      if (error) throw error
-      if (chunk?.length) {
-        parts.push(chunk)
-        size += chunk.length
-      }
-      if (final) {
-        const whole = new Uint8Array(size)
-        let offset = 0
-        for (const part of parts) {
-          whole.set(part, offset)
-          offset += part.length
-        }
-        entries[file.name] = whole
-      }
-    }
-    file.start()
-  })
-  unzip.register(UnzipPassThrough)
-  unzip.register(UnzipInflate)
-  const step = 4 * 1024 * 1024
-  for (let at = 0; at < zipBytes.length; at += step) {
-    const end = Math.min(at + step, zipBytes.length)
-    unzip.push(zipBytes.subarray(at, end), end === zipBytes.length)
-    onProgress?.("Распаковка архива", end, zipBytes.length)
-    if (end < zipBytes.length) await pause()
-  }
-  return entries
-}
-
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(v => typeof v === "string")
 
@@ -154,6 +117,7 @@ export async function readBackup(
     newPassword?: string
     keepData?: boolean
     onProgress?: Progress
+    signal?: AbortSignal
   } = {}
 ): Promise<{ report: BackupReport; data?: BackupData }> {
   const report: BackupReport = {
@@ -167,8 +131,10 @@ export async function readBackup(
 
   let entries: Record<string, Uint8Array>
   try {
-    entries = await unzipChunked(zipBytes, options.onProgress)
-  } catch {
+    entries = await unzipChunked(zipBytes, options.onProgress, options.signal)
+  } catch (e) {
+    options.signal?.throwIfAborted()
+    if (e instanceof BackupLimit) return fail(e.message)
     return fail("Архив не читается: файл обрезан, повреждён или это не ZIP.")
   }
 
@@ -238,6 +204,7 @@ export async function readBackup(
   const attachments = new Map<string, boolean>()
   let done = 0
   for (const noteId of ids) {
+    options.signal?.throwIfAborted()
     try {
       const plain = await open(`notes/${noteId}.bin`, noteId, "note")
       const raw = JSON.parse(dec.decode(plain)) as Note
@@ -399,6 +366,7 @@ export async function readBackup(
     let seen = 0
     for (const [noteId, list] of Object.entries(clean)) {
       for (const entry of list) {
+        options.signal?.throwIfAborted()
         let ok = await check(entry.objectId, "note", noteId)
         if (ok) {
           (history[noteId] || (history[noteId] = [])).push(entry)
@@ -411,11 +379,6 @@ export async function readBackup(
         if (seen % 25 === 0) await pause()
       }
     }
-  }
-
-  if (zipBytes.byteLength > MAX_RESTORE_BYTES) {
-    report.warnings.push(
-      "Архив больше 512 МиБ: экран восстановления такой файл не примет.")
   }
 
   return {

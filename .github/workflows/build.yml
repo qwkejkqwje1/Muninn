@@ -14,6 +14,19 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check tracked files before building
+        run: |
+          if git ls-files | grep -Ei '(^|/)(\.env($|\.(local|production|development|test)$)|\.dev\.vars($|\.)|private/)|\.(key|p12|pfx|pem)$'; then
+            echo 'Remove local credentials from the candidate before packaging.' >&2
+            exit 1
+          fi
+          if git grep -IqE -- '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|github_pat_[[:alnum:]_]{60,}' -- . ':!.github/workflows/build.yml'; then
+            echo 'Possible credential detected; output suppressed.' >&2
+            exit 1
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -21,6 +34,9 @@ jobs:
           cache: npm
 
       - run: npm ci
+
+      - name: Review production dependency advisories
+        run: npm audit --omit=dev --audit-level=high
 
       - run: npm run lint
 

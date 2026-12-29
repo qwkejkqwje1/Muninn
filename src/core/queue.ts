@@ -22,9 +22,9 @@ import { notePayloadHash } from "./vault-v2"
 // Ключ записи заметки — HMAC от id заметки под подключом хранилища,
 // а не plaintext id и не хэш содержимого: по ключам видно только сам
 // факт и число неотправленных правок, но не какие заметки и не их
-// отпечатки. Head пишется последним и является точкой фиксации:
-// обрыв до head оставляет прежнюю дельту и осиротевшие записи заметок,
-// которые подчищает следующая запись или clearPending.
+// отпечатки. Записи заметок и head фиксируются одной транзакцией
+// IndexedDB: ключ записи стабилен, и одной лишь записи head последним
+// недостаточно для отката перезаписи уже существующей заметки.
 //
 // Судьба notes/base при clearPending — явное решение: удаляется всё
 // (head с base entries и все записи заметок этого хранилища), после
@@ -415,7 +415,10 @@ export interface PendingStore {
   get(id: string): Promise<Uint8Array | undefined>
   put(id: string, bytes: Uint8Array): Promise<void>
   delete(id: string): Promise<void>
-  keys?(): Promise<string[]>
+  keys?(prefix?: string): Promise<string[]>
+  readBatch?(ids: string[]): Promise<(Uint8Array | undefined)[]>
+  // Для постоянного хранилища: все записи фиксируются вместе.
+  putSnapshot?(id: string, sealed: Awaited<ReturnType<typeof sealPendingDelta>>): Promise<void>
 }
 
 let database: Promise<IDBPDatabase> | null = null
@@ -430,6 +433,23 @@ function db() {
 }
 
 export const indexedDbPendingStore: PendingStore = {
+  async putSnapshot(id, sealed) {
+    // Шифрование завершено до открытия транзакции. Внутри ждём
+    // только запросы этой транзакции, иначе IndexedDB её закроет.
+    const tx = (await db()).transaction("snapshots", "readwrite")
+    try {
+      for (const [key, bytes] of Object.entries(sealed.notes)) {
+        await tx.store.put(bytes, key)
+      }
+      await tx.store.put(sealed.head, id)
+      await tx.done
+    } catch (error) {
+      // Ошибка вызова put может быть синхронной: откат нужен и тогда.
+      try { tx.abort() } catch { /* транзакция уже завершилась */ }
+      await tx.done.catch(() => {})
+      throw error
+    }
+  },
   async get(id) {
     const value = await (await db()).get("snapshots", id)
     return value instanceof Uint8Array ? value : undefined
@@ -440,8 +460,14 @@ export const indexedDbPendingStore: PendingStore = {
   async delete(id) {
     await (await db()).delete("snapshots", id)
   },
-  async keys() {
-    const all = await (await db()).getAllKeys("snapshots")
+  async readBatch(ids) {
+    const tx = (await db()).transaction("snapshots", "readonly")
+    const [items] = await Promise.all([Promise.all(ids.map(id => tx.store.get(id))), tx.done])
+    return items.map(bytes => bytes instanceof Uint8Array ? bytes : undefined)
+  },
+  async keys(prefix) {
+    const range = prefix ? IDBKeyRange.bound(prefix, prefix + "\uffff") : undefined
+    const all = await (await db()).getAllKeys("snapshots", range)
     return all.filter((k): k is string => typeof k === "string")
   }
 }
@@ -453,7 +479,7 @@ async function deleteNoteRecords(
 ): Promise<void> {
   if (!store.keys) return
   const prefix = vaultId + ":note:"
-  for (const id of await store.keys()) {
+  for (const id of await store.keys(prefix)) {
     if (id.startsWith(prefix) && !keep.has(id))
       await store.delete(id)
   }
@@ -484,7 +510,7 @@ export async function quarantinePending(
       id.slice(vaultId.length)
   const ids = [vaultId]
   if (store.keys) {
-    for (const id of await store.keys()) {
+    for (const id of await store.keys(vaultId + ":note:")) {
       if (id.startsWith(vaultId + ":note:")) ids.push(id)
     }
   }
@@ -499,8 +525,8 @@ export async function quarantinePending(
   return moved
 }
 
-// Записать дельту: сначала записи заметок, head последним (точка
-// фиксации), затем подчистить записи прежней дельты. Если прежний
+// Записать дельту одной транзакцией, затем подчистить записи
+// прежней дельты. Если прежний
 // head этим ключом не читается (ротация на другом устройстве),
 // прежняя очередь сначала уводится в карантин, а не стирается.
 export async function savePendingDelta(
@@ -518,9 +544,14 @@ export async function savePendingDelta(
   }
   const delta = await buildDelta(snapshot)
   const sealed = await sealPendingDelta(key, delta)
-  for (const [id, bytes] of Object.entries(sealed.notes))
-    await store.put(id, bytes)
-  await store.put(delta.vaultId, sealed.head)
+  if (store.putSnapshot) {
+    await store.putSnapshot(delta.vaultId, sealed)
+  } else {
+    // Совместимость с прежними тестовыми хранилищами в памяти.
+    for (const [id, bytes] of Object.entries(sealed.notes))
+      await store.put(id, bytes)
+    await store.put(delta.vaultId, sealed.head)
+  }
   await deleteNoteRecords(
     delta.vaultId, store, new Set(Object.keys(sealed.notes)))
   return delta
@@ -667,11 +698,16 @@ export async function restorePendingResult(
       return unreadable()
 
     const changed: Note[] = []
-    for (const { record } of head.noteRecords) {
-      const recordBytes = await store.get(noteRecordKey(vaultId, record))
-      if (!recordBytes) return unreadable()
-      changed.push(await unsealBytes<Note>(
-        key, noteAad(vaultId, record), recordBytes))
+    for (let i = 0; i < head.noteRecords.length; i += 8) {
+      const batch = head.noteRecords.slice(i, i + 8)
+      const ids = batch.map(({ record }) => noteRecordKey(vaultId, record))
+      const values = store.readBatch ? await store.readBatch(ids)
+        : await Promise.all(ids.map(id => store.get(id)))
+      if (values.some(value => !value)) return unreadable()
+      const notes = await Promise.all(batch.map(({ record }, j) =>
+        unsealBytes<Note>(key, noteAad(vaultId, record), values[j]!)))
+      if (notes.some((note, j) => note.id !== batch[j].id)) return unreadable()
+      changed.push(...notes)
     }
 
     const { noteRecords: _noteRecords, ...rest } = head

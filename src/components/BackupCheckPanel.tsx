@@ -1,4 +1,5 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { checkInput } from "../core/backup-archive"
 import { ShieldCheck } from "lucide-react"
 import { journal, readBackup, type BackupReport } from "../core/backup-read"
 import { logDiag } from "../core/diag-log"
@@ -14,6 +15,8 @@ export default function BackupCheckPanel() {
   const [report, setReport] = useState<BackupReport>()
   const [error, setError] = useState("")
   const input = useRef<HTMLInputElement>(null)
+  const active = useRef<AbortController | null>(null)
+  useEffect(() => () => active.current?.abort(), [])
 
   async function run() {
     if (!file || !secret || busy) return
@@ -22,13 +25,18 @@ export default function BackupCheckPanel() {
     setError("")
     setProgress("Чтение файла…")
     logDiag("info", "Проверка копии: старт, байт " + file.size)
+    const control = new AbortController()
+    active.current = control
     try {
+      checkInput(file.size)
       const bytes = new Uint8Array(await file.arrayBuffer())
       const result = await readBackup(bytes, secret, {
+        signal: control.signal,
         recoveryMode: recovery,
         onProgress: journal("Проверка копии", (stage, done, total) =>
           setProgress(`${stage}: ${done} / ${total}`))
       })
+      control.signal.throwIfAborted()
       const r = result.report
       setReport(r)
       setSecret("")
@@ -38,10 +46,10 @@ export default function BackupCheckPanel() {
           `${r.images + r.files}, версий ${r.versions}, битых ${r.broken.length}`)
     } catch (e) {
       const message = e instanceof Error ? e.message : "неизвестная ошибка"
-      setError("Проверка прервана: " + message +
-        ". Возможно, устройству не хватило памяти.")
+      setError(control.signal.aborted ? "Проверка отменена." : "Проверка прервана: " + message)
       logDiag("error", "Проверка копии: прервана, " + message)
     } finally {
+      active.current = null
       setProgress("")
       setBusy(false)
     }
@@ -90,6 +98,7 @@ export default function BackupCheckPanel() {
           <ShieldCheck size={15} />
           Проверить копию
         </button>
+        {busy && <button type="button" className="outlined" onClick={() => active.current?.abort()}>Отменить проверку</button>}
       </div>
       {progress && <p className="muted" role="status">{progress}</p>}
       {error && <p className="error" role="alert">{error}</p>}
