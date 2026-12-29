@@ -738,6 +738,16 @@ export default function Editor({
         if (rest.length) void addFiles(rest)
       }}
       onDragOver={e => e.preventDefault()}
+      onDropCapture={e => {
+        if (!e.dataTransfer.files.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        const all = [...e.dataTransfer.files]
+        const images = all.filter(f => f.type.startsWith("image/"))
+        const rest = all.filter(f => !f.type.startsWith("image/"))
+        if (images.length) void addImages(images)
+        if (rest.length) void addFiles(rest)
+      }}
       onDrop={e => {
         e.preventDefault()
         const all = [...e.dataTransfer.files]

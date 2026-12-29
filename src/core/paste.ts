@@ -52,3 +52,33 @@ export function installImagePaste(
     target.removeEventListener("drop", onDrop)
   }
 }
+
+// 1.0.20: перетаскивание НЕ-картинок в любом месте страницы.
+// Раньше файл можно было бросить только в открытый редактор,
+// а на главном списке браузер просто открывал файл / ничего не
+// происходило. onFiles=false — не берём (открыта заметка, там
+// примет редактор).
+export function installFileDrop(
+  onFiles: (files: File[]) => boolean | void,
+  target: Document = document
+): () => void {
+  const onDragOver = (event: DragEvent) => {
+    if (event.dataTransfer?.types.includes("Files")) event.preventDefault()
+  }
+  const onDrop = (event: DragEvent) => {
+    if (event.defaultPrevented) return
+    const types = event.dataTransfer?.types ?? []
+    if (types.some(t => t.startsWith("application/x-muninn-"))) return
+    const files = [...(event.dataTransfer?.files ?? [])]
+      .filter(file => !file.type.startsWith("image/"))
+    if (!files.length) return
+    if (onFiles(files) === false) return
+    event.preventDefault()
+  }
+  target.addEventListener("dragover", onDragOver)
+  target.addEventListener("drop", onDrop)
+  return () => {
+    target.removeEventListener("dragover", onDragOver)
+    target.removeEventListener("drop", onDrop)
+  }
+}

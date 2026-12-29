@@ -3,9 +3,11 @@ import { useState, useRef, useEffect } from "react"
 import { base64 } from "../core/crypto"
 import { imageMarkdown } from "../core/editor/inline-images"
 import { getImageQuality, processImage } from "../core/image-processing"
-import { newNote, type ImageData } from "../core/models"
+import {
+  newNote, type FileAttachment, type ImageData
+} from "../core/models"
 import { allFolderPaths } from "../core/organization/folder-ops"
-import { installImagePaste } from "../core/paste"
+import { installFileDrop, installImagePaste } from "../core/paste"
 import { buildCapture } from "../core/quick-parse"
 import {
   appendClipText, CLIP_CHANNEL, parseClipHash, type ClipParts
@@ -199,6 +201,53 @@ export function useQuickCapture({
     () => installImagePaste(files => dropRef.current(files)),
     []
   )
+
+  // 1.0.20: файл, брошенный на главный экран, становится новой
+  // заметкой с вложением. В открытом редакторе файл принимает
+  // сам редактор во вложения текущей заметки.
+  const fileDropRef = useRef<(files: File[]) => boolean>(() => false)
+  fileDropRef.current = files => {
+    if (editor || !files.length) return false
+    if (!busy) run(addQuickFiles(files))
+    return true
+  }
+  useEffect(
+    () => installFileDrop(files => fileDropRef.current(files)),
+    []
+  )
+
+  async function addQuickFiles(files: File[]) {
+    const attachments: FileAttachment[] = []
+    for (const file of files.slice(0, 10)) {
+      if (file.size > 10 * 1024 * 1024) {
+        setError(`Файл «${file.name}» больше 10 МиБ.`)
+        continue
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      attachments.push({
+        id: crypto.randomUUID(),
+        name: file.name.slice(0, 255),
+        type: file.type || "application/octet-stream",
+        size: bytes.length,
+        data: base64(bytes)
+      })
+    }
+    if (!attachments.length) return
+    const n = newNote("")
+    n.title = attachments.length === 1
+      ? attachments[0].name
+      : `Файлы (${attachments.length})`
+    n.folder = activeFolder
+    n.tags = [...place.tags]
+    n.files = attachments
+    await put(n)
+    setToast({
+      text: attachments.length > 1
+        ? `Сохранено файлов: ${attachments.length}`
+        : "Файл сохранён в новую заметку",
+      note: n
+    })
+  }
 
   return {
     quick,
