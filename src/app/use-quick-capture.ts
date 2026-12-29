@@ -31,7 +31,7 @@ type Deps =
     "editor">
 
 export function useQuickCapture({
-  setPage, folder, vault, put, setError, setToast, editor, busy, run
+  setPage, folder, vault, put, setError, setToast, editor, run
 }: Deps) {
   const [quick, setQuick] = useState("")
 
@@ -194,7 +194,7 @@ export function useQuickCapture({
   dropRef.current = files => {
     // Открыта заметка: картинку примет её редактор.
     if (editor || !files.length) return false
-    if (!busy) run(addQuickImages(files))
+    run(addQuickImages(files))
     return true
   }
   useEffect(
@@ -208,7 +208,9 @@ export function useQuickCapture({
   const fileDropRef = useRef<(files: File[]) => boolean>(() => false)
   fileDropRef.current = files => {
     if (editor || !files.length) return false
-    if (!busy) run(addQuickFiles(files))
+    // 1.0.23: без проверки busy — put идёт через очередь записи,
+    // файл во время синхронизации не пропадает молча.
+    run(addQuickFiles(files))
     return true
   }
   useEffect(
@@ -217,6 +219,22 @@ export function useQuickCapture({
   )
 
   async function addQuickFiles(files: File[]) {
+    if (files.length > 10) {
+      setError("В одну заметку помещается не более 10 файлов: " +
+        "взяты первые 10.")
+    }
+    const images = files.filter(f => f.type.startsWith("image/"))
+    const rest = files.filter(f => !f.type.startsWith("image/"))
+    if (images.length && rest.length) {
+      // Смешанный набор: одна заметка с картинками и вложениями.
+      await addQuickImages(images)
+      await addQuickFiles(rest)
+      return
+    }
+    if (images.length) {
+      await addQuickImages(images)
+      return
+    }
     const attachments: FileAttachment[] = []
     for (const file of files.slice(0, 10)) {
       if (file.size > 10 * 1024 * 1024) {

@@ -739,22 +739,19 @@ export default function Editor({
       }}
       onDragOver={e => e.preventDefault()}
       onDropCapture={e => {
-        if (!e.dataTransfer.files.length) return
-        e.preventDefault()
-        e.stopPropagation()
-        const all = [...e.dataTransfer.files]
-        const images = all.filter(f => f.type.startsWith("image/"))
-        const rest = all.filter(f => !f.type.startsWith("image/"))
-        if (images.length) void addImages(images)
-        if (rest.length) void addFiles(rest)
-      }}
-      onDrop={e => {
-        e.preventDefault()
-        const all = [...e.dataTransfer.files]
-        const images = all.filter(f => f.type.startsWith("image/"))
-        const rest = all.filter(f => !f.type.startsWith("image/"))
-        if (images.length) void addImages(images)
-        if (rest.length) void addFiles(rest)
+        // 1.0.23: перехватываем только не-картинки во вложения.
+        // Картинки идут дальше в CodeMirror и вставляются в текст
+        // в месте курсора; смешанный набор не теряет ни то, ни то.
+        const rest = [...e.dataTransfer.files]
+          .filter(f => !f.type.startsWith("image/"))
+        if (!rest.length) return
+        void addFiles(rest)
+        const hasImages = [...e.dataTransfer.files]
+          .some(f => f.type.startsWith("image/"))
+        if (!hasImages) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
       }}
     >
       <div className="editor-topbar">

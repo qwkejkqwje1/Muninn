@@ -69,8 +69,9 @@ export function installFileDrop(
     if (event.defaultPrevented) return
     const types = event.dataTransfer?.types ?? []
     if (types.some(t => t.startsWith("application/x-muninn-"))) return
+    // 1.0.23: один общий обработчик всех файлов: смешанный
+    // набор картинка+PDF не теряет файлы.
     const files = [...(event.dataTransfer?.files ?? [])]
-      .filter(file => !file.type.startsWith("image/"))
     if (!files.length) return
     if (onFiles(files) === false) return
     event.preventDefault()

@@ -1,7 +1,9 @@
 import { clearPublicLinks } from "../core/external"
 import { trustWraps, wrapsDiffer } from "../core/wraps"
 import { useState, useMemo, useEffect, useRef } from "react"
-import { alertDialog, confirmDialog } from "../components/ConfirmDialog"
+import {
+  alertDialog, confirmDialog, copyTextDialog
+} from "../components/ConfirmDialog"
 import { hydrateVault } from "../core/attachment-cache"
 import {
   type CloudStorageStats, getStorageStats, publishRekey, listObjects,
@@ -169,11 +171,14 @@ export function useMaintenance({
     // у владельца, а не потеряна вместе с ответом сервера.
     const confirmRecoverySaved = async (recovery?: string) => {
       if (!recovery) return
+      await copyTextDialog(
+        "Новый ключ восстановления — сохраните его", recovery)
       const saved = await confirmDialog({
-        title: "Сохраните новый ключ восстановления",
-        message: recovery + "\n\nЗапишите фразу в надёжном месте " +
-          "прямо сейчас. После смены старая фраза перестанет " +
-          "работать, а эту мы больше не покажем.",
+        title: "Ключ восстановления сохранён?",
+        message: "После успешной смены старая фраза перестанет " +
+          "работать. Если публикация не удастся, старая фраза " +
+          "может всё ещё действовать — не выбрасывайте её, пока " +
+          "смена не завершится успешно.",
         confirmLabel: "Сохранил, продолжить",
         cancelLabel: "Отмена",
         danger: true

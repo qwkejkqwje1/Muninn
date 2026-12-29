@@ -1,6 +1,8 @@
 import { useEffect } from "react"
 import type { Session } from "../../core/crypto"
-import { restorePendingResult } from "../../core/queue"
+import {
+  quarantinePending, restorePendingResult
+} from "../../core/queue"
 import { backgroundPaused } from "../../core/quota"
 import { logDiag } from "../../core/diag-log"
 import { useSyncPull } from "../../use-sync"
@@ -68,18 +70,21 @@ export function useSyncLifecycle({
         })
         void retryPending()
       })
-      .catch(error => {
-        // 1.0.18 (F): сбой чтения офлайн-очереди не проглатываем:
-        // владелец должен знать, что неотправленные правки могли
-        // не восстановиться, до того как новая правка перезапишет
-        // очередь.
-        markQueueRestoreFailed()
+      .catch(async error => {
+        // 1.0.23: старую очередь сразу в карантин и работаем
+        // дальше: офлайн-сохранение не должно умирать до
+        // перезапуска. Блокируем запись только если карантин
+        // тоже не удался.
+        const moved = await quarantinePending(initial.vault.id)
+          .catch(() => -1)
+        if (moved < 0) markQueueRestoreFailed()
         logDiag("error", "Не удалось прочитать офлайн-очередь: " +
           String(error instanceof Error ? error.message : error))
         if (!cancelled) setError(
-          "Не удалось прочитать офлайн-очередь этого устройства. " +
-          "Неотправленные правки могли не восстановиться: проверьте " +
-          "заметки, прежде чем редактировать дальше.")
+          "Не удалось прочитать офлайн-очередь этого устройства: " +
+          "она отложена в карантин на устройстве, неотправленные " +
+          "правки могли не восстановиться. Проверьте заметки; " +
+          "новые правки сохраняются как обычно.")
       })
       .then(() => { if (!cancelled) finishRestore() })
       .then(() => pullRemote())
