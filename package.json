@@ -1,6 +1,6 @@
 {
   "name": "muninn",
-  "version": "1.0.30-alpha",
+  "version": "1.0.31-alpha",
   "private": true,
   "type": "module",
   "engines": {

@@ -6,6 +6,17 @@
 const marker =
   /[ \t]*<!--\s*muninn-task:([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\s*-->[ \t]*$/i
 
+// 1.0.31 (Т3): серия повторяющейся задачи — отдельный комментарий
+// ПЕРЕД маркером задачи: <!-- muninn-series:UUID --> <!-- muninn-task:UUID -->
+// Старый клиент маркер задачи в конце строки по-прежнему видит, а
+// комментарий серии для него — просто текст заголовка: при правке
+// задачи он переписывает строку из заголовка и серию не стирает
+// (проверено тестом сохранности в wave131.test.ts).
+const seriesMarker =
+  /[ \t]*<!--\s*muninn-series:([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\s*-->/i
+export const seriesComment = (id: string) =>
+  "<!-- muninn-series:" + id + " -->"
+
 export type RepeatRule = "daily" | "weekdays" | "weekly" | "monthly"
 
 export interface Task {
@@ -23,6 +34,7 @@ export interface Task {
   added?: string
   completed?: string
   sub?: boolean
+  seriesId?: string
 }
 
 export type Difficulty = 1 | 2 | 3
@@ -177,7 +189,9 @@ export function tasksFromNote(note: {
     const match = /^\s*[-*+] \[([ xX])\](?:[ \t]+(.*))?$/.exec(text)
     if (!match) return
 
-    const meta = splitMeta((match[2] ?? "").replace(marker, "").trim())
+    const seriesId = text.match(seriesMarker)?.[1].toLowerCase()
+    const meta = splitMeta((match[2] ?? "")
+      .replace(marker, "").replace(seriesMarker, "").trim())
 
     tasks.push({
       id: text.match(marker)?.[1].toLowerCase()
@@ -192,7 +206,8 @@ export function tasksFromNote(note: {
       difficulty: meta.difficulty,
       added: meta.added,
       completed: meta.completed,
-      sub: /^\s/.test(match[0])
+      sub: /^\s/.test(match[0]),
+      ...(seriesId ? { seriesId } : {})
     })
   })
 
@@ -208,21 +223,35 @@ export function markTasks(
   uuid: () => string = () => crypto.randomUUID()
 ): string {
   const seen = new Set<string>()
+  const seenSeries = new Set<string>()
   const lines = body.split("\n")
 
   for (const task of tasksFromNote({ id: "", body })) {
     const raw = lines[task.line].replace(/\r$/, "")
     const existing = raw.match(marker)?.[1].toLowerCase()
+    // 1.0.31: скопированная строка несёт и чужую серию — второй
+    // экземпляр в заметке получает свою, иначе серии склеятся.
+    let line = raw
+    if (task.seriesId) {
+      if (seenSeries.has(task.seriesId)) {
+        line = line.replace(seriesMarker,
+          " " + seriesComment(uuid()))
+      }
+      seenSeries.add(
+        line.match(seriesMarker)?.[1].toLowerCase() ?? task.seriesId)
+    }
 
     if (existing && !seen.has(existing)) {
       seen.add(existing)
+      if (line !== raw)
+        lines[task.line] = line + (lines[task.line].endsWith("\r") ? "\r" : "")
       continue
     }
 
     const next = uuid()
     seen.add(next.toLowerCase())
     lines[task.line] =
-      raw.replace(marker, "").trimEnd() +
+      line.replace(marker, "").trimEnd() +
       " <!-- muninn-task:" + next + " -->" +
       (lines[task.line].endsWith("\r") ? "\r" : "")
   }
@@ -253,7 +282,8 @@ function buildTaskLine(
 export function toggleTask(
   note: { id: string; body: string },
   taskId: string,
-  today?: string
+  today?: string,
+  uuid: () => string = () => crypto.randomUUID()
 ): string {
   const task = tasksFromNote(note).find(t => t.id === taskId)
   if (!task) return note.body
@@ -272,7 +302,15 @@ export function toggleTask(
   const stamp = task.done ? "" : " ✅ " + (today ?? localDay())
   const text = lines[task.line].slice(0, lines[task.line].length - cr.length).replace(DONE, "")
   const tail = marker.exec(text)?.[0] ?? ""
-  lines[task.line] = text.slice(0, text.length - tail.length) + stamp + tail + cr
+  // 1.0.31 (Т3): существующей повторяющейся задаче серия
+  // назначается при первом выполнении, по названию не объединяем.
+  const seriesId = task.seriesId ??
+    (!task.done && task.repeat ? uuid().toLowerCase() : undefined)
+  const seriesTail = seriesId ? " " + seriesComment(seriesId) : ""
+  const withoutSeries = text.replace(seriesMarker, "")
+  const tailAt = withoutSeries.length - tail.length
+  lines[task.line] = withoutSeries.slice(0, tailAt) +
+    stamp + seriesTail + tail + cr
 
   // Если завершена повторяющаяся задача — создаём следующий экземпляр
   if (!task.done && task.repeat) {
@@ -289,12 +327,20 @@ export function toggleTask(
     const prefixMatch = /^(\s*[-*+]\s+)\[/.exec(cleanLine)
     const prefix = prefixMatch ? prefixMatch[1] : "- "
     const nextLine =
-      buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat, " ➕ " + (today ?? localDay()), task.difficulty) +
+      buildTaskLine(prefix, false, task.title, task.priority, nextDue, task.repeat,
+        " ➕ " + (today ?? localDay()) +
+        (seriesId ? " " + seriesComment(seriesId) : ""), task.difficulty) +
       cr
-    // Не дублировать после «выполнить → снять → выполнить»,
-    // вставлять после подзадач и описания.
+    // Не дублировать после «выполнить → снять → выполнить» и при
+    // повторной доставке операции: следующий экземпляр той же
+    // серии с тем же сроком уже есть. Одноимённые чужие серии
+    // (Т3) друг друга не блокируют. Без серии (старый формат
+    // в полёте) — прежняя проверка по названию.
     const exists = tasksFromNote(note).some(t => !t.done &&
-      t.title === task.title && t.repeat === task.repeat && t.due === nextDue)
+      (seriesId
+        ? t.seriesId === seriesId && t.due === nextDue
+        : t.title === task.title && t.repeat === task.repeat &&
+          t.due === nextDue))
     if (!exists) lines.splice(blockEnd(lines, task.line), 0, nextLine)
   }
 
@@ -325,7 +371,8 @@ export interface TaskPatch {
 export function updateTask(
   note: { id: string; body: string },
   taskId: string,
-  patch: TaskPatch
+  patch: TaskPatch,
+  uuid: () => string = () => crypto.randomUUID()
 ): string {
   const task = tasksFromNote(note).find(t => t.id === taskId)
   if (!task) return note.body
@@ -339,6 +386,7 @@ export function updateTask(
   const prefix = prefixMatch ? prefixMatch[1] : "- "
   const markerMatch = cleanLine.match(marker)
   const markerSuffix = markerMatch ? " " + markerMatch[0].trim() : ""
+  const seriesMatch = cleanLine.match(seriesMarker)
 
   const nextTitle = patch.title !== undefined ? patch.title : task.title
   const nextDue = patch.due === undefined ? task.due : (patch.due || undefined)
@@ -355,7 +403,13 @@ export function updateTask(
       nextDue,
       nextRepeat,
       (task.added ? " ➕ " + task.added : "") +
-        (task.completed ? " ✅ " + task.completed : "") + markerSuffix,
+        (task.completed ? " ✅ " + task.completed : "") +
+        // 1.0.31 (Т3): серия сохраняется при правке; повторяющейся
+        // задаче без серии назначается при первой правке.
+        (seriesMatch
+          ? " " + seriesMatch[0].trim()
+          : nextRepeat ? " " + seriesComment(uuid().toLowerCase()) : "") +
+        markerSuffix,
       patch.difficulty === undefined ? task.difficulty : (patch.difficulty || undefined)
     ) + cr
 
@@ -401,7 +455,8 @@ export function stripTaskMarkers(body: string): string {
   const lines = body.split("\n")
 
   for (const task of tasksFromNote({ id: "", body })) {
-    lines[task.line] = lines[task.line].replace(marker, "")
+    lines[task.line] = lines[task.line]
+      .replace(marker, "").replace(seriesMarker, "")
   }
 
   return lines.join("\n")

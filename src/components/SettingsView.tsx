@@ -29,6 +29,7 @@ import { StorageMeter } from "./StorageMeter"
 import { UsagePanel } from "./UsagePanel"
 import BackendsPanel from "./BackendsPanel"
 import GcReportPanel from "./GcReportPanel"
+import RestorePointsPanel from "./RestorePointsPanel"
 import type { GcReport } from "../core/gc-report"
 import ImportPanel from "./ImportPanel"
 import BackupCheckPanel from "./BackupCheckPanel"
@@ -509,6 +510,8 @@ export default function SettingsView(props: SettingsViewProps) {
             {props.cleanupMessage && <p className="muted">{props.cleanupMessage}</p>}
 
             <GcReportPanel build={props.reportGarbage} />
+
+            {props.session && <RestorePointsPanel session={props.session} disabled={props.busy} />}
 
             <BackupCheckPanel />
 

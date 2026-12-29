@@ -584,6 +584,26 @@ export async function listObjects(): Promise<{
   }
 }
 
+export interface RestorePointRecord {
+  manifestId: string
+  publishedAt: number
+  generation?: number
+  size?: number
+  current?: boolean
+}
+
+// 1.0.31: точки восстановления (дневные манифесты за 30 дней).
+export async function requestRestorePoints(): Promise<RestorePointRecord[]> {
+  const data = await request<{ ok: boolean; points: RestorePointRecord[] }>(
+    "/api/v1/restore-points")
+  if (!Array.isArray(data.points)) {
+    throw new CloudError(
+      "Сервер вернул некорректный список точек восстановления.",
+      "INVALID_RESPONSE", 500)
+  }
+  return data.points
+}
+
 export interface CleanupResult {
   deleted: number
   skipped: number

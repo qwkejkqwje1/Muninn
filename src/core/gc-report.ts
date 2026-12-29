@@ -31,9 +31,12 @@ export interface GcReport {
 }
 
 export function buildGcReport(
-  state: V2State, vault: Vault, objects: ObjectMeta[], now = Date.now()
+  state: V2State, vault: Vault, objects: ObjectMeta[], now = Date.now(),
+  // 1.0.31: объекты точек восстановления считаются живыми.
+  protectedIds?: Set<string>
 ): GcReport {
   const live = currentObjectIds(state, vault)
+  for (const id of protectedIds ?? []) live.add(id)
   const history = new Set(historyObjectIds(state.history))
   const zero = (): Total => ({ count: 0, bytes: 0 })
   const add = (total: Total, object: ObjectMeta) => {

@@ -187,7 +187,7 @@ describe("1.0.15: гонка dedup-PUT не расходится реестр/bl
     // Строка-claim: blob уже лёг, подтверждение ещё не пришло.
     h.kv.set("objects/" + manifest, new Uint8Array([5, 5, 5]))
     h.sql.prepare(
-      "INSERT INTO cloud_objects VALUES (?, 'manifest', 3, ?, ?)")
+      "INSERT INTO cloud_objects (object_id, kind, encrypted_size, content_sha256, created_at) VALUES (?, 'manifest', 3, ?, ?)")
       .run(manifest, await sha256Hex(new Uint8Array([5, 5, 5])),
         Date.now() + 60_000)
     const publish = await h.call("/api/v1/publish", {

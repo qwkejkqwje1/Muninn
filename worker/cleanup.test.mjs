@@ -56,7 +56,11 @@ function statement(sql) {
             return { results: claimed }
           }
           if (sql.includes("FROM cloud_objects")) {
-            return { results: [...objects.values()] }
+            const rows = [...objects.values()]
+            return { results: sql.includes("kind = 'manifest'")
+              ? rows.filter(r => r.kind === "manifest")
+                .map(r => ({ ...r, published_at: r.created_at }))
+              : rows }
           }
           return { results: [] }
         },

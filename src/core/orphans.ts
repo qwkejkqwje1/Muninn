@@ -54,11 +54,15 @@ export function currentObjectIds(state: V2State, vault: Vault): Set<string> {
 export function findOrphans(
   state: V2State,
   vault: Vault,
-  objects: ObjectMeta[]
+  objects: ObjectMeta[],
+  // 1.0.31: объекты точек восстановления за 30 дней — не мусор,
+  // даже если текущее состояние на них уже не ссылается.
+  protectedIds?: Set<string>
 ): OrphanPlan {
   const live = currentObjectIds(state, vault)
   // Версии заметок и их вложения — не мусор.
   for (const id of historyObjectIds(state.history)) live.add(id)
+  for (const id of protectedIds ?? []) live.add(id)
 
   const garbage = objects.filter(object => !live.has(object.id))
 

@@ -213,6 +213,7 @@ describe("Матрица «маршрут × область» (0.5)", () => {
     ["GET", "/api/v1/devices"], ["POST", "/api/v1/devices"],
     ["POST", "/api/v1/devices/trust"], ["DELETE", "/api/v1/devices/" + DEVICE],
     ["GET", "/api/v1/objects"], ["POST", "/api/v1/objects/exists"],
+    ["GET", "/api/v1/restore-points"],
     ["PUT", "/api/v1/objects/" + DEVICE], ["GET", "/api/v1/objects/" + DEVICE],
     ["DELETE", "/api/v1/objects/" + DEVICE],
     ["POST", "/api/v1/widget/token"], ["DELETE", "/api/v1/widget/token"],

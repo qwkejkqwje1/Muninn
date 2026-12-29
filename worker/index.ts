@@ -1175,37 +1175,95 @@ async function testBackendConnection(env: Env): Promise<Response> {
   }
 }
 
-// Старые манифесты быстро заполнили бы 500 МБ D1: оставляем
-// несколько последних. По 3 за раз из-за лимита подзапросов.
+// 1.0.31: точки восстановления — пять последних манифестов и по
+// одному (последнему) на день за 30 дней, по дате ПУБЛИКАЦИИ
+// (published_at; у манифестов до миграции 0015 — created_at).
+// Та же логика выбора на клиенте (src/core/restore-points.ts):
+// клиент защищает зависимости точек при GC, сервер — сами манифесты.
+interface ManifestRow {
+  object_id: string
+  published_at: number
+  encrypted_size?: number
+  generation?: number | null
+}
+
+async function manifestRows(env: Env): Promise<ManifestRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT o.object_id, " +
+      "COALESCE(o.published_at, o.created_at) AS published_at, " +
+      "o.encrypted_size, p.generation FROM cloud_objects o " +
+      "LEFT JOIN restore_points p ON p.manifest_id = o.object_id " +
+      "WHERE o.kind = 'manifest' AND o.created_at <= ? " +
+      "ORDER BY published_at DESC LIMIT 400"
+    ).bind(Date.now()).all<ManifestRow>()
+    return results ?? []
+  } catch {
+    // Схема до 0015: published_at/restore_points ещё нет.
+    const { results } = await env.DB.prepare(
+      "SELECT object_id, created_at AS published_at, encrypted_size " +
+      "FROM cloud_objects WHERE kind = 'manifest' AND created_at <= ? " +
+      "ORDER BY created_at DESC LIMIT 400"
+    ).bind(Date.now()).all<ManifestRow>()
+    return results ?? []
+  }
+}
+
+function restorePointIds(rows: ManifestRow[], now = Date.now()): Set<string> {
+  const keep = new Set<string>()
+  const days = new Set<string>()
+  const horizon = now - 30 * 86400000
+  rows.forEach((row, index) => {
+    if (index < 5) keep.add(row.object_id)
+    if (!Number.isFinite(row.published_at)) return
+    const day = new Date(row.published_at).toISOString().slice(0, 10)
+    if (row.published_at >= horizon && !days.has(day)) {
+      days.add(day)
+      keep.add(row.object_id)
+    }
+  })
+  return keep
+}
+
+async function listRestorePoints(env: Env): Promise<Response> {
+  const head = await env.DB.prepare(
+    "SELECT manifest_id FROM cloud_head WHERE id = 1"
+  ).first<{ manifest_id: string }>().catch(() => null)
+  const rows = await manifestRows(env)
+  const keep = restorePointIds(rows)
+  if (head?.manifest_id) keep.add(head.manifest_id)
+  return json({
+    ok: true,
+    points: rows.filter(r => keep.has(r.object_id)).map(r => ({
+      manifestId: r.object_id,
+      publishedAt: Number(r.published_at),
+      ...(r.generation != null ? { generation: Number(r.generation) } : {}),
+      size: Number(r.encrypted_size ?? 0),
+      current: r.object_id === head?.manifest_id
+    }))
+  })
+}
+
+// Старые манифесты быстро заполнили бы 500 МБ D1: точки
+// восстановления не трогаем, остальные вычищаем по 3 за раз
+// из-за лимита подзапросов.
 async function pruneManifests(
   env: Env, currentId: string, keepMirror: boolean = false
 ): Promise<void> {
   if (env.NOTES_DB !== "d1") return
   try {
-    // 1.0.28 (К3): серия мусорных публикаций не вытесняет настоящий
-    // манифест — храним 5 последних и по одному в день за 30 дней.
-    const { results } = await env.DB.prepare(
-      "SELECT object_id, created_at FROM cloud_objects " +
-      "WHERE kind = 'manifest' AND object_id != ? AND created_at < ? " +
-      "ORDER BY created_at DESC LIMIT 200"
-    ).bind(currentId, Date.now() - 600000)
-      .all<{ object_id: string; created_at: number }>()
-    const rows = results ?? []
-    const keep = new Set<string>()
-    const days = new Set<string>()
-    const horizon = Date.now() - 30 * 86400000
-    rows.forEach((row, index) => {
-      if (index < 5) keep.add(row.object_id)
-      const day = new Date(row.created_at).toISOString().slice(0, 10)
-      if (row.created_at >= horizon && !days.has(day)) {
-        days.add(day); keep.add(row.object_id)
-      }
-    })
+    const rows = (await manifestRows(env))
+      .filter(r => r.published_at < Date.now() - 600000)
+    const keep = restorePointIds(rows)
+    keep.add(currentId)
     const doomed = rows.filter(r => !keep.has(r.object_id)).slice(0, 3)
     for (const { object_id } of doomed) {
       await vaultDelete(env, "objects/" + object_id, keepMirror)
       await env.DB.prepare("DELETE FROM cloud_objects WHERE object_id = ?")
         .bind(object_id).run()
+      await env.DB.prepare(
+        "DELETE FROM restore_points WHERE manifest_id = ?")
+        .bind(object_id).run().catch(() => {})
     }
   } catch { /* уборка не должна ломать сохранение */ }
 }
@@ -1361,6 +1419,19 @@ async function publishHead(
     await wipe("public_snapshots")
     await wipe("ai_grants")
   }
+  // 1.0.31: точка восстановления на каждую публикацию; дата — момент
+  // публикации, а не загрузки объекта и не проверки наличия.
+  try {
+    await env.DB.prepare(
+      "INSERT INTO restore_points (manifest_id, generation, published_at) " +
+      "VALUES (?, ?, ?) ON CONFLICT(manifest_id) DO UPDATE SET " +
+      "generation = excluded.generation, " +
+      "published_at = excluded.published_at"
+    ).bind(manifestId, generation, now).run()
+    await env.DB.prepare(
+      "UPDATE cloud_objects SET published_at = ? WHERE object_id = ?")
+      .bind(now, manifestId).run()
+  } catch { /* схема до 0015 — публикацию не ломаем */ }
   if (!rekey) await pruneManifests(env, manifestId!, !access.admin)
   notifySignal(env, ctx, generation!)
   return json({
@@ -1441,8 +1512,13 @@ async function cleanupObjects(
   // манифест, который на него ссылается. Для клиента он выглядит
   // осиротевшим, а удаление сломало бы только что сохранённое.
   const cutoff = Date.now() - 10 * 60 * 1000
+  // 1.0.31: манифесты точек восстановления cleanup не удаляет даже
+  // по прямому списку старого клиента. Зависимости точек защищает
+  // клиент, расшифровывая манифесты перед планированием GC.
+  const pointIds = restorePointIds(await manifestRows(env).catch(() => []))
   const ids = [...new Set(deleteIds)]
-    .filter(id => id !== "header" && id !== head?.manifest_id)
+    .filter(id => id !== "header" && id !== head?.manifest_id &&
+      !pointIds.has(id))
   if (!ids.length) {
     return json({
       ok: true, deleted: 0, skipped: deleteIds.length,
@@ -1730,6 +1806,8 @@ async function api(
     return publishHead(request, env, access, true, ctx)
   if (url.pathname === "/api/v1/objects" && request.method === "GET")
     return listObjects(env)
+  if (url.pathname === "/api/v1/restore-points" && request.method === "GET")
+    return listRestorePoints(env)
   if (url.pathname === "/api/v1/cleanup" && request.method === "POST")
     // 1.0.28 (К1): уборка мусора — только главный ключ. Токен
     // устройства мог стереть живые заметки одним списком ID.

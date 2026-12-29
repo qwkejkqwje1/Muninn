@@ -17,6 +17,7 @@ import { clearFastSnapshot, saveFastSnapshot } from "../core/fast-cache"
 import type { Vault } from "../core/models"
 import { findOrphans } from "../core/orphans"
 import { buildGcReport, type GcReport } from "../core/gc-report"
+import { restorePointProtectedIds } from "../core/restore-points"
 import {
   autoGcDue, autoGcPlan, loadAutoGcSeen, saveAutoGcSeen,
   updateAutoGcSeen, type AutoGcState
@@ -400,7 +401,11 @@ export function useMaintenance({
         throw new Error("Хранилище изменено на другом устройстве. " +
           "Дождитесь синхронизации и повторите.")
       }
-      const report = buildGcReport(current.v2, current.vault, objects)
+      // 1.0.31: объекты точек восстановления — живые, не кандидаты.
+      const { ids: protectedIds } =
+        await restorePointProtectedIds(current.key)
+      const report = buildGcReport(
+        current.v2, current.vault, objects, Date.now(), protectedIds)
       logDiag("info", `Отчёт о мусоре: объектов ${report.total.count}, ` +
         `кандидатов ${report.candidates.length}`)
       return report
@@ -484,7 +489,10 @@ export function useMaintenance({
       const { objects } = await listObjects()
       const head = await getHead2()
       if (head.generation !== current.v2.generation) return
-      const report = buildGcReport(current.v2, current.vault, objects)
+      const { ids: protectedIds } =
+        await restorePointProtectedIds(current.key)
+      const report = buildGcReport(
+        current.v2, current.vault, objects, Date.now(), protectedIds)
       if (report.missing.length) {
         logDiag("error", "Авто-чистка остановлена: нужных объектов нет " +
           "в облаке: " + report.missing.length)
@@ -583,7 +591,12 @@ export function useMaintenance({
           throw new Error("Нет активного облачного манифеста.")
         }
         const { objects } = await listObjects()
-        const plan = findOrphans(current.v2, current.vault, objects)
+        // 1.0.31: fail closed — нечитаемая точка останавливает
+        // чистку до первого удаления.
+        const { ids: protectedIds } =
+          await restorePointProtectedIds(current.key)
+        const plan = findOrphans(
+          current.v2, current.vault, objects, protectedIds)
 
         if (!plan.deleteIds.length) {
           setCleanupMessage(deleted
