@@ -131,18 +131,21 @@ describe("доверенные устройства", () => {
     expect(r.status).toBe(403)
   })
 
-  it("1.0.15 H3: токен расширению выпускает только главный ключ", async () => {
+  it("1.0.36: токен расширению выпускает и доверенное устройство", async () => {
     const device = await trust()
-    // Раньше доверенное устройство выпускало inbox-токены само;
-    // такой доступ пережил бы отзыв выпустившего устройства.
-    const denied = await call("/api/v1/devices/trust", {
+    // 1.0.15 H3 запрещала это главному ключу в пользу, но сессия
+    // доверенного устройства главный ключ ввести не даёт, и
+    // клиппер подключить было нельзя. Теперь inbox-токен
+    // привязан к выпустившему устройству и отзывается вместе с
+    // ним (подробно — clipper-token.test.mjs), а клиент перед
+    // выпуском проверяет мастер-пароль локально, как при QR.
+    const byDevice = await call("/api/v1/devices/trust", {
       method: "POST",
       body: JSON.stringify({
         id: "33333333-3333-4333-8333-333333333333", name: "Расширение", scope: "inbox"
       })
     }, device.body.token)
-    expect(denied.status).toBe(403)
-    expect((await denied.json()).code).toBe("ADMIN_ONLY")
+    expect(byDevice.status).toBe(200)
     const byMaster = await call("/api/v1/devices/trust", {
       method: "POST",
       body: JSON.stringify({

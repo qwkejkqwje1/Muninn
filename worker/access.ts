@@ -84,9 +84,15 @@ export async function authenticateDevice(
 
 // Выдача токена. Прежний токен этого устройства и области
 // заменяется: одно устройство — один действующий токен.
+// 1.0.36: issuedByDeviceId — доверенное устройство, выпустившее
+// inbox-токен (клиппер/API) после проверки мастер-пароля клиентом;
+// такой токен отзывается вместе с выпустившим, как QR-токен.
 export async function issueDeviceToken(
   env: Env,
-  { deviceId, name, scope }: { deviceId: string; name: string; scope: "full" | "inbox" },
+  { deviceId, name, scope, issuedByDeviceId = null }: {
+    deviceId: string; name: string; scope: "full" | "inbox"
+    issuedByDeviceId?: string | null
+  },
   now: number = Date.now()
 ): Promise<{ token: string; expiresAt: number }> {
   const token = newToken()
@@ -96,11 +102,22 @@ export async function issueDeviceToken(
     "DELETE FROM device_tokens WHERE device_id = ? AND scope = ?"
   ).bind(deviceId, scope).run()
 
-  await env.DB.prepare(
-    "INSERT INTO device_tokens " +
-    "(token_hash, device_id, scope, created_at, last_used, expires_at) " +
-    "VALUES (?, ?, ?, ?, ?, ?)"
-  ).bind(hash, deviceId, scope, now, now, now + TOKEN_TTL_MS).run()
+  try {
+    await env.DB.prepare(
+      "INSERT INTO device_tokens " +
+      "(token_hash, device_id, scope, created_at, last_used, expires_at, " +
+      "issued_by_device_id) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind(
+      hash, deviceId, scope, now, now, now + TOKEN_TTL_MS,
+      issuedByDeviceId).run()
+  } catch {
+    // База ещё без миграции 0014: прежняя вставка без issued_by.
+    await env.DB.prepare(
+      "INSERT INTO device_tokens " +
+      "(token_hash, device_id, scope, created_at, last_used, expires_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?)"
+    ).bind(hash, deviceId, scope, now, now, now + TOKEN_TTL_MS).run()
+  }
 
   await env.DB.prepare(
     "INSERT INTO devices (id, name, created, last_seen) " +

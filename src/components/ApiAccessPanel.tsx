@@ -3,10 +3,16 @@ import { Copy, Check, KeyRound, RefreshCw } from "lucide-react"
 import {
   issueApiKey, type StuckInboxItem
 } from "../core/cloud-client"
+import {
+  exportVaultKeyForPairing, type Session
+} from "../core/crypto"
 import { confirmDialog } from "./ConfirmDialog"
 
 interface ApiAccessPanelProps {
   disabled: boolean
+  // 1.0.36: выпуск inbox-токена (клиппер/API) с доверенного
+  // устройства — после локальной проверки мастер-пароля, как QR.
+  session?: Session
   onPullNow: () => Promise<number>
   inboxPublicPem?: string
   onEnableSealedInbox: () => Promise<string>
@@ -25,6 +31,7 @@ const STUCK_REASONS: Record<StuckInboxItem["reason"], string> = {
 
 export default function ApiAccessPanel({
   disabled,
+  session,
   onPullNow,
   inboxPublicPem,
   onEnableSealedInbox,
@@ -39,16 +46,46 @@ export default function ApiAccessPanel({
   const [token, setToken] = useState("")
   const [copied, setCopied] = useState(false)
   const [status, setStatus] = useState("")
+  const [masterPassword, setMasterPassword] = useState("")
 
   const endpoint =
     typeof window !== "undefined"
       ? window.location.origin + "/api/v1/inbox"
       : "https://<ваш-домен>/api/v1/inbox"
 
+  // 1.0.36: мастер-пароль проверяется локальной распаковкой
+  // passwordBox (как при QR-сопряжении) и на сервер не уходит.
+  // Без него токен не выпускается: разблокированное доверенное
+  // устройство само по себе не должно раздавать доступы.
+  async function verifyMasterPassword(): Promise<void> {
+    if (!session) {
+      throw new Error(
+        "Сессия хранилища недоступна. Перезайдите с мастер-паролем " +
+        "и повторите.")
+    }
+    if (!masterPassword) {
+      throw new Error(
+        "Введите мастер-пароль выше: он нужен для выпуска токена " +
+        "и проверяется на этом устройстве.")
+    }
+    try {
+      const raw = await exportVaultKeyForPairing(
+        session.envelope, masterPassword)
+      raw.fill(0)
+    } catch {
+      throw new Error(
+        "Неверный мастер-пароль. Токен не выпущен.")
+    } finally {
+      setMasterPassword("")
+    }
+  }
+
   // Строка подключения: адрес, токен «только добавление» и открытый ключ.
   async function connectClipper() {
     setStatus("")
+    setSealBusy(true)
     try {
+      await verifyMasterPassword()
       const publicKey = inboxPublicPem ?? await onEnableSealedInbox()
       const { token } = await issueApiKey("Расширение Chrome")
       const config = JSON.stringify({ url: location.origin, token, publicKey })
@@ -57,6 +94,8 @@ export default function ApiAccessPanel({
       setStatus("Строка подключения скопирована. Вставьте её в расширение.")
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Не удалось подключить расширение.")
+    } finally {
+      setSealBusy(false)
     }
   }
 
@@ -68,6 +107,7 @@ export default function ApiAccessPanel({
     setStatus("")
     setToken("")
     try {
+      await verifyMasterPassword()
       const issued = await issueApiKey(clean)
       setToken(issued.token)
       setName("")
@@ -174,6 +214,23 @@ export default function ApiAccessPanel({
         шифрует записи локально и удаляет их с сервера.
       </p>
 
+      <div className="row wrap" style={{ gap: 8, marginBottom: 8 }}>
+        <input
+          type="password"
+          autoComplete="current-password"
+          placeholder="Мастер-пароль для выпуска токена"
+          value={masterPassword}
+          disabled={disabled || busy || sealBusy}
+          onChange={e => setMasterPassword(e.target.value)}
+        />
+        <small className="muted">
+          Нужен для создания API-ключа и подключения расширения,
+          как при подключении устройства по QR. Проверяется на этом
+          устройстве и на сервер не отправляется. Главный ключ
+          доступа для этого больше не нужен.
+        </small>
+      </div>
+
       <form className="row wrap api-key-form" onSubmit={e => void createKey(e)}>
         <input
           className="flex"
@@ -185,7 +242,7 @@ export default function ApiAccessPanel({
         <button
           type="submit"
           className="primary"
-          disabled={disabled || busy || !name.trim()}
+          disabled={disabled || busy || !name.trim() || !masterPassword}
         >
           <KeyRound size={15} />
           {busy ? "Создание…" : "Создать API-ключ"}
@@ -278,7 +335,7 @@ export default function ApiAccessPanel({
           до отправки, открытый текст сервер отклоняет.
         </p>
         <div className="row wrap" style={{ gap: 8 }}>
-          <button type="button" className="outlined" disabled={disabled || sealBusy}
+          <button type="button" className="outlined" disabled={disabled || sealBusy || !masterPassword}
             onClick={connectClipper}>Подключить расширение Chrome</button>
           <button
             type="button"

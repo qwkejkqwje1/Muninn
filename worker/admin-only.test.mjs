@@ -82,8 +82,9 @@ describe("1.0.15 H3: full-токену запрещены админ-опера�
         { method: "DELETE" }, token),
       () => h.json("/api/v1/devices/trust",
         { id: OTHER, name: "Второе", scope: "full" }, token),
-      () => h.json("/api/v1/devices/trust",
-        { id: OTHER, name: "Расширение", scope: "inbox" }, token),
+      // 1.0.36: inbox-токен другому UUID доверенному устройству
+      // разрешён (клиппер после проверки мастер-пароля клиентом) —
+      // проверяется в clipper-token.test.mjs, здесь его нет.
       () => h.json("/api/v1/devices",
         { id: OTHER, name: "Чужое" }, token)
     ]

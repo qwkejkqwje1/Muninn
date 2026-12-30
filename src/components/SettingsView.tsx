@@ -542,6 +542,7 @@ export default function SettingsView(props: SettingsViewProps) {
             <h3>Внешний API (быстрое добавление)</h3>
             <ApiAccessPanel
               disabled={props.busy}
+              session={props.session}
               onPullNow={props.pullInbox}
               inboxPublicPem={props.inboxPublicPem}
               onEnableSealedInbox={props.onEnableSealedInbox}

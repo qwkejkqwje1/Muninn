@@ -95,11 +95,19 @@ export async function deleteDevice(
 // только с полным доступом: токен нельзя получить из другого токена
 // ограниченной области. 1.0.6: устройство с full-токеном не выпускает
 // full-токен другому устройству — иначе отзыв первого обходится
-// заранее выпущенным вторым. 1.0.15 (H3): то же для inbox-токенов —
-// любой токен другому устройству выпускает только главный ключ,
-// иначе созданный доступ переживает отзыв выпустившего устройства.
+// заранее выпущенным вторым; full другому — только главный ключ
+// (или QR-сопряжение). 1.0.36: inbox-токен (клиппер/API, только
+// добавление) доверенное устройство выпускает само — клиент перед
+// этим проверяет мастер-пароль локально, как при QR-сопряжении
+// (сервер пароль не видит и проверить не может), а токен пишется
+// с issued_by_device_id и отзывается вместе с выпустившим
+// устройством, поэтому отзыв не обходится. Раньше inbox другому
+// UUID выпускал только главный ключ, но после входа с «запомнить
+// устройство» сессия всегда идёт токеном устройства и главный ключ
+// ввести было негде — клиппер подключить было невозможно.
 // Самообновление сохранено: «запомнить устройство» после полного
 // входа и перевыпуск себе после ротации на доверенном устройстве.
+const MAX_INBOX_PER_ISSUER = 10
 export async function trustDevice(
   request: Request, env: Env, access: Access
 ): Promise<Response> {
@@ -117,9 +125,40 @@ export async function trustDevice(
   ) {
     return failure(400, "INVALID_DEVICE", "Проверьте имя, ID и область доступа.")
   }
-  if (!access.admin && id !== access.deviceId) return adminOnly(access)!
-  const issued = await issueDeviceToken(
-    env, { deviceId: id!, name: name.trim(), scope })
+  const self = !access.admin && id === access.deviceId
+  const inboxByDevice = !access.admin && !self && scope === "inbox" &&
+    access.scope === "full" && access.deviceId !== null
+  if (!access.admin && !self && !inboxByDevice)
+    return adminOnly(access)!
+  if (inboxByDevice) {
+    // Нельзя перевыпустить inbox-токен поверх существующего
+    // доверенного устройства: его ID виден в списке устройств, а
+    // клиппер всегда приходит со свежим UUID.
+    const existingFull = await env.DB.prepare(
+      "SELECT token_hash FROM device_tokens " +
+      "WHERE device_id = ? AND scope = 'full' AND expires_at > ?"
+    ).bind(id, Date.now()).first().catch(() => null)
+    if (existingFull) {
+      return failure(409, "DEVICE_EXISTS",
+        "Это устройство уже доверенное. Для расширения создаётся " +
+        "отдельный токен — повторите подключение.")
+    }
+    const issuedCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM device_tokens " +
+      "WHERE issued_by_device_id = ? AND scope = 'inbox' " +
+      "AND expires_at > ?"
+    ).bind(access.deviceId, Date.now())
+      .first<{ n: number }>().catch(() => null)
+    if (Number(issuedCount?.n ?? 0) >= MAX_INBOX_PER_ISSUER) {
+      return failure(429, "INBOX_TOKEN_LIMIT",
+        "С этого устройства выпущено слишком много токенов " +
+        "расширений. Отзовите лишние в списке устройств ниже.")
+    }
+  }
+  const issued = await issueDeviceToken(env, {
+    deviceId: id!, name: name.trim(), scope,
+    issuedByDeviceId: inboxByDevice ? access.deviceId : null
+  })
   return json({ ok: true, token: issued.token, expiresAt: issued.expiresAt })
 }
 
