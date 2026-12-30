@@ -1567,11 +1567,11 @@ async function api(
 
   const origin = request.headers.get("Origin")
 
-  // Расширению браузера открыты только приём во входящие и фид задач,
-  // и только с токеном виджета.
+  // Расширению-клипперу открыты приём во входящие и список папок,
+  // только с inbox-токеном устройства (mdt_); виджету — фид задач с mwt_.
   const clipper =
     (origin?.startsWith("chrome-extension://") ?? false) &&
-    (request.headers.get("Authorization") ?? "").startsWith("Bearer mwt_") &&
+    (request.headers.get("Authorization") ?? "").startsWith("Bearer mdt_") &&
     ((url.pathname === "/api/v1/inbox" && request.method === "POST") ||
      (url.pathname === "/api/v1/clipper/targets" && request.method === "GET"))
   const extension = clipper || (origin?.startsWith("chrome-extension://") ?? false) &&
